@@ -2,6 +2,34 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## CI: gcc jako driver linkera — 2026-12-19 (`1bf905e`, bez podbicia wersji)
+
+- Przywrócono `gcc libc6-dev` do `.gitlab-ci.yml` razem z `-Wl,--no-pie` w `Makefile`: clang z obrazu `debian:bookworm-slim` woła gcc jako driver linkera dla celu x86_64-elf, więc bez gcc pipeline padał na `Executable "gcc" doesn't exist`, a z samym gcc (bez `--no-pie`) linkował jako PIE i padał na relokacjach `R_X86_64_32`. Zweryfikowano lokalnie czysty build `make` na x86_64, ARM i ARM64 oraz `python3 tools/check_help.py` (OK: 200 programów /bin, 209 stron man); wynik pipeline GitLaba po tym commicie jeszcze niepotwierdzony.
+
+## CI: linker --no-pie — 2026-12-19 (`1a90f43`, bez podbicia wersji)
+
+- Dodano `-Wl,--no-pie` do reguł linkowania w `Makefile` (x86_64, ARM, ARM64, HOOD BIOS/UEFI) i przejściowo usunięto gcc z `.gitlab-ci.yml`; usunięcie gcc okazało się błędne dla Debiana i zostało cofnięte w `1bf905e`.
+
+## Makefile: -fno-pic dla CI — 2026-12-19 (`d8ba30b`, bez podbicia wersji)
+
+- Dodano `-fno-pic` (obok `-fno-pie`) do `CFLAGS` w `Makefile` po błędzie pipeline GitLaba z relokacjami `R_X86_64_32` przy linkowaniu kernela x86_64.
+
+## CI: runtime AEABI dla ARM32 — 2026-12-19 (bez podbicia wersji, kernel ROBIN 5.1)
+
+- Naprawiono kolejny etap pipeline GitLaba: x86_64 budował się już poprawnie, ale ARM32 padał na `undefined symbol: __aeabi_uldivmod` i `__aeabi_memcpy`, bo starszy clang z `debian:bookworm-slim` emituje wywołania runtime AEABI, a kernel linkuje się z `-nostdlib`. Dodano `arch/arm/aeabi.c` z własnymi implementacjami (dzielenie 32/64-bit signed i unsigned z resztą, `__aeabi_memcpy/memmove/memset/memclr` z wariantami 4/8 i kolejnością argumentów AEABI, przesunięcia i mnożenie 64-bit), linkowane tylko w build ARM32 przez `Makefile`; bez compiler-rt/libgcc. Logika zweryfikowana testem hostowym (dzielenie graniczne, znaki, pamięć, przesunięcia), `python3 tools/check_help.py` OK (200/209), czysty `make` na x86_64, ARM i ARM64, boot ARM w QEMU do ROBIN 5.1. README dopisano o runtime AEABI.
+
+## CI: gcc jako driver linkera — 2026-12-19 (`1bf905e`, bez podbicia wersji)
+
+- Przywrócono `gcc libc6-dev` w `.gitlab-ci.yml`: clang z Debiana woła gcc jako driver linkera nawet przy `-fuse-ld=lld`, więc bez gcc pipeline padał na `Executable "gcc" doesn't exist`; razem z `-Wl,--no-pie` x86_64 zaczął się budować.
+
+## CI: linker bez gcc, --no-pie — 2026-12-19 (`1a90f43`, bez podbicia wersji)
+
+- Dodano `-Wl,--no-pie` do linkowania kernela w `Makefile` (Debian clang/gic linkował jako PIE, co dawało błędy relokacji `R_X86_64_32`).
+
+## Makefile: -fno-pic dla CI — 2026-12-19 (`d8ba30b`, bez podbicia wersji)
+
+- Dodano `-fno-pic` (i `-mcmodel=small` dla x86_64) do flag kernela w `Makefile` przeciw błędom relokacji w CI.
+
 ## Naprawa repo i README od nowa — 2026-12-19 (bez podbicia wersji, kernel ROBIN 5.1)
 
 - Naprawiono i zweryfikowano repozytorium: `git status` czysty przed pracą, brak zagnieżdżonego folderu `system-operacyjny/` w repo, `.gitlab-ci.yml` zawiera `gcc libc6-dev` (clang woła gcc jako linker; bez tego pipeline GitLaba padał na `Executable "gcc" doesn't exist`). `README.md` napisano od początku jako całość systemu w wersji ROBIN 5.1 (zasady projektu, architektury i budowanie z wymaganym gcc, dystrybucja i prywatny głos startowy z zasadą czystego ISO na publiczny release, HOOD/logo/głos, pulpit z autorozmieszczaniem ikon i kolejnością paska, armash i konta, JRK i szyfrowanie, getit/apt/pip/.deb/.exe/Win32/DOS, agenci AI z uprawnieniami kod/biblioteki i samonauką, szachy, aplikacje AI i Proton Mail, multimedia i kodeki, sieć TCP/IP/HTTPS/IPv6/Tor z daemonem i NTP ntp.zegar.umk.pl, Python i biblioteki z VirusTotal CLI, bezpieczeństwo, zadania/urządzenia/dyski/pendrive/Rufus, instalator BIOS/UEFI, zegar/strefy, języki i klawiatura, sprzęt, struktura repo i uczciwe ograniczenia). Zweryfikowano `python3 tools/check_help.py` (OK: 200 programów /bin, 209 stron man) i czysty build `make` na x86_64, ARM i ARM64. Paczka zip budowana z zawartością na górze archiwum, bez `.git/`, `build/` i zagnieżdżonego folderu.

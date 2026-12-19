@@ -92,6 +92,10 @@ z samego kodu z repo. Kod w repo jest bezpieczny do push:
 CI GitLaba (`.gitlab-ci.yml`) buduje kernel na trzy architektury
 i uruchamia `check_help` w obrazie `debian:bookworm-slim`
 z pakietami `clang lld llvm make python3 gcc libc6-dev`.
+Starszy clang z Debiana emituje dla ARM32 wywołania runtime
+`__aeabi_*` (dzielenie 64-bit, kopiowanie pamięci); kernel ma
+własne implementacje w `arch/arm/aeabi.c`, linkowane tylko
+w build ARM32, więc nie trzeba compiler-rt ani libgcc.
 
 ## Start systemu: HOOD, logo i głos
 
