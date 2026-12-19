@@ -18,4 +18,9 @@ int crypto_locked(void);
 /* Szyfruj/deszyfruj w miejscu (ChaCha20, nonce z seed).
    Zwraca 0, gdy system zablokowany (brak klucza). */
 int crypto_crypt(unsigned char *data, int len, unsigned seed);
+/* Trwalosc: porownaj weryfikator z superbloku JRK z biezacym
+   kluczem; przy niezgodnosci zablokuj (unlock haslem crypto).
+   Zwraca 1, gdy klucz pasuje / brak weryfikatora. */
+int crypto_check_persisted_verifier(void);
+void crypto_export_verifier(unsigned char out[32]);
 #endif

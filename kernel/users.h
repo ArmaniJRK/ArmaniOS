@@ -50,5 +50,14 @@ int users_exists(const char *name);
 int users_verify_password(const char *name, const char *pass);
 void users_set_current(const char *name);
 int users_agent_active(void);
+/* Konta dynamiczne + trwalosc (5.4): eksport/import kont
+   (nazwa/uid/sudo/hash hasla) dla persist.c, useradd/userdel. */
+int users_count(void);
+int users_get(int i, char *name, int max, int *uid, int *sudo,
+              unsigned long long *hash);
+int users_import(const char *name, int uid, int sudo,
+                 unsigned long long hash);
+int users_ensure(const char *name, const char *password, int sudo);
+int users_current_uid(void);
 
 #endif

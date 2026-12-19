@@ -3,6 +3,8 @@
    Ograniczenia w tls.h (brak weryfikacji lancucha CA). */
 #include "tls.h"
 #include "security.h"
+#include "x509.h"
+#include "drivers.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -807,13 +809,43 @@ static int tls_handshake(struct tls_io *io, const char *host,
                 int cl = ml;
                 if (cl > 4) {
                     int ctx_len = c[0];
-                    int q = 1 + ctx_len + 3;    /* lista cert. */
-                    if (q + 3 <= cl) {
+                    int q = 1 + ctx_len;
+                    int list_len = (c[q] << 16) | (c[q+1] << 8) | c[q+2];
+                    q += 3;
+                    int list_end = q + list_len;
+                    if (list_end > cl) list_end = cl;
+                    static u8 chain_buf[6][4096];
+                    const u8 *certs[6]; int lens[6]; int ncert = 0;
+                    while (q + 3 <= list_end && ncert < 6) {
                         int cert_len = (c[q] << 16) |
                                        (c[q+1] << 8) | c[q+2];
-                        if (cert_len > 0 && q + 3 + cert_len <= cl)
-                            cert_report(c + q + 3, cert_len,
-                                        &sess->info);
+                        q += 3;
+                        if (cert_len <= 0 || q + cert_len > list_end)
+                            break;
+                        int copy = cert_len > 4096 ? 4096 : cert_len;
+                        memc(chain_buf[ncert], c + q, copy);
+                        certs[ncert] = chain_buf[ncert];
+                        lens[ncert] = copy;
+                        ncert++;
+                        q += cert_len;
+                        /* rozszerzenia certyfikatu (2 bajty dl.) */
+                        if (q + 2 <= list_end) {
+                            int ext_len = (c[q] << 8) | c[q+1];
+                            q += 2 + ext_len;
+                        }
+                    }
+                    if (ncert > 0) {
+                        cert_report(certs[0], lens[0], &sess->info);
+                        unsigned epoch = 0;
+                        drivers_utc_epoch(&epoch);
+                        struct x509_result xr;
+                        x509_verify_chain(certs, lens, ncert, host,
+                                          epoch, &xr);
+                        sess->info.verified = xr.verified;
+                        scpy(sess->info.ca_root, xr.root_name,
+                             sizeof(sess->info.ca_root));
+                        scpy(sess->info.verify_reason, xr.reason,
+                             sizeof(sess->info.verify_reason));
                     }
                 }
             }
@@ -851,7 +883,8 @@ static int tls_handshake(struct tls_io *io, const char *host,
     char ev[96];
     scpy(ev, "net: TLS 1.3 handshake do ", 96);
     scat(ev, host, 96);
-    scat(ev, " (certyfikat niezweryfikowany: brak CA)", 96);
+    scat(ev, sess->info.verified ? " (certyfikat zweryfikowany CA)"
+                               : " (certyfikat NIEZWERYFIKOWANY)", 96);
     security_event(ev);
     return 1;
 }
@@ -869,9 +902,16 @@ static void print_info(const char *host, const struct tls_info *info) {
         kputs("\ntls: odcisk SHA-256 "); kputs(info->fingerprint);
         kputs("\n");
     }
-    kputs("tls: UWAGA certyfikat NIEZWERYFIKOWANY "
-          "(brak magazynu CA w ArmaniOS) - szyfrowanie tak, "
-          "tozsamosc serwera niepotwierdzona\n");
+    if (info->verified) {
+        kputs("tls: certyfikat ZWERYFIKOWANY - lancuch do roota CA '");
+        kputs(info->ca_root);
+        kputs("' (magazyn CA, SAN i waznosc OK; bez CRL/OCSP)\n");
+    } else {
+        kputs("tls: UWAGA certyfikat NIEZWERYFIKOWANY (");
+        kputs(info->verify_reason[0] ? info->verify_reason
+                                     : "brak lancucha");
+        kputs(") - szyfrowanie tak, tozsamosc niepotwierdzona\n");
+    }
 }
 
 int tls_handshake_probe(struct tls_io *io, const char *host,
@@ -913,19 +953,23 @@ static int dechunk(char *buf, int len) {
     return w;
 }
 
-int tls_https_get(struct tls_io *io, const char *host, int port,
-                  const char *path, char *out, int max,
-                  int *status, struct tls_info *info) {
+static int tls_https_request(struct tls_io *io, const char *host,
+                             int port, const char *path,
+                             const char *method, const char *body,
+                             const char *auth_header,
+                             char *out, int max,
+                             int *status, struct tls_info *info) {
     if (status) *status = 0;
     static struct tls_session sess;
     if (!tls_handshake(io, host, &sess)) return -1;
     if (info) memc(info, &sess.info, sizeof(*info));
     print_info(host, &sess.info);
 
-    static char req[640];
+    static char req[4096];
     req[0] = 0;
-    scat(req, "GET ", 640); scat(req, path, 640);
-    scat(req, " HTTP/1.1\r\nHost: ", 640); scat(req, host, 640);
+    scat(req, method, 4096); scat(req, " ", 4096);
+    scat(req, path, 4096);
+    scat(req, " HTTP/1.1\r\nHost: ", 4096); scat(req, host, 4096);
     if (port != 443) {
         char nb[12]; int n = 0, v = port;
         char tmp[12]; int tn = 0;
@@ -933,10 +977,28 @@ int tls_https_get(struct tls_io *io, const char *host, int port,
         nb[n++] = ':';
         while (tn) nb[n++] = tmp[--tn];
         nb[n] = 0;
-        scat(req, nb, 640);
+        scat(req, nb, 4096);
     }
-    scat(req, "\r\nUser-Agent: ArmaniOS-ROBIN (Brave/curl)\r\n"
-              "Accept: */*\r\nConnection: close\r\n\r\n", 640);
+    scat(req, "\r\nUser-Agent: ArmaniOS-ROBIN (Brave/curl/agents)\r\n"
+              "Accept: */*\r\nConnection: close\r\n", 4096);
+    if (auth_header && auth_header[0]) {
+        scat(req, auth_header, 4096);
+        scat(req, "\r\n", 4096);
+    }
+    if (body) {
+        char nb[16]; int v = slen(body), tn = 0;
+        char rev[16]; int rn = 0;
+        if (!v) rev[rn++] = '0';
+        while (v) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+        while (rn) nb[tn++] = rev[--rn];
+        nb[tn] = 0;
+        scat(req, "Content-Type: application/json\r\n"
+                  "Content-Length: ", 4096);
+        scat(req, nb, 4096);
+        scat(req, "\r\n", 4096);
+    }
+    scat(req, "\r\n", 4096);
+    if (body) scat(req, body, 4096);
     if (!send_encrypted(io, &sess.client_app, 23,
                         (const u8 *)req, slen(req)))
         return -1;
@@ -974,15 +1036,15 @@ int tls_https_get(struct tls_io *io, const char *host, int port,
             s = s * 10 + (resp[i] - '0');
         *status = s;
     }
-    int body = 0, chunked = 0;
+    int body_off = 0, chunked = 0;
     for (int i = 0; i + 3 < resp_len; i++) {
         if (resp[i] == '\r' && resp[i+1] == '\n' &&
             resp[i+2] == '\r' && resp[i+3] == '\n') {
-            body = i + 4; break;
+            body_off = i + 4; break;
         }
     }
     /* naglowek Transfer-Encoding: chunked (bez wielkosci liter) */
-    for (int i = 0; i + 7 < body; i++) {
+    for (int i = 0; i + 7 < body_off; i++) {
         const char *w = "chunked";
         int ok = 1;
         for (int j = 0; j < 7; j++) {
@@ -992,15 +1054,31 @@ int tls_https_get(struct tls_io *io, const char *host, int port,
         }
         if (ok) chunked = 1;
     }
-    int blen = resp_len - body;
-    memc(out, resp + body, blen < max - 1 ? blen : max - 1);
+    int blen = resp_len - body_off;
+    memc(out, resp + body_off, blen < max - 1 ? blen : max - 1);
     int olen = blen < max - 1 ? blen : max - 1;
     out[olen] = 0;
     if (chunked) olen = dechunk(out, olen);
     char ev[96];
-    scpy(ev, "net: HTTPS GET ", 96); scat(ev, host, 96);
+    scpy(ev, "net: HTTPS ", 96); scat(ev, method, 96);
+    scat(ev, " ", 96); scat(ev, host, 96);
     security_event(ev);
     return olen;
+}
+
+int tls_https_get(struct tls_io *io, const char *host, int port,
+                  const char *path, char *out, int max,
+                  int *status, struct tls_info *info) {
+    return tls_https_request(io, host, port, path, "GET", 0, 0,
+                             out, max, status, info);
+}
+int tls_https_post(struct tls_io *io, const char *host, int port,
+                   const char *path, const char *body,
+                   const char *auth_header,
+                   char *out, int max, int *status,
+                   struct tls_info *info) {
+    return tls_https_request(io, host, port, path, "POST", body,
+                             auth_header, out, max, status, info);
 }
 
 /* ---------- selftest: wektory RFC ---------- */
@@ -1064,8 +1142,10 @@ int tls_selftest(void) {
     if (!aead_decrypt(key, nonce, aad, 12, buf, plen, tag) ||
         !memeq(buf, (const u8 *)plain_text, plen))
         errors++;
+    if (x509_selftest()) errors++;
     kputs(errors ? "tls selftest: BLEDY\n"
-                 : "tls selftest: OK (SHA-256, X25519 RFC7748, "
-                   "ChaCha20-Poly1305 RFC8439)\n");
+                 : "tls selftest: OK (SHA-256/384, X25519 RFC7748, "
+                   "ChaCha20-Poly1305 RFC8439, ECDSA P-256, "
+                   "magazyn CA)\n");
     return errors;
 }

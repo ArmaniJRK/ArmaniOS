@@ -38,6 +38,10 @@
 #include "locale.h"
 #include "rufus.h"
 #include "logo_bitmap.h"
+#include "persist.h"
+#ifdef ARCH_X86_64
+#include "wallpaper_bitmap.h"
+#endif
 
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -780,6 +784,7 @@ static void cmd_clock(const char *args) {
         tz_offset_str(off, 16, drivers_timezone_offset_minutes());
         kputs(off); kputs(" "); kputs(drivers_timezone_abbr());
         kputs("); pasek i date pokazuja nowy czas lokalny\n");
+        persist_save();
         cmd_clock_status();
     } else {
         kputs("clock: nieznana strefa '"); kputs(zone);
@@ -867,6 +872,7 @@ static void cmd_language(const char *args) {
         kputs("); uklad klawiatury bez zmian [");
         kputs(locale_keyboard_short());
         kputs("] - te same uklady dla pl i en\n");
+        persist_save();
         cmd_language_status();
     } else {
         kputs("language: nieznany jezyk '"); kputs(code);
@@ -909,6 +915,7 @@ static void cmd_keyboard(const char *args) {
         kputs(locale_keyboard_code()); kputs("); pasek pokazuje [");
         kputs(locale_keyboard_short());
         kputs("], PS/2 mapuje wg ukladu\n");
+        persist_save();
         cmd_keyboard_status();
     } else {
         kputs("keyboard: nieznany uklad '"); kputs(code);
@@ -1369,6 +1376,43 @@ static void cmd_monitor(void) {
     for (int i = 0; i < n; i++) { kputs(lines[i]); kputs("\n"); }
 }
 
+/* ---------- tapeta pulpitu: bialy wegorz (5.2) ------------------ */
+static int wallpaper_on = 1;   /* domyslnie wlaczona */
+int desktop_wallpaper_on(void) { return wallpaper_on; }
+void desktop_wallpaper_set(int on) { wallpaper_on = on ? 1 : 0; }
+static int cmd_wallpaper(const char *args) {
+    if (!args || !args[0] || streq(args, "status")) {
+        kputs("wallpaper: ");
+        kputs(wallpaper_on ? "WLACZONA - bialy wegorz, zielone oczy, "
+                             "ciemnozielone tlo (256x192 RGB565, "
+                             "skalowana do 1024x768)\n"
+                           : "wylaczona - jednolite tlo pulpitu\n");
+        kputs("Komendy: wallpaper status|set|off (alias: tapeta)\n");
+        return 1;
+    }
+    if (streq(args, "set") || streq(args, "on") ||
+        streq(args, "wegorz") || streq(args, "bialy-wegorz")) {
+        wallpaper_on = 1;
+        persist_save();
+        kputs("wallpaper: ustawiona tapeta z bialym wegorzem\n");
+#ifdef ARCH_X86_64
+        draw_fb(0);
+#endif
+        return 1;
+    }
+    if (streq(args, "off")) {
+        wallpaper_on = 0;
+        persist_save();
+        kputs("wallpaper: tapeta wylaczona, jednolite tlo pulpitu\n");
+#ifdef ARCH_X86_64
+        draw_fb(0);
+#endif
+        return 1;
+    }
+    kputs("uzycie: wallpaper status|set|off\n");
+    return 1;
+}
+
 /* ---------- pulpit tekstowy (serial, wszystkie architektury) ------ */
 /* Szerokosc 100: terminal 66 + monitor 30 po prawej (default). */
 static void pad_to(const char *s, int width) {
@@ -1466,6 +1510,43 @@ static void fb_rect(int x, int y, int w, int h, u32 color) {
     for (int j = y; j < y + h && j < FB_H; j++)
         for (int i = x; i < x + w && i < FB_W; i++)
             if (i >= 0 && j >= 0) fb[j * FB_W + i] = color;
+}
+
+/* Tapeta: bilinearowe skalowanie bitmapy 256x192 RGB565 do
+   calego framebuffera 1024x768. */
+static void fb_draw_wallpaper(void) {
+    for (int y = 0; y < FB_H; y++) {
+        /* kadr przesuniety w dol i w prawo, zeby glowa wegorza
+           byla widoczna pod oknem terminala i obok monitora */
+        int yy = y - 320; if (yy < 0) yy = 0;
+        int sy = yy * (WALLPAPER_H - 1) * 256 / FB_H;
+        int y0 = sy >> 8, fy = sy & 255;
+        if (y0 > WALLPAPER_H - 2) y0 = WALLPAPER_H - 2;
+        for (int x = 0; x < FB_W; x++) {
+            int xx = x - 160; if (xx < 0) xx = 0;
+            int sx = xx * (WALLPAPER_W - 1) * 256 / FB_W;
+            int x0 = sx >> 8, fx = sx & 255;
+            if (x0 > WALLPAPER_W - 2) x0 = WALLPAPER_W - 2;
+            u32 c00 = wallpaper_bitmap[y0 * WALLPAPER_W + x0];
+            u32 c10 = wallpaper_bitmap[y0 * WALLPAPER_W + x0 + 1];
+            u32 c01 = wallpaper_bitmap[(y0 + 1) * WALLPAPER_W + x0];
+            u32 c11 = wallpaper_bitmap[(y0 + 1) * WALLPAPER_W + x0 + 1];
+            int r = (int)((((c00 >> 11) & 31) * (256 - fx) * (256 - fy) +
+                           ((c10 >> 11) & 31) * fx * (256 - fy) +
+                           ((c01 >> 11) & 31) * (256 - fx) * fy +
+                           ((c11 >> 11) & 31) * fx * fy) >> 16);
+            int g = (int)((((c00 >> 5) & 63) * (256 - fx) * (256 - fy) +
+                           ((c10 >> 5) & 63) * fx * (256 - fy) +
+                           ((c01 >> 5) & 63) * (256 - fx) * fy +
+                           ((c11 >> 5) & 63) * fx * fy) >> 16);
+            int b = (int)(((c00 & 31) * (256 - fx) * (256 - fy) +
+                           (c10 & 31) * fx * (256 - fy) +
+                           (c01 & 31) * (256 - fx) * fy +
+                           (c11 & 31) * fx * fy) >> 16);
+            fb[y * FB_W + x] = ((u32)(r << 3) << 16) |
+                               ((u32)(g << 2) << 8) | (u32)(b << 3);
+        }
+    }
 }
 static void fb_text(int x, int y, const char *s, u32 color) {
     for (int n = 0; s[n]; n++) {
@@ -2108,6 +2189,185 @@ static void fb_draw_rufus(int x, int y, int w, int h) {
             0xC62828);
 }
 
+
+/* Dopieszczony panel GUI Agentow (ROBIN 5.6): lista agentow
+   po lewej, wybrany agent i formularz po prawej. Pola wyboru
+   (filtr, uprawnienie, rodzaj i rola nowego agenta) sa
+   rozwijanymi menu (dropdown), uprawnienia maja checkboxy
+   [x]/[ ], a dodawanie/usuwanie agenta oraz nadawanie/
+   odbieranie uprawnienia odbywa sie przyciskami +/-.
+   Geometria wspolna dla rysowania i klikniec myszy. */
+static int gui_in_rect(int x, int y, int rx, int ry, int rw, int rh) {
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+static void agents_field_rect(int dd, int *x, int *y, int *w, int *h) {
+    /* okno Agentow zawsze 84,36,920,660 (jak Brave/Atom) */
+    switch (dd) {
+    case AGENTS_DD_FILTER: *x = 108; *y = 124; *w = 240; *h = 36; break;
+    case AGENTS_DD_PERM:   *x = 676; *y = 288; *w = 196; *h = 38; break;
+    case AGENTS_DD_KIND:   *x = 676; *y = 404; *w = 280; *h = 36; break;
+    default:               *x = 676; *y = 480; *w = 280; *h = 36; break;
+    }
+}
+static int agents_option_h(int dd) {
+    return dd == AGENTS_DD_KIND ? 24 :
+           dd == AGENTS_DD_FILTER ? 30 : 28;
+}
+static void agents_dropdown_rect(int dd, int *x, int *y,
+                                 int *w, int *h) {
+    int fx, fy, fw, fh;
+    agents_field_rect(dd, &fx, &fy, &fw, &fh);
+    *x = fx; *y = fy + fh + 4;
+    *w = dd == AGENTS_DD_PERM ? 280 : fw;
+    *h = agents_gui_dropdown_count() * agents_option_h(dd) + 4;
+}
+static void fb_dropdown_field(int x, int y, int w, int h,
+                              const char *label, const char *value,
+                              int open) {
+    fb_rect(x, y, w, h, 0xFFFFFF);
+    fb_rect(x, y, w, 2, open ? 0x6A1B9A : 0x90A4AE);
+    fb_rect(x, y + h - 2, w, 2, open ? 0x6A1B9A : 0x90A4AE);
+    fb_rect(x, y, 2, h, open ? 0x6A1B9A : 0x90A4AE);
+    fb_rect(x + w - 2, y, 2, h, open ? 0x6A1B9A : 0x90A4AE);
+    char text[64]; text[0] = 0;
+    scat(text, label, sizeof(text)); scat(text, ": ", sizeof(text));
+    scat(text, value, sizeof(text));
+    char tmp[40]; scpy(tmp, text, sizeof(tmp));
+    fb_text(x + 10, y + h / 2 - 8, tmp, 0x10222E);
+    fb_rect(x + w - 34, y + 2, 32, h - 4,
+            open ? 0x6A1B9A : 0xECEFF1);
+    fb_text(x + w - 22, y + h / 2 - 8, "v",
+            open ? 0xFFFFFF : 0x37474F);
+}
+static void fb_gui_button(int x, int y, int w, int h,
+                          const char *label, u32 bg) {
+    fb_rect(x, y, w, h, bg);
+    fb_rect(x, y, w, 3, 0xFFFFFF);
+    int tx = x + (w - slen(label) * 8) / 2;
+    if (tx < x + 4) tx = x + 4;
+    fb_text(tx, y + h / 2 - 8, label, 0xFFFFFF);
+}
+static void fb_draw_agents(int x, int y, int w, int h) {
+    struct agents_gui_state st;
+    agents_gui_get_state(&st);
+    fb_rect(x, y, w, h, 0xF6F7EB);
+    fb_rect(x, y, w, 26, 0x6A1B9A);
+    fb_text(x + 10, y + 5, "Agenci AI (GUI) - dropdowny i +/-",
+            0xFFFFFF);
+    const char *btns[3] = { "_", "[]", "X" };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    for (int b = 0; b < 3; b++) {
+        int bx = x + w - 108 + b * 36;
+        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
+        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
+    }
+    /* lewy panel: filtr (dropdown) + lista agentow */
+    fb_rect(x + 24, y + 48, 520, 560, 0xFFFFFF);
+    fb_rect(x + 24, y + 48, 520, 3, 0x6A1B9A);
+    fb_text(x + 40, y + 62, "Lista agentow", 0x6A1B9A);
+    fb_text(x + 360, y + 62, "klik = zaznacz", 0x78909C);
+    { int fx, fy, fw, fh;
+      agents_field_rect(AGENTS_DD_FILTER, &fx, &fy, &fw, &fh);
+      fb_dropdown_field(fx, fy, fw, fh, "Filtr", st.filter,
+                        st.dropdown == AGENTS_DD_FILTER); }
+    fb_text(x + 40, y + 140, "Stan   Agent            Rodzaj / rola",
+            0x546E7A);
+    struct agents_gui_item items[16];
+    int n = agents_gui_items(items, 16);
+    for (int i = 0; i < n; i++) {
+        int ry = y + 164 + i * 27;
+        if (items[i].selected)
+            fb_rect(x + 32, ry, 504, 25, 0xE1BEE7);
+        fb_rect(x + 40, ry + 3, 44, 19,
+                items[i].enabled ? 0x43A047 : 0x90A4AE);
+        fb_text(x + 48, ry + 5, items[i].enabled ? "ON" : "off",
+                0xFFFFFF);
+        char tmp[36]; scpy(tmp, items[i].name, sizeof(tmp));
+        fb_text(x + 96, ry + 5, tmp, 0x10222E);
+        char detail[48]; detail[0] = 0;
+        scat(detail, items[i].kind, sizeof(detail));
+        scat(detail, " / ", sizeof(detail));
+        scat(detail, items[i].role, sizeof(detail));
+        scat(detail, items[i].builtin ? " [wbud.]" : " [dodany]",
+             sizeof(detail));
+        scpy(tmp, detail, sizeof(tmp));
+        fb_text(x + 272, ry + 5, tmp, 0x37474F);
+    }
+    if (!n)
+        fb_text(x + 40, y + 170, "(brak agentow dla tego filtra)",
+                0x78909C);
+    /* prawy panel: wybrany agent, uprawnienie, nowy agent */
+    fb_rect(x + 568, y + 48, 328, 560, 0xFFFFFF);
+    fb_rect(x + 568, y + 48, 328, 3, 0x6A1B9A);
+    fb_text(x + 592, y + 62, "Wybrany agent", 0x6A1B9A);
+    { char tmp[20]; scpy(tmp, st.selected, sizeof(tmp));
+      fb_text_big(x + 592, y + 86, tmp, 0x10222E, 2); }
+    { char detail[64]; detail[0] = 0;
+      scat(detail, st.selected_kind, sizeof(detail));
+      scat(detail, " / ", sizeof(detail));
+      scat(detail, st.selected_role, sizeof(detail));
+      char tmp[40]; scpy(tmp, detail, sizeof(tmp));
+      fb_text(x + 592, y + 124, tmp, 0x37474F); }
+    fb_text(x + 592, y + 146,
+            st.selected_builtin ? "wbudowany - tylko wylaczysz"
+                                : "dodany - mozesz usunac [-]",
+            0x78909C);
+    fb_gui_button(x + 592, y + 168, 280, 38,
+                  st.selected_enabled ? "Wylacz agenta"
+                                      : "Wlacz agenta",
+                  st.selected_enabled ? 0x546E7A : 0x43A047);
+    fb_text(x + 592, y + 228, "Uprawnienie (rozwijane menu):",
+            0x6A1B9A);
+    { int fx, fy, fw, fh;
+      agents_field_rect(AGENTS_DD_PERM, &fx, &fy, &fw, &fh);
+      fb_dropdown_field(fx, fy, fw, fh, st.perm,
+                        st.perm_on ? "ON" : "off",
+                        st.dropdown == AGENTS_DD_PERM); }
+    fb_gui_button(x + 796, y + 252, 38, 38, "+", 0x43A047);
+    fb_gui_button(x + 840, y + 252, 38, 38, "-", 0xC62828);
+    fb_text(x + 592, y + 302, "[+] nadaj  [-] odbierz uprawnienie",
+            0x78909C);
+    fb_text(x + 592, y + 330, "Nowy agent:", 0x6A1B9A);
+    fb_text(x + 592, y + 352, "Rodzaj (rozwijane menu):", 0x37474F);
+    { int fx, fy, fw, fh;
+      agents_field_rect(AGENTS_DD_KIND, &fx, &fy, &fw, &fh);
+      fb_dropdown_field(fx, fy, fw, fh, "Rodzaj", st.new_kind,
+                        st.dropdown == AGENTS_DD_KIND); }
+    fb_text(x + 592, y + 428, "Rola (rozwijane menu):", 0x37474F);
+    { int fx, fy, fw, fh;
+      agents_field_rect(AGENTS_DD_ROLE, &fx, &fy, &fw, &fh);
+      fb_dropdown_field(fx, fy, fw, fh, "Rola", st.new_role,
+                        st.dropdown == AGENTS_DD_ROLE); }
+    fb_gui_button(x + 592, y + 500, 136, 48, "+ Dodaj", 0x43A047);
+    fb_gui_button(x + 736, y + 500, 136, 48, "- Usun", 0xC62828);
+    fb_text(x + 592, y + 560, "Zmiany: sudo (haslo), audyt:",
+            0x78909C);
+    fb_text(x + 592, y + 582, "agents log", 0x78909C);
+    /* otwarte rozwijane menu na wierzchu paneli */
+    if (st.dropdown != AGENTS_DD_NONE) {
+        int dx, dy, dw, dh;
+        agents_dropdown_rect(st.dropdown, &dx, &dy, &dw, &dh);
+        fb_rect(dx - 2, dy - 2, dw + 4, dh + 4, 0x6A1B9A);
+        fb_rect(dx, dy, dw, dh, 0xFFFFFF);
+        int oh = agents_option_h(st.dropdown);
+        int count = agents_gui_dropdown_count();
+        for (int i = 0; i < count; i++) {
+            char value[24], label[64]; int current;
+            agents_gui_dropdown_option(i, value, sizeof(value),
+                                       label, sizeof(label),
+                                       &current);
+            int oy = dy + 2 + i * oh;
+            if (current) fb_rect(dx + 2, oy, dw - 4, oh - 2,
+                                 0xE1BEE7);
+            char tmp[32]; scpy(tmp, label, sizeof(tmp));
+            fb_text(dx + 10, oy + oh / 2 - 8, tmp, 0x10222E);
+            if (current)
+                fb_text(dx + dw - 22, oy + oh / 2 - 8, "<",
+                        0x6A1B9A);
+        }
+    }
+}
+
 /* Jedna ikona pulpitu z rejestru (5.1): kafelek Material +
    glif aplikacji + etykieta; pozycja z autorozmieszczania
    (siatka slotow) albo ukladu recznego. */
@@ -2251,7 +2511,8 @@ static int draw_fb(int verbose) {
         return 1;
     }
 
-    fb_rect(0, 0, FB_W, FB_H, 0x1B3A4B);              /* tlo pulpitu */
+    if (wallpaper_on) fb_draw_wallpaper();   /* tapeta: bialy wegorz */
+    else fb_rect(0, 0, FB_W, FB_H, 0x1B3A4B); /* jednolite tlo */
     fb_rect(0, 0, FB_W, 28, 0x10222E);                /* gorny pasek */
     fb_text(10, 6, "ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
             " - pulpit (LXDE/Openbox style)", 0xFFFFFF);
@@ -2325,6 +2586,9 @@ static int draw_fb(int verbose) {
         } else if (app_open == 31) {
             /* Rufus: duze okno bootowalnego nosnika USB */
             fb_draw_rufus(84, 36, 920, 660);
+        } else if (app_open == 3) {
+            /* Agenci: duzy panel z dropdownami i +/- */
+            fb_draw_agents(84, 36, 920, 660);
         } else {
         fb_rect(wx, wy, ww, wh, 0xF6F7EB);
         fb_rect(wx, wy, ww, 26, 0x2E86AB);
@@ -2474,7 +2738,8 @@ void desktop_mouse_click(int x, int y) {
     if (app_open && win_state[app_open] != 2) {
         int maxed = win_state[app_open] == 3 || app_open == 7 ||
                     app_open == 13 || app_open == 1 ||
-                    app_open == 14 || app_open == 20 || app_open == 29 ||
+                    app_open == 14 || app_open == 20 || app_open == 3 ||
+                    app_open == 29 ||
                     app_open == 30 || app_open == 31 ||
                     (app_open >= 26 && app_open <= 28);
         int wx = maxed ? 84 : 140, wy = maxed ? 36 : 110;
@@ -2526,79 +2791,95 @@ void desktop_mouse_click(int x, int y) {
                 return;
             }
         }
-        /* Agenci AI: filtr (wiersz 1), zaznaczanie agenta
-           (wiersze 3..), przyciski Dodaj/Wlacz/Wylacz/Usun/
-           Uprawnienia w wierszu po liscie. Zmiany wymagaja sudo -
-           klik bez root daje odmowe z podpowiedzia, jak Kill. */
+        /* Agenci AI (5.6): rozwijane menu pol wyboru
+           (filtr/uprawnienie/rodzaj/rola), przyciski +/-
+           dodaj/usun agenta i nadaj/odbierz uprawnienie,
+           klik wiersza zaznacza agenta. Mutacje przez sudo
+           (haslo), jak komendy odpowiedniki agents gui ... */
         if (app_open == 3) {
-            int awx = maxed ? 84 : 140, awy = maxed ? 36 : 110;
-            int row = (y - (awy + 36)) / 20;
-            char lines[24][72];
-            int ln = agents_gui_lines(lines, 24);
-            if (row == 1 && x >= awx + 10) {
-                static const char *fn[5] = { "wszyscy", "wbudowani",
-                    "dodani", "wlaczeni", "wylaczeni" };
-                int col = (x - (awx + 10)) / 8 - 7; /* po "Filtr: " */
-                int acc = 0;
-                for (int f = 0; f < 5; f++) {
-                    int w = slen(fn[f]) + 3;
-                    if (col >= acc && col < acc + w) {
-                        char cmd[40]; cmd[0] = 0;
-                        scat(cmd, "agents gui ", 40); scat(cmd, fn[f], 40);
-                        kputs("mysz: klik filtra agentow\n");
-                        shell_execute(cmd);
-                        break;
+            struct agents_gui_state st;
+            agents_gui_get_state(&st);
+            if (st.dropdown != AGENTS_DD_NONE) {
+                int dx, dy, dw, dh;
+                agents_dropdown_rect(st.dropdown, &dx, &dy, &dw, &dh);
+                int oh = agents_option_h(st.dropdown);
+                int count = agents_gui_dropdown_count();
+                int handled = 0;
+                for (int i = 0; i < count; i++) {
+                    int oy = dy + 2 + i * oh;
+                    if (!gui_in_rect(x, y, dx, oy, dw, oh)) continue;
+                    char value[24], label[64]; int current;
+                    agents_gui_dropdown_option(i, value,
+                        sizeof(value), label, sizeof(label),
+                        &current);
+                    char cmd[96]; cmd[0] = 0;
+                    if (st.dropdown == AGENTS_DD_PERM) {
+                        /* klik checkboxa uprawnienia: przelacz */
+                        scat(cmd, "sudo agents gui perm-choose ",
+                             sizeof(cmd));
+                    } else {
+                        scat(cmd, "agents gui choose ", sizeof(cmd));
                     }
-                    acc += w;
-                }
-                draw_fb(0);
-                return;
-            }
-            if (row >= 3 && row < ln - 3 && x >= awx + 10) {
-                /* nazwa agenta: po "> [ON]  " / "  [off] " (8 znakow) */
-                char name[24]; int n = 0;
-                const char *l = lines[row] + 8;
-                while (l[n] && l[n] != ' ' && n < 23) {
-                    name[n] = l[n]; n++;
-                }
-                name[n] = 0;
-                if (name[0] && name[0] != '(') {
-                    char cmd[48]; cmd[0] = 0;
-                    scat(cmd, "agents select ", 48); scat(cmd, name, 48);
-                    kputs("mysz: klik agenta (zaznaczam)\n");
+                    scat(cmd, value, sizeof(cmd));
+                    kputs("mysz: klik opcji rozwijanego menu "
+                          "Agentow\n");
                     shell_execute(cmd);
+                    handled = 1;
+                    break;
+                }
+                if (!handled) {
+                    kputs("mysz: zamykam rozwijane menu Agentow\n");
+                    shell_execute("agents gui dropdown close");
                 }
                 draw_fb(0);
                 return;
             }
-            if (row == ln - 3 && x >= awx + 10) {
-                int col = (x - (awx + 10)) / 8;
-                const char *cmd = 0;
-                if (col < 9) cmd = "agents add";
-                else if (col < 18) cmd = "agents enable";
-                else if (col < 28) cmd = "agents disable";
-                else if (col < 36) cmd = "agents remove";
-                else cmd = "agents perm";
-                /* wybrany agent dokleja agents_handle przez select:
-                   tu komenda z nazwa zaznaczonego z wiersza 2 */
-                char full[64]; full[0] = 0;
-                scat(full, cmd, 64);
-                if (!streq(cmd, "agents add") &&
-                    !streq(cmd, "agents perm")) {
-                    const char *sel = lines[2];
-                    int k = 0;
-                    while (sel[k] && !(sel[k] == ':' &&
-                           sel[k + 1] == ' ' &&
-                           sel[k - 1] == 'y')) k++;
-                    /* "Zaznaczony: <nazwa>" na koncu wiersza 2 */
-                    const char *z = 0;
-                    for (int j = 0; sel[j]; j++)
-                        if (sel[j] == 'Z' && sel[j + 1] == 'a') z = sel + j;
-                    if (z) { scat(full, " ", 64); scat(full, z + 12, 64); }
-                    (void)k;
+            static const int fields[4] = { AGENTS_DD_FILTER,
+                AGENTS_DD_PERM, AGENTS_DD_KIND, AGENTS_DD_ROLE };
+            static const char *field_cmd[4] = {
+                "agents gui dropdown filter",
+                "agents gui dropdown perm",
+                "agents gui dropdown kind",
+                "agents gui dropdown role" };
+            for (int i = 0; i < 4; i++) {
+                int fx, fy, fw, fh;
+                agents_field_rect(fields[i], &fx, &fy, &fw, &fh);
+                if (gui_in_rect(x, y, fx, fy, fw, fh)) {
+                    kputs("mysz: klik pola wyboru Agentow "
+                          "(rozwijane menu)\n");
+                    shell_execute(field_cmd[i]);
+                    draw_fb(0);
+                    return;
                 }
-                kputs("mysz: klik przycisku w aplikacji Agenci\n");
-                shell_execute(full);
+            }
+            struct agents_gui_item items[16];
+            int n = agents_gui_items(items, 16);
+            for (int i = 0; i < n; i++) {
+                if (!gui_in_rect(x, y, 116, 200 + i * 27, 504, 25))
+                    continue;
+                char cmd[64]; cmd[0] = 0;
+                scat(cmd, "agents select ", sizeof(cmd));
+                scat(cmd, items[i].name, sizeof(cmd));
+                kputs("mysz: klik agenta (zaznaczam)\n");
+                shell_execute(cmd);
+                draw_fb(0);
+                return;
+            }
+            const char *cmd = 0;
+            if (gui_in_rect(x, y, 676, 204, 280, 38))
+                cmd = "sudo agents gui toggle";
+            else if (gui_in_rect(x, y, 880, 288, 38, 38))
+                cmd = "sudo agents gui perm-plus";
+            else if (gui_in_rect(x, y, 924, 288, 38, 38))
+                cmd = "sudo agents gui perm-minus";
+            else if (gui_in_rect(x, y, 676, 536, 136, 48))
+                cmd = "sudo agents gui plus";
+            else if (gui_in_rect(x, y, 820, 536, 136, 48))
+                cmd = "sudo agents gui minus";
+            if (cmd) {
+                kputs("mysz: klik przycisku +/- w panelu "
+                      "Agentow\n");
+                shell_execute(cmd);
                 draw_fb(0);
                 return;
             }
@@ -3036,6 +3317,10 @@ int desktop_handle(const char *line) {
         streq(line, "sound gui") || streq(line, "alsamixer gui")) {
         cmd_app_window(19); return 1;
     }
+    if (streq(line, "wallpaper") || streq(line, "tapeta"))
+        return cmd_wallpaper(0);
+    if (starts(line, "wallpaper ")) return cmd_wallpaper(line + 10);
+    if (starts(line, "tapeta ")) return cmd_wallpaper(line + 7);
     if (streq(line, "logo")) { cmd_logo(); return 1; }
     if (streq(line, "menu") || streq(line, "start")) {
         cmd_start_menu(); return 1;
@@ -3043,10 +3328,23 @@ int desktop_handle(const char *line) {
     if (streq(line, "window")) return cmd_window(0);
     if (starts(line, "window ")) return cmd_window(line + 7);
     if (streq(line, "agents gui") || starts(line, "agents gui ")) {
-        if (starts(line, "agents gui ") &&
-            !agents_gui_set_filter(line + 11)) {
+        const char *sub = starts(line, "agents gui ")
+                          ? line + 11 : "";
+        if (starts(sub, "dropdown") || starts(sub, "choose ") ||
+            streq(sub, "plus") || streq(sub, "minus") ||
+            starts(sub, "perm-") || streq(sub, "toggle") ||
+            streq(sub, "status") || streq(sub, "add-button") ||
+            streq(sub, "remove-button")) {
+            /* komendy odpowiedniki klikniec panelu Agentow */
+            agents_handle(line);
+            cmd_app_window(3); return 1;
+        }
+        if (sub[0] && !agents_gui_set_filter(sub)) {
             kputs("uzycie: agents gui "
-                  "[wszyscy|wbudowani|dodani|wlaczeni|wylaczeni]\n");
+                  "[wszyscy|wbudowani|dodani|wlaczeni|wylaczeni] | "
+                  "dropdown filter|kind|role|perm|close | "
+                  "choose <wartosc> | plus|minus|perm-plus|"
+                  "perm-minus|toggle|status\n");
             return 1;
         }
         cmd_app_window(3); return 1;

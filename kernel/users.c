@@ -8,6 +8,7 @@
 #include "security.h"
 #include "vfs.h"
 #include "input.h"
+#include "persist.h"
 
 typedef unsigned long long u64;
 
@@ -49,17 +50,21 @@ static const char *first_word(const char *line, char *buf, int max) {
 }
 
 /* ---------- konta ---------- */
-#define NUSERS 2
+/* Konta dynamiczne (5.4): root + armani domyslnie, useradd
+   dodaje kolejne (max 8); zainstalowany system zapisuje konta
+   i hashe hasel na JRK (persist.c), live trzyma je w RAM. */
+#define NUSERS 8
 struct account {
-    const char *name;
+    char name[24];
     int uid;
-    const char *home;
-    int in_sudoers;      /* moze sudo (lista sudoers w RAM) */
+    char home[40];
+    int in_sudoers;
     u64 pass_hash;       /* tylko hash, nigdy haslo jawne */
+    int used;
 };
 static struct account accounts[NUSERS] = {
-    { "root",   0,    "/root",        1, 0 },
-    { "armani", 1000, "/home/armani", 1, 0 },
+    { "root",   0,    "/root",        1, 0, 1 },
+    { "armani", 1000, "/home/armani", 1, 0, 1 },
 };
 static int current_user = 1;   /* shell startuje jako armani */
 static int sudo_elevated;      /* trwa wykonanie komendy przez sudo */
@@ -83,9 +88,61 @@ static u64 pass_hash_of(const char *user, const char *pass) {
 }
 static struct account *find_account(const char *name) {
     for (int i = 0; i < NUSERS; i++)
-        if (streq(accounts[i].name, name)) return &accounts[i];
+        if (accounts[i].used && streq(accounts[i].name, name))
+            return &accounts[i];
     return 0;
 }
+static void account_home(struct account *acc) {
+    if (acc->uid == 0) { scpy(acc->home, "/root", 40); return; }
+    scpy(acc->home, "/home/", 40);
+    int n = slen(acc->home);
+    scpy(acc->home + n, acc->name, 40 - n);
+}
+/* Eksport/import kont dla persist.c (hash, nigdy haslo). */
+int users_count(void) {
+    int n = 0;
+    for (int i = 0; i < NUSERS; i++) if (accounts[i].used) n++;
+    return n;
+}
+int users_get(int i, char *name, int max, int *uid, int *sudo,
+              u64 *hash) {
+    int seen = 0;
+    for (int k = 0; k < NUSERS; k++) {
+        if (!accounts[k].used) continue;
+        if (seen++ != i) continue;
+        scpy(name, accounts[k].name, max);
+        *uid = accounts[k].uid; *sudo = accounts[k].in_sudoers;
+        *hash = accounts[k].pass_hash;
+        return 1;
+    }
+    return 0;
+}
+int users_import(const char *name, int uid, int sudo, u64 hash) {
+    if (!name[0] || slen(name) > 23) return 0;
+    struct account *acc = find_account(name);
+    if (!acc) {
+        for (int i = 0; i < NUSERS; i++)
+            if (!accounts[i].used) { acc = &accounts[i]; break; }
+        if (!acc) return 0;
+        scpy(acc->name, name, 24);
+        acc->used = 1;
+    }
+    acc->uid = uid; acc->in_sudoers = sudo; acc->pass_hash = hash;
+    account_home(acc);
+    return 1;
+}
+int users_ensure(const char *name, const char *password, int sudo) {
+    struct account *acc = find_account(name);
+    int uid = acc ? acc->uid : 1000;
+    if (!acc) {
+        for (int i = 0; i < NUSERS; i++)
+            if (accounts[i].used && accounts[i].uid >= uid)
+                uid = accounts[i].uid + 1;
+    }
+    return users_import(name, uid, sudo,
+                        pass_hash_of(name, password));
+}
+int users_current_uid(void) { return accounts[current_user].uid; }
 
 void users_init(void) {
     /* Hasla domyslne tymczasowe (README: zmien komenda passwd).
@@ -93,6 +150,7 @@ void users_init(void) {
        startowe wersji live, jak "raspberry" w Raspberry Pi OS. */
     accounts[0].pass_hash = pass_hash_of("root", "root");
     accounts[1].pass_hash = pass_hash_of("armani", "armani");
+    accounts[0].used = accounts[1].used = 1;
     current_user = 1;
     sudo_elevated = 0;
     agent_admin_ctx = 0;
@@ -127,13 +185,14 @@ void users_agent_context(int is_admin, int enabled) {
 static const char *bin_programs[] = {
     "help", "man", "info", "echo", "ls", "cd", "pwd", "tree", "cat",
     "which", "whoami", "id",
-    "su", "sudo", "passwd", "export",
+    "su", "sudo", "passwd", "export", "useradd", "userdel",
+    "persist", "trwalosc",
     "getit", "apt", "dpkg", "chmod", "hood", "lscpu", "lspci", "lsusb", "lsmod", "dmesg",
     "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib",
-    "security", "update", "desktop", "gui", "monitor", "top",
-    "ifconfig", "iwconfig", "nmap", "net", "nmcli",
+    "security", "update", "amd-info", "amd-gpu", "amd64", "desktop", "gui", "wallpaper", "tapeta", "monitor", "top",
+    "ifconfig", "iwconfig", "usb", "wifi", "nmap", "net", "nmcli",
     "ip", "ping", "ping6", "ipv6", "nslookup", "host", "dig",
-    "curl", "wget", "tls", "tornet", "tor", "tordaemon",
+    "curl", "wget", "tls", "cacerts", "ca-store", "tornet", "tor", "tordaemon",
     "dhclient", "udhcpc", "netstat", "ss", "firewall", "iptables",
     "testdisk", "gparted", "disks", "ntp", "taskbar", "logo", "menu", "start",
     "clock", "timezone", "timedatectl", "zegar",
@@ -239,6 +298,10 @@ static int is_admin_command(const char *line) {
         starts(line, "agents delete") ||
         starts(line, "agents usun") ||
         starts(line, "agents perm") ||
+        starts(line, "agents gui plus") ||
+        starts(line, "agents gui minus") ||
+        starts(line, "agents gui perm-") ||
+        starts(line, "agents gui toggle") ||
         starts(line, "agents provider ") ||
         starts(line, "agents apikey") ||
         starts(line, "agents exec")) return 1;
@@ -282,6 +345,10 @@ static int is_admin_command(const char *line) {
         starts(line, "ustawienia keyboard ") ||
         starts(line, "settings language ") ||
         starts(line, "settings keyboard ")) return 1;
+    if (starts(line, "useradd ") || starts(line, "userdel ") ||
+        starts(line, "persist save") || starts(line, "persist load") ||
+        starts(line, "trwalosc save") || starts(line, "trwalosc load"))
+        return 1;
     if (starts(line, "installer run") ||
         starts(line, "instalator run")) return 1;
     /* instalacja .exe: sudo + potwierdzenie INSTALUJ */
@@ -423,7 +490,7 @@ static int cmd_su(const char *arg) {
     struct account *acc = find_account(target);
     if (!acc) {
         kputs("su: brak uzytkownika '"); kputs(target);
-        kputs("' (jest: root, armani)\n");
+        kputs("' (konta: cat /etc/passwd)\n");
         return 1;
     }
     if (acc == &accounts[current_user]) {
@@ -542,7 +609,10 @@ static int cmd_passwd(const char *arg) {
     for (int i = 0; p1[i]; i++) p1[i] = 0;
     for (int i = 0; p2[i]; i++) p2[i] = 0;
     kputs("passwd: haslo konta "); kputs(acc->name);
-    kputs(" zmienione (hash w RAM, po reboot wraca domyslne)\n");
+    kputs(persist_installed()
+        ? " zmienione i zapisane na JRK (trwale po reboot)\n"
+        : " zmienione (live: hash w RAM, po reboot wraca domyslne)\n");
+    persist_save();
     security_event("passwd: haslo zmienione");
     return 1;
 }
@@ -583,6 +653,59 @@ int users_handle(const char *line) {
     if (starts(line, "sudo ")) return cmd_sudo(line + 5);
     if (streq(line, "passwd")) return cmd_passwd("");
     if (starts(line, "passwd ")) return cmd_passwd(line + 7);
+    if (starts(line, "useradd ")) {
+        /* sudo useradd <nazwa> [haslo] [sudo] - haslo bez echa,
+           gdy nie podane; konto zapisywane na JRK (zainstalowany) */
+        if (agent_ctx) {
+            kputs("useradd: tylko czlowiek/root\n");
+            security_event("useradd: odmowa dla agenta AI");
+            return 1;
+        }
+        char name[24]; const char *rest =
+            first_word(line + 8, name, sizeof(name));
+        if (!name[0] || find_account(name)) {
+            kputs("useradd: konto istnieje albo brak nazwy\n");
+            return 1;
+        }
+        char pass[64]; int sudo = 0;
+        if (*rest) {
+            char w[64]; const char *r2 = first_word(rest, w, sizeof(w));
+            if (streq(w, "sudo")) { sudo = 1; pass[0] = 0; }
+            else {
+                scpy(pass, w, sizeof(pass));
+                if (streq(r2, "sudo")) sudo = 1;
+            }
+        } else pass[0] = 0;
+        if (!pass[0]) read_password("Haslo nowego konta: ",
+                                     pass, sizeof(pass));
+        if (!pass[0] || !users_ensure(name, pass, sudo)) {
+            kputs("useradd: nie utworzono (puste haslo / limit kont)\n");
+            return 1;
+        }
+        for (int i = 0; pass[i]; i++) pass[i] = 0;
+        kputs("useradd: utworzono konto "); kputs(name);
+        kputs(sudo ? " (sudoers)\n" : "\n");
+        security_event("useradd: nowe konto");
+        persist_save();
+        return 1;
+    }
+    if (starts(line, "userdel ")) {
+        if (agent_ctx) {
+            kputs("userdel: tylko czlowiek/root\n");
+            return 1;
+        }
+        struct account *acc = find_account(line + 8);
+        if (!acc || acc->uid == 0 ||
+            acc == &accounts[current_user]) {
+            kputs("userdel: nie mozna usunac (root/biezace/brak)\n");
+            return 1;
+        }
+        kputs("userdel: usunieto konto "); kputs(acc->name); kputs("\n");
+        acc->used = 0; acc->name[0] = 0; acc->pass_hash = 0;
+        security_event("userdel: konto usuniete");
+        persist_save();
+        return 1;
+    }
     return 0;
 }
 

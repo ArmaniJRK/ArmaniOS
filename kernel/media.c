@@ -93,8 +93,9 @@ struct codec {
     const char *desc;
 };
 static const struct codec codecs[] = {
-    { "h264", "wideo", ".mp4 .mkv .avi", "rejestr",
-      "H.264/AVC: dekodera brak, rozpoznawany kontener MP4/MKV" },
+    { "h264", "wideo", ".mp4 .mkv .avi .h264", "naglowek",
+      "H.264/AVC: parser Annex B NAL + SPS (profil/poziom/"
+      "rozdzielczosc, codecs probe); dekodera pikseli BRAK" },
     { "h265", "wideo", ".mp4 .mkv", "rejestr",
       "H.265/HEVC: dekodera brak" },
     { "vp9", "wideo", ".webm .mkv", "rejestr",
@@ -108,7 +109,8 @@ static const struct codec codecs[] = {
     { "aac", "audio", ".m4a .mp4 .aac", "rejestr",
       "AAC: dekodera brak" },
     { "mp3", "audio", ".mp3", "naglowek",
-      "MP3: naglowek ID3/frame sync rozpoznawany, dekodera brak" },
+      "MP3: parser ID3v2 + ramek MPEG (bitrate/czestotliwosc/"
+      "kanaly/czas, codecs probe); dekodera probek BRAK" },
     { "flac", "audio", ".flac", "naglowek",
       "FLAC: naglowek fLaC rozpoznawany, dekodera brak" },
     { "vorbis", "audio", ".ogg .oga", "rejestr",
@@ -219,6 +221,264 @@ static const char *detect_format(const u8 *d, int len,
     return "nieznany";
 }
 
+
+/* ---------- parser MP3 (ramki MPEG audio) ----------
+   Prawdziwe parsowanie naglowkow ramek i ID3v2: wersja, warstwa,
+   bitrate, czestotliwosc, kanaly, dlugosc ramki, liczba ramek,
+   szacowany czas. Dekodowanie probek (Huffman/IMDCT/polyphase)
+   NIE jest zaimplementowane - raport uczciwie. */
+struct mp3_info {
+    int frames, bitrate_kbps, sample_rate, channels, version, layer;
+    int duration_ms, xing, id3_bytes;
+};
+static const int mp3_bitrates_v1_l3[16] =
+    {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
+static const int mp3_bitrates_v2_l3[16] =
+    {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0};
+static int mp3_parse(const u8 *d, int len, struct mp3_info *out) {
+    for (int i = 0; i < (int)sizeof(*out); i++) ((u8 *)out)[i] = 0;
+    int p = 0;
+    if (len >= 10 && d[0] == 'I' && d[1] == 'D' && d[2] == '3') {
+        int sz = ((d[6] & 0x7F) << 21) | ((d[7] & 0x7F) << 14) |
+                 ((d[8] & 0x7F) << 7) | (d[9] & 0x7F);
+        out->id3_bytes = 10 + sz;
+        p = out->id3_bytes;
+    }
+    /* znajdz pierwszy sync */
+    while (p + 4 <= len && !(d[p] == 0xFF && (d[p + 1] & 0xE0) == 0xE0))
+        p++;
+    long long total_samples = 0;
+    while (p + 4 <= len) {
+        if (!(d[p] == 0xFF && (d[p + 1] & 0xE0) == 0xE0)) break;
+        int ver_bits = (d[p + 1] >> 3) & 3;   /* 3=V1 2=V2 0=V2.5 */
+        int layer_bits = (d[p + 1] >> 1) & 3; /* 1=Layer III */
+        int br_idx = (d[p + 2] >> 4) & 0xF;
+        int sr_idx = (d[p + 2] >> 2) & 3;
+        int padding = (d[p + 2] >> 1) & 1;
+        int ch_mode = (d[p + 3] >> 6) & 3;
+        if (ver_bits == 1 || layer_bits == 0 || br_idx == 0 ||
+            br_idx == 15 || sr_idx == 3)
+            break;
+        int version = ver_bits == 3 ? 1 : ver_bits == 2 ? 2 : 25;
+        int layer = 4 - layer_bits;
+        static const int sr_v1[3] = {44100, 48000, 32000};
+        int sr = sr_v1[sr_idx];
+        if (version == 2) sr /= 2;
+        if (version == 25) sr /= 4;
+        int br;
+        if (layer == 3)
+            br = version == 1 ? mp3_bitrates_v1_l3[br_idx]
+                              : mp3_bitrates_v2_l3[br_idx];
+        else
+            br = mp3_bitrates_v1_l3[br_idx];  /* przyblizenie L1/L2 */
+        if (!br) break;
+        int frame_len;
+        if (layer == 1)
+            frame_len = (12 * br * 1000 / sr + padding) * 4;
+        else if (layer == 3 && version != 1)
+            frame_len = 72 * br * 1000 / sr + padding;
+        else
+            frame_len = 144 * br * 1000 / sr + padding;
+        if (frame_len < 4) break;
+        if (out->frames == 0) {
+            out->bitrate_kbps = br; out->sample_rate = sr;
+            out->channels = ch_mode == 3 ? 1 : 2;
+            out->version = version; out->layer = layer;
+            /* Xing/Info w pierwszej ramce */
+            for (int i = p; i + 4 <= len && i < p + frame_len; i++)
+                if ((d[i] == 'X' && d[i+1] == 'i' && d[i+2] == 'n' &&
+                     d[i+3] == 'g') ||
+                    (d[i] == 'I' && d[i+1] == 'n' && d[i+2] == 'f' &&
+                     d[i+3] == 'o'))
+                    out->xing = 1;
+        }
+        out->frames++;
+        total_samples += layer == 1 ? 384 :
+                         (layer == 3 && version != 1) ? 576 : 1152;
+        if (p + frame_len > len) break;   /* ostatnia, ucieta */
+        p += frame_len;
+    }
+    if (out->sample_rate)
+        out->duration_ms =
+            (int)(total_samples * 1000 / out->sample_rate);
+    return out->frames > 0;
+}
+
+/* ---------- parser H.264 (Annex B + SPS) ----------
+   Prawdziwe parsowanie jednostek NAL i SPS (Exp-Golomb):
+   profil, poziom, rozdzielczosc, ref frames. Dekodowanie
+   pikseli (CABAC/CAVLC, predykcja, IDCT) NIE jest
+   zaimplementowane - raport uczciwie. */
+struct h264_info {
+    int nals, sps, pps, idr, slices, profile, level;
+    int width, height, ref_frames;
+};
+struct bitreader { const u8 *d; int len, pos; };
+static int br_bit(struct bitreader *b) {
+    if (b->pos >= b->len * 8) return 0;
+    int v = (b->d[b->pos / 8] >> (7 - b->pos % 8)) & 1;
+    b->pos++;
+    return v;
+}
+static int br_bits(struct bitreader *b, int n) {
+    int v = 0;
+    while (n--) v = (v << 1) | br_bit(b);
+    return v;
+}
+static int br_ue(struct bitreader *b) {
+    int zeros = 0;
+    while (zeros < 31 && !br_bit(b)) zeros++;
+    return (1 << zeros) - 1 + br_bits(b, zeros);
+}
+static int h264_parse_sps(const u8 *d, int len, struct h264_info *out) {
+    /* d = RBSP po naglowku NAL, z emulation prevention */
+    static u8 rbsp[256];
+    int n = 0;
+    for (int i = 0; i < len && n < 256; i++) {
+        if (i >= 2 && d[i] == 3 && d[i - 1] == 0 && d[i - 2] == 0)
+            continue;
+        rbsp[n++] = d[i];
+    }
+    if (n < 4) return 0;
+    struct bitreader b = { rbsp, n, 0 };
+    out->profile = br_bits(&b, 8);
+    br_bits(&b, 8);                       /* constraint flags */
+    out->level = br_bits(&b, 8);
+    br_ue(&b);                            /* sps id */
+    if (out->profile == 100 || out->profile == 110 ||
+        out->profile == 122 || out->profile == 244 ||
+        out->profile == 44 || out->profile == 83 ||
+        out->profile == 86 || out->profile == 118 ||
+        out->profile == 128 || out->profile == 138 ||
+        out->profile == 139 || out->profile == 134) {
+        int chroma = br_ue(&b);
+        if (chroma == 3) br_bit(&b);
+        br_ue(&b); br_ue(&b);             /* bit depth luma/chroma */
+        br_bit(&b);                       /* qpprime */
+        if (br_bit(&b)) {                 /* seq scaling matrix */
+            int cnt = chroma != 3 ? 8 : 12;
+            for (int i = 0; i < cnt; i++)
+                if (br_bit(&b)) {
+                    int size = i < 6 ? 16 : 64;
+                    int last = 8, next = 8;
+                    for (int j = 0; j < size; j++) {
+                        if (next) {
+                            int delta = br_ue(&b);
+                            delta = (delta & 1) ? (delta + 1) / 2
+                                                : -(delta / 2);
+                            next = (last + delta + 256) % 256;
+                        }
+                        last = next ? next : last;
+                    }
+                }
+        }
+    }
+    br_ue(&b);                            /* log2_max_frame_num-4 */
+    int poc = br_ue(&b);
+    if (poc == 0) br_ue(&b);
+    else if (poc == 1) {
+        br_bit(&b); br_ue(&b); br_ue(&b);
+        int cycles = br_ue(&b);
+        for (int i = 0; i < cycles; i++) br_ue(&b);
+    }
+    out->ref_frames = br_ue(&b);
+    br_bit(&b);                           /* gaps */
+    int w_mbs = br_ue(&b) + 1;
+    int h_map = br_ue(&b) + 1;
+    int frame_only = br_bit(&b);
+    if (!frame_only) br_bit(&b);          /* mb_adaptive */
+    br_bit(&b);                           /* direct_8x8 */
+    int crop_l = 0, crop_r = 0, crop_t = 0, crop_b = 0;
+    if (br_bit(&b)) {
+        crop_l = br_ue(&b); crop_r = br_ue(&b);
+        crop_t = br_ue(&b); crop_b = br_ue(&b);
+    }
+    out->width = w_mbs * 16 - (crop_l + crop_r) * 2;
+    out->height = (2 - frame_only) * h_map * 16 -
+                  (crop_t + crop_b) * 2 * (2 - frame_only);
+    return out->width > 0 && out->height > 0;
+}
+static int h264_parse(const u8 *d, int len, struct h264_info *out) {
+    for (int i = 0; i < (int)sizeof(*out); i++) ((u8 *)out)[i] = 0;
+    int p = 0;
+    while (p + 4 <= len) {
+        /* start code 00 00 01 albo 00 00 00 01 */
+        int sc = 0;
+        if (d[p] == 0 && d[p + 1] == 0 && d[p + 2] == 1) sc = 3;
+        else if (p + 5 <= len && d[p] == 0 && d[p + 1] == 0 &&
+                 d[p + 2] == 0 && d[p + 3] == 1) sc = 4;
+        if (!sc) { p++; continue; }
+        int nal_start = p + sc;
+        if (nal_start >= len) break;
+        int nal_type = d[nal_start] & 0x1F;
+        int next = len;
+        for (int q = nal_start + 1; q + 3 <= len; q++)
+            if (d[q] == 0 && d[q + 1] == 0 &&
+                (d[q + 2] == 1 ||
+                 (q + 4 <= len && d[q + 2] == 0 && d[q + 3] == 1))) {
+                next = q; break;
+            }
+        out->nals++;
+        if (nal_type == 7) {
+            out->sps++;
+            h264_parse_sps(d + nal_start + 1,
+                           next - nal_start - 1, out);
+        } else if (nal_type == 8) out->pps++;
+        else if (nal_type == 5) { out->idr++; out->slices++; }
+        else if (nal_type == 1) out->slices++;
+        p = next;
+    }
+    return out->nals > 0;
+}
+static void codecs_probe(const u8 *d, int len, const char *name) {
+    struct mp3_info mi;
+    struct h264_info hi;
+    int is_mp3 = mp3_parse(d, len, &mi);
+    int is_h264 = h264_parse(d, len, &hi);
+    if (is_h264 && hi.sps) {
+        kputs("codecs probe "); kputs(name);
+        kputs(": H.264 Annex B, NAL="); put_num(hi.nals);
+        kputs(" SPS="); put_num(hi.sps);
+        kputs(" PPS="); put_num(hi.pps);
+        kputs(" IDR="); put_num(hi.idr);
+        kputs(" slice="); put_num(hi.slices);
+        kputs("\n  profil "); put_num(hi.profile);
+        kputs(" poziom "); put_num(hi.level / 10);
+        kputs("."); put_num(hi.level % 10);
+        kputs(", rozdzielczosc "); put_num(hi.width);
+        kputs("x"); put_num(hi.height);
+        kputs(", ref frames "); put_num(hi.ref_frames);
+        kputs("\n  DEKODER PIKSELI: BRAK (parser NAL/SPS tylko; "
+              "odtwarzanie = os czasu i raport)\n");
+        return;
+    }
+    if (is_mp3) {
+        kputs("codecs probe "); kputs(name);
+        kputs(": MP3 MPEG-"); put_num(mi.version == 25 ? 2 : mi.version);
+        if (mi.version == 25) kputs(".5");
+        kputs(" Layer "); put_num(mi.layer);
+        kputs(", "); put_num(mi.bitrate_kbps); kputs(" kbps, ");
+        put_num(mi.sample_rate); kputs(" Hz, ");
+        kputs(mi.channels == 1 ? "mono" : "stereo");
+        kputs(", ramek "); put_num(mi.frames);
+        kputs(", czas ~"); put_num(mi.duration_ms / 1000);
+        kputs("."); put_num((mi.duration_ms % 1000) / 100);
+        kputs(" s");
+        if (mi.id3_bytes) {
+            kputs(", ID3v2 "); put_num(mi.id3_bytes); kputs(" B");
+        }
+        if (mi.xing) kputs(", Xing/Info");
+        kputs("\n  DEKODER PROBEK: BRAK (parser ramek tylko; "
+              "odtwarzanie = os czasu i raport)\n");
+        return;
+    }
+    char codec[24];
+    const char *cont = detect_format(d, len, name, codec, 24);
+    kputs("codecs probe "); kputs(name); kputs(": kontener ");
+    kputs(cont); kputs(", kodek "); kputs(codec);
+    kputs(" (parser MP3/H.264 nie znalazl ramek/NAL)\n");
+}
+
 static int cmd_codecs(const char *args) {
     char buf[160]; char *tok[8];
     int n = tokenize(args, buf, tok);
@@ -253,6 +513,16 @@ static int cmd_codecs(const char *args) {
         kputs(cont); kputs(", kodek "); kputs(codec); kputs("\n");
         return 1;
     }
+    if (streq(tok[0], "probe") && n > 1) {
+        static u8 data[65536];
+        int len = fs_jrk_read_bin(tok[1], data, 65536);
+        if (len < 0) {
+            kputs("codecs probe: brak pliku na JRK (/mnt/jrk/...)\n");
+            return 1;
+        }
+        codecs_probe(data, len, tok[1]);
+        return 1;
+    }
     if (streq(tok[0], "test")) {
         static const struct { u8 magic[12]; const char *name;
                               const char *want; } tests[] = {
@@ -277,10 +547,41 @@ static int cmd_codecs(const char *args) {
         kputs("codecs test: rozpoznawanie naglowkow ");
         put_num(ok); kputs("/"); put_num(total);
         kputs(ok == total ? " OK\n" : " BLAD\n");
+        /* parser MP3: 3 ramki MPEG1 L3 128kbps/44100 (417 B) */
+        {
+            static u8 mp3[417 * 3];
+            for (int f = 0; f < 3; f++) {
+                mp3[f * 417] = 0xFF; mp3[f * 417 + 1] = 0xFB;
+                mp3[f * 417 + 2] = 0x90; mp3[f * 417 + 3] = 0x00;
+            }
+            struct mp3_info mi;
+            int good = mp3_parse(mp3, (int)sizeof(mp3), &mi) &&
+                       mi.frames == 3 && mi.bitrate_kbps == 128 &&
+                       mi.sample_rate == 44100 && mi.channels == 2;
+            kputs("codecs test: parser MP3 (ramki/bitrate/czas) ");
+            kputs(good ? "OK\n" : "BLAD\n");
+        }
+        /* parser H.264: SPS 640x480 profil 66 + PPS + IDR */
+        {
+            static const u8 stream[] = {
+                0,0,0,1, 0x67, 66,0,30,244,5,1,236,128,
+                0,0,1, 0x68, 0xCE,0x38,0x80,
+                0,0,1, 0x65, 0x88,0x84,0,0,
+            };
+            struct h264_info hi;
+            int good = h264_parse(stream, (int)sizeof(stream), &hi) &&
+                       hi.sps == 1 && hi.pps == 1 && hi.idr == 1 &&
+                       hi.width == 640 && hi.height == 480 &&
+                       hi.profile == 66;
+            kputs("codecs test: parser H.264 (NAL/SPS 640x480) ");
+            kputs(good ? "OK\n" : "BLAD\n");
+        }
+        kputs("codecs test: dekodery MP3/H.264 - BRAK "
+              "(tylko parsery, uczciwie)\n");
         return 1;
     }
     kputs("codecs: list [wideo|audio|obraz]|show <kodek>|"
-          "detect <plik JRK>|test\n");
+          "detect <plik JRK>|probe <plik JRK>|test\n");
     return 1;
 }
 

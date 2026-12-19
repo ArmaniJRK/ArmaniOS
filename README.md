@@ -1,14 +1,15 @@
-# ArmaniOS — kernel ROBIN 5.1
+# ArmaniOS — kernel ROBIN 5.6
 
 ArmaniOS to system operacyjny budowany od zera, określany przez
 Armaniego funkcja po funkcji. Jeden kernel bare-metal w C o nazwie
-**ROBIN** (aktualna wersja **5.1**) obsługuje pulpit graficzny,
+**ROBIN** (aktualna wersja **5.6**) obsługuje pulpit graficzny,
 shell **armash**, menedżer pakietów **getit** (alias `apt=getit`),
 własny system plików **JRK**, agentów AI jako administratorów,
 sieć TCP/IP z HTTPS, IPv6 i Torem oraz zestaw aplikacji GUI
 i narzędzi znanych z Linuksa i Windows. System działa w wersji
 live z RAM i da się zainstalować graficznym instalatorem na dysk
-albo pendrive.
+albo pendrive; po instalacji konta, hasła, ustawienia i agenci
+są trwałe na partycji JRK dysku i wracają po reboot.
 
 ![Pulpit ArmaniOS](docs/pulpit.png)
 
@@ -21,7 +22,7 @@ albo pendrive.
   wersja jest odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Zasada w
   `AGENTS.md`; pilnuje jej `tools/check_help.py`
-  (obecnie 200 programów w `/bin`, 209 stron man).
+  (obecnie 213 programów w `/bin`, 222 strony man).
 - **GUI odpowiada realnym komendom**, nie makietom.
 - **Ikony pulpitu tylko dla aplikacji GUI.** Narzędzia terminalowe
   (usb-modeswitch, macchanger, adb, VirusTotal CLI) nie mają ikon.
@@ -71,7 +72,12 @@ Ten sam obraz `armanios-live.img` bootuje przez BIOS i UEFI
 działa więc także w maszynach wirtualnych przez BIOS i UEFI
 (przetestowane w QEMU SeaBIOS i OVMF). Wersja live działa z RAM:
 konta, pakiety, pliki JRK i ustawienia znikają po reboot,
-dopóki system nie zostanie zainstalowany na dysk.
+dopóki system nie zostanie zainstalowany na dysk. Po instalacji
+JRK jest partycją dysku (write-through), a konfiguracja
+(konta z hashami haseł, język, klawiatura, strefa czasowa,
+tapeta, dźwięk, agenci i dostawca AI) zapisuje się w
+`/mnt/jrk/system.cfg` i `/mnt/jrk/agenci.cfg` i jest wczytywana
+przy boot; klucze API agentów nigdy nie trafiają na dysk.
 
 ## Dystrybucja i repozytorium
 
@@ -118,9 +124,9 @@ też wycisza. Asset prywatny (patrz wyżej); bez niego system
 buduje się normalnie i raportuje brak. Regeneracja:
 `python3 tools/make_startup_voice.py <plik-audio>`.
 
-`uname -a` pokazuje `ROBIN 5.1 ArmaniOS x86_64`; nazwa kernela
+`uname -a` pokazuje `ROBIN 5.6 ArmaniOS x86_64`; nazwa kernela
 jest też w `/proc/version` i `/etc/os-release`
-(`KERNEL="ROBIN 5.1"`).
+(`KERNEL="ROBIN 5.6"`).
 
 ## Pulpit i aplikacje GUI
 
@@ -136,6 +142,14 @@ nano, msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
 Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus oraz
 mikser dźwięku (ikona w pasku).
 
+- **Tapeta pulpitu:** biały węgorz z zielonymi oczami na
+  ciemnozielonym tle, domyślnie włączona; bitmapa 256×192 RGB565
+  (`kernel/wallpaper_bitmap.h`, generowana
+  `tools/make_wallpaper.py`) skalowana bilinearowo do 1024×768,
+  kadr przesunięty tak, by głowa była widoczna pod terminalem.
+  Komendy `wallpaper status|set|off` (alias `tapeta`); `off`
+  wraca do jednolitego tła; po instalacji wybór jest trwały. Na ARM/ARM64 pulpit tekstowy,
+  komendy działają, tapeta rysowana na framebufferze x86_64.
 - **Autorozmieszczanie ikon:** 31 ikon z rejestru kernela
   w siatce slotów (kolumna 1: 14 co 48 px, kolumna 2: 11 co 56 px,
   kolumna 3/dół: 6; bez wchodzenia pod terminal/monitor/pasek).
@@ -177,10 +191,16 @@ JRK, `;`/`&&`/`||`, skrypty `.sh` jako programy (`$0`–`$9`,
 shebang `#!/bin/armash` albo `/bin/sh`, `chmod +x|-x`).
 
 `PATH=/bin:/usr/bin`; `ls`, `which`, wywołanie pełną ścieżką.
-Konta `root` (uid 0) i `armani` (uid 1000); shell startuje jako
-armani. Hasła tymczasowe `armani`/`root`, zmiana `passwd`, hashe
-tylko w RAM. `su`, `sudo`, `sudo -l`; komendy administracyjne
-wymagają root/sudo, su/sudo i odmowy trafiają do audytu.
+Konta dynamiczne (do 8): domyślnie `root` (uid 0) i `armani`
+(uid 1000); shell startuje jako armani albo jako konto
+instalatora po instalacji. Hasła domyślne live `armani`/`root`;
+instalator ustawia prawdziwe hasło konta (hash na JRK), zmiana
+`passwd`, nowe konta `sudo useradd <nazwa> [haslo] [sudo]`,
+usuwanie `sudo userdel <nazwa>` — po instalacji wszystko trwałe,
+w live tylko RAM. `/etc/passwd` i `/etc/sudoers` generowane
+z bieżących kont. `su`, `sudo`, `sudo -l`; komendy
+administracyjne wymagają root/sudo, su/sudo i odmowy trafiają
+do audytu.
 BusyBox: `ls cat echo cp mv rm mkdir ps kill grep sed awk sh`.
 
 Każdy program: `-help`/`--help`/`help`, `help <program>`,
@@ -205,14 +225,22 @@ i metadane, bez odczytu/zapisu plików.
 
 **JRK**, domyślny FS ArmaniOS (DOS + Unix): bloki 512 B,
 superblok `JRK1`, bitmapa, 64 inody, tryb Unix/uid/gid/mtime,
-atrybuty DOS, długie nazwy + aliasy 8.3, ramdysk 256 KiB
-w `/mnt/jrk`. Komendy `mkfs.jrk`, `mount`, `zapisz`, `mkdir`,
-`ls`, `cat`, `rm`, `fsck.jrk`, `umount`; remount zachowuje pliki
-w RAM. Jeden poziom katalogów, tylko RAM.
+atrybuty DOS, długie nazwy + aliasy 8.3, 256 KiB w `/mnt/jrk`.
+Komendy `mkfs.jrk`, `mount`, `zapisz`, `mkdir`, `ls`, `cat`,
+`rm`, `fsck.jrk`, `umount`. W live JRK jest ramdyskiem; po
+instalacji kernel przy boot znajduje partycję JRK (MBR typ
+`0x4A`, LBA 12288) na dysku, montuje ją i zapisuje zmiany
+write-through (tylko zmienione sektory). Trwałość konfiguracji:
+`persist status|save|load|sync` (alias `trwalosc`), pliki
+`system.cfg`/`agenci.cfg` z sumą kontrolną. Jeden poziom
+katalogów.
 
 Dane JRK domyślnie szyfrowane w spoczynku (ChaCha20, nonce per
 plik, klucz z hasła; `crypto status|lock|unlock|passwd`; lock
-kasuje klucz i blokuje JRK). Metadane nieszyfrowane, brak
+kasuje klucz i blokuje JRK). Po zmianie hasła crypto weryfikator
+klucza zapisuje się w superbloku JRK: po reboot system startuje
+zablokowany i czeka na `sudo crypto unlock <haslo>`, dopiero
+potem wczytuje konta i ustawienia. Metadane nieszyfrowane, brak
 TPM/secure boot.
 
 ## Pakiety: getit, apt, pip, .deb, .exe, Win32/DOS
@@ -257,19 +285,44 @@ jest wyłącznie ludzkie (root). Role `agent-admin`,
 
 Protokół `@agent <komenda>`, `@agent:<nazwa> <komenda>` (też
 JSON), `@agent-ok`/`@agent-denied`, walidacja metaznaków, limit
-8 komend z rzędu, audyt operacji i odmów. GUI **Agenci AI**:
-filtry wszyscy/wbudowani/dodani/włączeni/wyłączeni, zaznaczanie,
-Dodaj/Włącz/Wyłącz/Usuń/Uprawnienia; sudo, lockdown blokuje
-dodaj/usuń, wbudowanych nie da się usunąć.
+8 komend z rzędu, audyt operacji i odmów. GUI **Agenci AI**
+(dopieszczony panel, zrzut `docs/agenci.png`): lista agentów
+z filtrami wszyscy/wbudowani/dodani/włączeni/wyłączeni,
+zaznaczanie klikiem, a **pola wyboru są rozwijanymi menu
+(dropdown)** — filtr, uprawnienie wybranego agenta (opcje
+z checkboxami `[x]`/`[ ]`, klik przełącza), rodzaj i rola
+nowego agenta. **Przyciski `+`/`-`** dodają i usuwają agenta
+(nowy dostaje wolną nazwę `agentN`, wybrany rodzaj/rolę
+i zaznaczone uprawnienie, startuje wyłączony) oraz nadają
+i odbierają zaznaczone uprawnienie; osobny przycisk
+włącza/wyłącza wybranego agenta. Klik myszy na polu otwiera
+menu, klik opcji wybiera, klik poza menu je zamyka. Komendy
+odpowiedniki: `agents gui dropdown filter|kind|role|perm|close`,
+`agents gui choose <wartość>`, `agents gui status`,
+`sudo agents gui plus|minus|perm-plus|perm-minus|toggle`;
+zmiany przez sudo z audytem, lockdown blokuje dodaj/usuń
+i uprawnienia, wbudowanych nie da się usunąć (tylko wyłączyć),
+uprawnienia `agenci` nie nada żaden przycisk — zarządzanie
+agentami zostaje ludzkie.
 
 **Wszyscy wbudowani naraz:** `local`, `biblioteczny`, `python`,
 `serial` (domyślnie wyłączony), `dostawca`, `administrator`,
 `obserwator`, `instalacyjny`; `agents builtin` z przykładami.
 Dostawcy: OpenAI, Anthropic Claude, Google Gemini, Meta AI,
 xAI Grok, Mistral, DeepSeek, Qwen, Ollama, LM Studio, własny
-endpoint; model i klucz API tylko w RAM, bez echa. Agent
-`network` nie jest wpięty w stack i nie da się go włączyć —
-system mówi to wprost.
+endpoint; model i endpoint trwałe po instalacji, klucz API
+tylko w RAM, bez echa i bez logowania. Agent **`network` da się
+włączyć** (`sudo agents enable network`, rola operator
+i uprawnienie `siec`) i ma prawdziwy transport: `agents ask
+<tekst>` wysyła zapytanie do wybranego dostawcy — lokalne
+Ollama/LM Studio/własny endpoint po HTTP POST JSON, chmura
+(OpenAI-compatible, Claude, Gemini) po HTTPS POST z kluczem
+z RAM; `agents network status|probe <host> [port]|ask <tekst>`,
+endpoint ustawiany `sudo agents endpoint <url>` (np.
+`http://10.0.2.2:11434` dla Ollamy na hoście QEMU). Odpowiedź
+wypisywana wprost (surowy JSON, podgląd do 1500 B), audyt bez
+klucza i bez treści pytania. Zarządzanie agentami i klucze
+nadal tylko człowiek/root.
 
 Biblioteki agentów: 18 dziedzin (system/getit/apt/pip/disks/
 network/security/agents/tasks/devices/files/crypto/ssh/installer/
@@ -328,16 +381,23 @@ play/pause/seek/głośność/tempo, equalizer ze słupkami.
 
 **Kodeki** `codecs`/`kodeki`: 19 kodeków (H.264, H.265, VP9, AV1,
 MPEG-4, Theora, AAC, MP3, FLAC, Vorbis, Opus, AC-3, PCM, PNG,
-JPEG, BMP, PPM, GIF, XCF), `list|show|detect|test`, status jawny
-(pełny/nagłówek/rejestr = dekodera brak). Dekoderów H.264/H.265/
-VP9/AV1 ani MP3/FLAC/Vorbis/Opus/AAC nie ma — odtwarzanie to oś
-czasu i raport. Prawdziwy dźwięk: ton AC97 i głos startowy.
+JPEG, BMP, PPM, GIF, XCF), `list|show|detect|probe|test`, status
+jawny (pełny/nagłówek/rejestr = dekodera brak). **MP3 i H.264
+mają prawdziwe parsery, ale nie dekodery:** MP3 — ID3v2 i ramki
+MPEG (wersja/warstwa/bitrate/sample rate/kanały/liczba ramek/
+szacowany czas/Xing), H.264 — Annex B NAL i SPS Exp-Golomb
+(profil/poziom/rozdzielczość z cropping/ref frames);
+`codecs probe <plik JRK>` pokazuje szczegóły, `codecs test`
+sprawdza parsery na syntetycznych strumieniach. Dekodera próbek
+MP3 ani dekodera pikseli H.264 **nie ma** (tak samo H.265/VP9/
+AV1/FLAC/Vorbis/Opus/AAC) — odtwarzanie to oś czasu i raport.
+Prawdziwy dźwięk: ton AC97 i głos startowy.
 
 ## Sieć: TCP/IP, HTTPS, IPv6, Tor
 
 Prawdziwy stack w kernelu: Ethernet, ARP, IPv4, ICMP, UDP,
 **DHCP** (adres/maska/brama/DNS), **DNS** (A/UDP, fallback
-DNS-over-TCP, AAAA), **TCP**, **HTTP/1.0 GET**, NTP/UDP.
+DNS-over-TCP, AAAA), **TCP**, **HTTP/1.0 GET/POST**, NTP/UDP.
 Sterowniki: e1000 (x86_64), virtio-net mmio (ARM/ARM64).
 Komendy `ip addr|route|link|neigh`, `ping`, `ping6`,
 `nslookup`/`host`/`dig`, `curl [-I] [--tor]`, `wget`,
@@ -350,9 +410,24 @@ prawdziwy IP/brama/DNS, liczniki RX/TX.
 i ARP), FORWARD DROP; audyt połączeń; agenci tylko z `siec`.
 Stack synchroniczny, jedno TCP naraz, brak serwera TCP.
 
-**HTTPS:** TLS 1.3 (X25519, ChaCha20-Poly1305, SNI, raport
-certyfikatu); Brave i curl https działają. Certyfikat
-niezweryfikowany (brak CA), tylko TLS 1.3 ChaCha20.
+**HTTPS:** TLS 1.3 (X25519, ChaCha20-Poly1305, SNI, GET/POST);
+Brave, curl https i transport agenta network działają.
+**Brave:** strona domowa domyślnie `https://pl.xhamster.com`;
+`brave home` otwiera stronę domową, `brave homepage` pokazuje ją,
+`brave homepage <adres>` zmienia, `brave homepage reset` przywraca
+domyślną; po instalacji wybór zapisywany w `system.cfg` na JRK,
+w live tylko RAM. Agenci otwierają `brave home` tylko z `siec`.
+**Magazyn CA:** 32 rooty z bundle Mozilla (`kernel/ca_store.h`,
+generowany `tools/make_ca_store.py`, komenda `cacerts
+count|list|selftest`, alias `ca-store`); łańcuch certyfikatu
+weryfikowany w `kernel/x509.c` — podpisy RSA PKCS#1 v1.5
+i ECDSA P-256/P-384 (SHA-256/384/512, Montgomery do 4096 bitów),
+nazwa hosta w SAN (wildcard jednopoziomowy, fallback CN),
+ważność czasowa, BasicConstraints CA pośredników; wynik
+i powód raportowane przy połączeniu. Uczciwie: brak CRL/OCSP,
+brak weryfikacji podpisu CertificateVerify, RSASSA-PSS
+i Ed25519 w łańcuchu nieobsługiwane (raportowane, verified=0),
+tylko TLS 1.3 ChaCha20.
 **IPv6:** link-local EUI-64, SLAAC/RA, NDP, ICMPv6, `ping6`,
 DNS AAAA; brak TCP/IPv6.
 
@@ -391,8 +466,9 @@ stałopozycyjny. Nie CPython; kernel w C.
 `libs list|show|test|add|remove` — 16 bibliotek: libc, libm,
 libcrypto (SHA-256/SHA-1/MD5/base64), libz (CRC32+RLE, nie
 DEFLATE), libjson, libxml, libsqlite (KV RAM/JRK, nie SQLite),
-libpng/libjpeg (nagłówki), libnet, libssl (HTTPS GET, certyfikat
-niezweryfikowany), libusb, libaudio, libgui, libagent, libtor,
+libpng/libjpeg (nagłówki), libnet, libssl (HTTPS GET/POST,
+łańcuch weryfikowany przeciw magazynowi CA), libusb, libaudio,
+libgui, libagent, libtor,
 libavcodec/libavformat. Python: hashlib, base64, sqlite3,
 urllib, socket, ssl, xml, image.
 
@@ -424,8 +500,17 @@ dysk live symulacja).
 **Pendrive:** `pendrive list|status|mount|umount` (`/mnt/usb`),
 krok w instalatorze, `sudo pendrive install INSTALUJ`
 z ostrzeżeniem o kasowaniu i audytem; agent bez człowieka nie
-instaluje. W QEMU cel to `/dev/sdb` (ATA); enumeracja USB hosta
-niezaimplementowana, ARM/ARM64 brak hosta raportowany wprost.
+instaluje. W QEMU cel instalacji to `/dev/sdb` (ATA).
+
+**USB:** prawdziwy host **UHCI** (USB 1.1): reset kontrolera
+i portów, frame list/QH/TD, transfery kontrolne EP0, enumeracja
+urządzeń (deskryptory, `SET_ADDRESS`, konfiguracja, stringi,
+klasy HID/mass storage/hub/CDC/audio), obsługa hubów
+(rekurencyjna enumeracja za hubem); `lsusb`/`usb` robi rescan
+i wypisuje urządzenia. **EHCI/xHCI:** status portów z MMIO
+(PORTSC, podłączenie/włączenie/prędkość); transfery EHCI/xHCI
+niezaimplementowane. OHCI tylko wykrywanie. ARM/ARM64 (QEMU
+virt) brak kontrolera raportowany wprost.
 
 **Rufus / ArmaniRufus GUI:** bootowalny nośnik USB — obraz
 ISO/img, pendrive, MBR/GPT, BIOS/UEFI/BIOS+UEFI (GPT wymaga
@@ -442,22 +527,28 @@ dysk, partycje ESP+HOOD+JRK, użytkownik/hasło, aktualizacja
 getit, sterowniki firm trzecich, sprzęt, podsumowanie, postęp,
 reboot. Prawdziwa instalacja ATA PIO master→slave w QEMU, boot
 z dysku przetestowany. `sudo installer run INSTALUJ`; dysk live
-odrzucany; agent bez człowieka nie instaluje. Hasło instalatora
-nie zapisuje się do kont. ARM/ARM64 kreator tekstowy bez zapisu.
+odrzucany; agent bez człowieka nie instaluje. Konto instalatora
+z hasłem (hash), język/klawiatura/strefa/tapeta/dźwięk oraz
+agenci z dostawcą zapisują się na JRK dysku docelowego
+(`system.cfg`/`agenci.cfg`) i wracają po reboot; późniejsze
+zmiany (passwd, useradd, ustawienia, agenci) też są trwałe.
+ARM/ARM64 kreator tekstowy bez zapisu.
 
 ## Ustawienia: zegar, język, klawiatura
 
 **Zegar GUI:** domyślnie **Europe/Warsaw** (CET/CEST), 19 stref
 z DST EU/US/AU/NZ; `clock`, `timezone`, `timedatectl`, `zegar`;
 zmiana `sudo timezone set <strefa>` tylko człowiek;
-`/etc/localtime`; w live wraca po reboot do Europe/Warsaw.
+`/etc/localtime`; po instalacji strefa trwała, w live wraca po
+reboot do Europe/Warsaw.
 
 **Język i klawiatura:** polski (`pl`, domyślny) i angielski (`en`)
 w Ustawieniach i przy instalacji; te same układy dla obu:
 `pl`, `pl-qwertz`, `en-us`, `en-gb`, wybór niezależny od języka.
 `language`/`jezyk`, `keyboard`/`klawiatura`,
-`ustawienia`/`settings`; zmiana sudo tylko człowiek; pasek
-pokazuje układ; PS/2 mapuje wg układu. Interfejs nie w pełni
+`ustawienia`/`settings`; zmiana sudo tylko człowiek, po
+instalacji trwała na JRK; pasek pokazuje układ; PS/2 mapuje wg
+układu. Interfejs nie w pełni
 przetłumaczony na angielski; AltGr poza konsolą ASCII.
 
 ## Sprzęt i sterowniki
@@ -468,9 +559,30 @@ floppy, Sound Blaster 16, NE2000. Modern: NVMe, xHCI USB 3.x
 i UHCI/OHCI/EHCI, Wi-Fi 6/6E/7, Bluetooth 4/5.x, GPU
 Intel/AMD/NVIDIA, Thunderbolt/USB4, TPM 2.0, Secure Boot
 raportowany wprost, virtio. Wiele klas to wykrywanie/rejestr
-(kolejki NVMe, Thunderbolt, TPM, stosy Wi-Fi/Bluetooth; brak
-802.11 i enumeracji modemów USB — Wi-Fi/modem w pasku to jawna
-symulacja ikony, prawdziwie aktywne jest LAN).
+(kolejki NVMe, Thunderbolt, TPM, Bluetooth). USB: enumeracja
+UHCI z hubami działa, EHCI/xHCI status portów (patrz wyżej).
+**Wi-Fi:** prawdziwy parser ramek zarządzania 802.11
+(beacon/probe response: SSID/BSSID/kanał/RSN/privacy) i WPA2-PSK
+(PBKDF2-HMAC-SHA1, PMK; `iw selftest` z wektorem 802.11i,
+`iw connect <ssid> [haslo]` wyprowadza PMK bez wypisywania
+klucza, alias `wifi`); **brak sterownika MAC konkretnej karty
+i firmware producenta**, QEMU nie udostępnia karty WLAN, więc
+skan radiowy i asocjacja z AP są niedostępne i raportowane
+wprost — Wi-Fi/modem w pasku to jawna symulacja ikony,
+prawdziwie aktywne jest LAN.
+
+AMD64: wykrywanie procesora AMD przez CPUID (`AuthenticAMD`,
+marka, rodzina/model, long mode, NX, cache, topologia) i
+SVM/AMD-V z funkcjami SVM (rewizja, ASID, nested paging),
+skan PCI GPU AMD/ATI (vendor `1002`) i chipsetu AMD (`1022`),
+sterowniki rejestru `amd-cpu`/`amdgpu`/`amd-chipset`, programy
+`amd-info [cpu|svm|gpu|chipset|all]`, `amd-gpu [list|status]`
+i alias `amd64`, biblioteki `libamd`, `libamd-cpu`, `libamdgpu`,
+`libhip`, źródło getit `amd` i pakiety `amd-microcode`,
+`amdgpu-firmware`, `amd-tools`. Uczciwie: wykrywanie i raport —
+bez akceleracji amdgpu, ROCm/HIP, hypervisora SVM i ładowania
+mikrokodu; grafika przez framebuffer/VGA. Zweryfikowane w QEMU
+z CPU AMD EPYC (SVM dostępne).
 
 Dźwięk: AC97 PCM DMA (ton i głos startowy zweryfikowane WAV
 w QEMU), Intel HDA i virtio-sound wykrywanie, PC speaker,
@@ -484,7 +596,8 @@ arch/        boot i linker x86_64, ARM, ARM64
 boot/        HOOD BIOS (stage1/stage2) i HOOD UEFI
 kernel/      kernel ROBIN i podsystemy w C
 tools/       check_help.py, make_images.py, make_font.py,
-             make_startup_voice.py
+             make_startup_voice.py, make_ca_store.py,
+             make_wallpaper.py
 docs/        screenshoty systemu
 private/     prywatny głos startowy (poza git)
 AGENTS.md    zasady pracy nad projektem
@@ -498,16 +611,21 @@ LICENSE      MIT
 ## Czego NIE ma (uczciwie)
 
 - Tylko QEMU; brak testu na prawdziwym sprzęcie i bootu z USB.
-- Stan live/JRK w RAM znika po reboot; JRK jeden poziom
-  katalogów; obce FS tylko wykrywanie/metadane.
-- Jedno TCP naraz, brak serwera TCP i TCP/IPv6, TLS bez CA
-  i tylko 1.3 ChaCha20; Tor bez komórek (upstream SOCKS5);
-  brak Wi-Fi/Bluetooth/enumeracji USB; SSH niezgodne z OpenSSH;
-  getit bez pobierania sieciowego.
-- Aplikacje AI i Proton bez prawdziwego logowania/API/E2E.
-- Bez dekoderów wideo/audio; GIMP bez XCF; libsqlite KV, libz RLE.
+- Stan live w RAM znika po reboot (po instalacji JRK i
+  konfiguracja trwałe na dysku); JRK jeden poziom katalogów;
+  obce FS tylko wykrywanie/metadane.
+- Jedno TCP naraz, brak serwera TCP i TCP/IPv6; TLS tylko 1.3
+  ChaCha20, łańcuch CA weryfikowany, ale bez CRL/OCSP
+  i CertificateVerify, PSS/Ed25519 nieobsługiwane; Tor bez
+  komórek (upstream SOCKS5); Wi-Fi bez karty/MAC (parser 802.11
+  i WPA2-PSK są, asocjacji brak); Bluetooth wykrywanie; USB
+  enumeracja tylko UHCI, EHCI/xHCI status portów; SSH niezgodne
+  z OpenSSH; getit bez pobierania sieciowego.
+- Aplikacje AI i Proton bez prawdziwego logowania/API/E2E
+  (transport agenta network do API dostawców działa).
+- Bez dekoderów wideo/audio — MP3/H.264 tylko parsery; GIMP bez
+  XCF; libsqlite KV, libz RLE.
 - Win32/DOS minimalny podzbiór; Python podzbiór; samonauka proste
   wagi TD; biblioteka agenta nie ładowana jako kod maszynowy.
 - ARM/ARM64 pulpit tekstowy, brak live install, zapisu dysku
   i AC97.
-- Hasło instalatora nie zapisuje się do kont.

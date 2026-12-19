@@ -3,13 +3,15 @@
    tryb sandbox (praca w RAM, brak dysku/sieci raportowane) oraz
    podsystem agentow wszystkich rodzajow przez jeden interfejs:
    local (regulowy, wbudowany), serial (zewnetrzny AI przez konsole
-   szeregowa, protokol "@agent ..."), network (stub, brak sieci),
+   szeregowa, protokol "@agent ..."), network (transport HTTP/HTTPS),
    script (skrypty w RAM). Role i audyt: patrz agents.h. */
 #include "agents.h"
 #include "arch.h"
 #include "security.h"
 #include "users.h"
 #include "agentlib.h"
+#include "persist.h"
+#include "netstack.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -141,7 +143,7 @@ static void cmd_sandbox(void) {
     kputs("Tryb sandbox ArmaniOS:\n");
     kputs("  praca w RAM (live), bez instalacji\n");
     kputs("  dysk: tylko identyfikacja (ATA/virtio), brak filesystemu\n");
-    kputs("  siec: brak (agent network = stub)\n");
+    kputs("  siec: TCP/IP + TLS 1.3 (agent network wlaczany przez czlowieka)\n");
     kputs("  pakiety getit i skrypty agentow: RAM, znikaja po reboot\n");
     kputs("  agenci zewnetrzni: domyslnie wylaczeni, wlacza czlowiek\n");
 }
@@ -218,7 +220,7 @@ struct agent {
 };
 /* Wbudowani agenci AI: wszystkich osiem na raz (wybor Armaniego).
    local=operator regulowy, biblioteczny, python, serial, dostawca,
-   administrator, obserwator, instalacyjny. Do tego network (stub)
+   administrator, obserwator, instalacyjny. Do tego network (transport HTTP/HTTPS)
    i script. Kazdy ma role i uprawnienia, dziala przez agent_exec
    (audyt), zarzadzanie agentami tylko czlowiek/root. */
 static struct agent agents[MAX_AGENTS] = {
@@ -226,15 +228,15 @@ static struct agent agents[MAX_AGENTS] = {
       1, ROLE_OPERATOR, 0, 1, 1 },
     { "serial",  "serial",  "zewnetrzny AI przez konsole szeregowa",
       0, ROLE_OPERATOR, 0, 1, 1 },
-    { "network", "network", "sieciowy (interfejs zarezerwowany)",
-      0, ROLE_NONE, 0, 1, 1 },
+    { "network", "network", "sieciowy: transport HTTP/HTTPS do dostawcy AI",
+      0, ROLE_OPERATOR, 0, 1, 1 },
     { "script",  "script",  "skrypty administracyjne w RAM",
       1, ROLE_OPERATOR, 0, 1, 1 },
     { "biblioteczny", "library", "biblioteki armanios/agentlib",
       1, ROLE_OPERATOR, 0, 1, 1 },
     { "python",  "python",  "skryptowy Python (modul armanios)",
       1, ROLE_OPERATOR, 0, 1, 1 },
-    { "dostawca", "provider", "dostawca AI (stub: brak TCP/IP)",
+    { "dostawca", "provider", "dostawca AI (transport: agent network)",
       1, ROLE_OBSERVER, 0, 1, 1 },
     { "administrator", "admin", "administrator (pelne uprawnienia)",
       1, ROLE_ADMIN, 0, 1, 1 },
@@ -301,7 +303,12 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "agents remove") || starts(line, "agents delete") ||
         starts(line, "agents usun") ||
         starts(line, "agents perm") || starts(line, "agents exec") ||
+        starts(line, "agents gui plus") ||
+        starts(line, "agents gui minus") ||
+        starts(line, "agents gui perm-") ||
+        starts(line, "agents gui toggle") ||
         starts(line, "agents provider ") ||
+        starts(line, "agents endpoint") ||
         starts(line, "agents apikey") ||
         starts(line, "vt apikey") ||
         starts(line, "virustotal-cli apikey") ||
@@ -382,6 +389,7 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "tordaemon ") ||
         streq(line, "ipv6") || starts(line, "ipv6 ") ||
         starts(line, "brave http") || starts(line, "brave https") ||
+        streq(line, "brave home") || streq(line, "przegladarka home") ||
         streq(line, "dhclient") || streq(line, "udhcpc"))
         return PERM_NET;
     if (streq(line, "net up") || streq(line, "net down") ||
@@ -545,11 +553,10 @@ int agent_api_run(const char *agent_name, const char *cmd) {
 /* ================= dostawcy agentow AI (do wyboru) =================
    Katalog znanych dostawcow: wybor dostawcy i modelu, klucz API
    tylko w RAM (nigdy w repo/zipie/logu, wpisywany bez echa),
-   transport uczciwie: kernel nie ma TCP/IP, wiec prawdziwe
-   wywolanie API jest niedostepne (stub sieciowy); lokalne
-   Ollama/LM Studio tez wymagaja HTTP, wiec tez stub. Dziala
-   agent serial (@agent) i lokalny regulowy. Zarzadzanie
-   dostawca/kluczem: tylko czlowiek/root (jak agenci). */
+   transport: agent network przez stack TCP/IP + TLS 1.3
+   (netstack_http_post/https_post, magazyn CA). Lokalne
+   Ollama/LM Studio po HTTP, chmura po HTTPS z kluczem z RAM.
+   Zarzadzanie dostawca/kluczem/endpointem: tylko czlowiek/root. */
 struct provider {
     const char *id;        /* openai, claude, ... */
     const char *name;      /* OpenAI, Anthropic Claude, ... */
@@ -558,32 +565,33 @@ struct provider {
     int needs_key;
     int local;             /* 1 = lokalny serwer (Ollama/LM Studio) */
     char chosen_model[48];
+    char chosen_endpoint[128]; /* nadpisany przez czlowieka */
     char api_key[96];      /* tylko RAM, nigdy nie wypisywany */
 };
 static struct provider providers[] = {
     { "openai",   "OpenAI",            "gpt-5",
-      "https://api.openai.com/v1", 1, 0, "", "" },
+      "https://api.openai.com/v1", 1, 0, "", "", "" },
     { "claude",   "Anthropic Claude",  "claude-sonnet-4-5",
-      "https://api.anthropic.com/v1", 1, 0, "", "" },
+      "https://api.anthropic.com/v1", 1, 0, "", "", "" },
     { "gemini",   "Google Gemini",     "gemini-2.5-pro",
-      "https://generativelanguage.googleapis.com/v1beta", 1, 0, "", "" },
+      "https://generativelanguage.googleapis.com/v1beta", 1, 0, "", "", "" },
     { "meta",     "Meta AI",           "llama-4-maverick",
-      "https://api.llama.com/v1", 1, 0, "", "" },
+      "https://api.llama.com/v1", 1, 0, "", "", "" },
     { "grok",     "xAI Grok",          "grok-4",
-      "https://api.x.ai/v1", 1, 0, "", "" },
+      "https://api.x.ai/v1", 1, 0, "", "", "" },
     { "mistral",  "Mistral AI",        "mistral-large-latest",
-      "https://api.mistral.ai/v1", 1, 0, "", "" },
+      "https://api.mistral.ai/v1", 1, 0, "", "", "" },
     { "deepseek", "DeepSeek",          "deepseek-chat",
-      "https://api.deepseek.com/v1", 1, 0, "", "" },
+      "https://api.deepseek.com/v1", 1, 0, "", "", "" },
     { "qwen",     "Qwen (Alibaba)",    "qwen-max",
       "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-      1, 0, "", "" },
+      1, 0, "", "", "" },
     { "ollama",   "Ollama (lokalny)",  "llama3.1",
-      "http://localhost:11434", 0, 1, "", "" },
+      "http://localhost:11434", 0, 1, "", "", "" },
     { "lmstudio", "LM Studio (lokalny)", "local-model",
-      "http://localhost:1234/v1", 0, 1, "", "" },
+      "http://localhost:1234/v1", 0, 1, "", "", "" },
     { "custom",   "Wlasny endpoint",   "custom-model",
-      "http://localhost:8080/v1", 0, 1, "", "" },
+      "http://localhost:8080/v1", 0, 1, "", "", "" },
 };
 #define NPROVIDERS (int)(sizeof(providers) / sizeof(providers[0]))
 static int selected_provider = -1;   /* -1 = nie wybrano */
@@ -603,6 +611,9 @@ static struct provider *find_provider(const char *id) {
 static const char *provider_model(struct provider *pr) {
     return pr->chosen_model[0] ? pr->chosen_model : pr->model;
 }
+static const char *provider_endpoint(struct provider *pr) {
+    return pr->chosen_endpoint[0] ? pr->chosen_endpoint : pr->endpoint;
+}
 static void providers_list(void) {
     kputs("Dostawcy agentow AI (do wyboru: sudo agents provider "
           "<nazwa> [model]):\n");
@@ -620,10 +631,12 @@ static void providers_list(void) {
               : ", bez klucza (lokalny)");
         kputs("\n");
     }
-    kputs("Transport: brak TCP/IP w kernelu - prawdziwe wywolanie "
-          "API niedostepne (stub);\n");
-    kputs("dziala agent serial (@agent) i lokalny. Klucz: sudo "
-          "agents apikey <dostawca> (bez echa, tylko RAM).\n");
+    kputs("Transport: agent network (HTTP/HTTPS, TLS 1.3 + magazyn CA); "
+          "wlacz: sudo agents enable network,\n");
+    kputs("pytaj: agents ask <tekst>. Klucz: sudo agents apikey "
+          "<dostawca> (bez echa, tylko RAM).\n");
+    kputs("Endpoint lokalny: sudo agents endpoint <url> "
+          "(np. http://10.0.2.2:11434 dla Ollamy na hoscie QEMU).\n");
 }
 static void provider_show(void) {
     if (selected_provider < 0) {
@@ -635,15 +648,17 @@ static void provider_show(void) {
     kputs("Dostawca agenta: "); kputs(pr->name);
     kputs(" ("); kputs(pr->id); kputs(")\n");
     kputs("  model: "); kputs(provider_model(pr)); kputs("\n");
-    kputs("  endpoint: "); kputs(pr->endpoint); kputs("\n");
+    kputs("  endpoint: "); kputs(provider_endpoint(pr)); kputs("\n");
     kputs("  klucz API: ");
     kputs(pr->needs_key
           ? (pr->api_key[0] ? "ustawiony (tylko RAM, nie logowany)"
                             : "BRAK (sudo agents apikey ...)")
           : "niewymagany (lokalny)");
     kputs("\n");
-    kputs("  transport: sieciowy stub - brak TCP/IP, wywolanie API "
-          "niedostepne\n");
+    kputs("  transport: agent network ");
+    kputs(agents[AG_NETWORK].enabled
+          ? "WLACZONY (agents ask <tekst>)\n"
+          : "wylaczony (sudo agents enable network)\n");
 }
 /* Czytaj klucz bez echa (serial + klawiatura PS/2 polling). */
 static void read_secret(const char *prompt, char *buf, int max);
@@ -696,6 +711,126 @@ static void perms_str(struct agent *a, char *dst, int max) {
 enum agent_filter { AF_ALL, AF_BUILTIN, AF_ADDED, AF_ENABLED, AF_DISABLED };
 static int gui_filter = AF_ALL;
 static char gui_selected[24] = "local";
+/* Panel GUI 5.6: rozwijane menu pol wyboru + przyciski +/-.
+   gui_dropdown: ktore menu jest otwarte (AGENTS_DD_*);
+   gui_new_kind/gui_new_role: formularz nowego agenta dla [+];
+   gui_perm_index: uprawnienie wybrane w polu wyboru, ktore
+   przyciski [+] [-] obok pola nadaja/odbieraja zaznaczonemu
+   agentowi, a klik opcji w menu przelacza checkbox [x]/[ ]. */
+static const char *filter_name(int f);
+static int agent_matches(struct agent *a, int f);
+static int gui_dropdown = AGENTS_DD_NONE;
+static const char *gui_kinds[] = {
+    "local", "serial", "network", "script", "library",
+    "python", "provider", "admin", "observer", "installer"
+};
+#define GUI_NKINDS (int)(sizeof(gui_kinds) / sizeof(gui_kinds[0]))
+static int gui_new_kind;                 /* indeks gui_kinds */
+static int gui_new_role = ROLE_OPERATOR;
+static int gui_perm_index = 2;           /* domyslnie: siec */
+static const char *gui_role_value(int r) {
+    switch (r) {
+    case ROLE_ADMIN: return "admin";
+    case ROLE_OBSERVER: return "obserwator";
+    default: return "operator";
+    }
+}
+static struct agent *gui_selected_agent(void) {
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used && streq(agents[i].name, gui_selected))
+            return &agents[i];
+    return 0;
+}
+static int gui_perm_on(void) {
+    struct agent *ag = gui_selected_agent();
+    if (!ag) return 0;
+    return (ag->perms & perm_defs[gui_perm_index].bit) != 0;
+}
+static const char *gui_dropdown_name(int dd) {
+    switch (dd) {
+    case AGENTS_DD_FILTER: return "Filtr";
+    case AGENTS_DD_KIND: return "Rodzaj nowego agenta";
+    case AGENTS_DD_ROLE: return "Rola nowego agenta";
+    case AGENTS_DD_PERM: return "Uprawnienia zaznaczonego";
+    default: return "brak";
+    }
+}
+void agents_gui_get_state(struct agents_gui_state *st) {
+    struct agent *ag = gui_selected_agent();
+    scpy(st->selected, gui_selected, sizeof(st->selected));
+    scpy(st->selected_kind, ag ? ag->kind : "-",
+         sizeof(st->selected_kind));
+    scpy(st->selected_role, ag ? role_name(ag->role) : "-",
+         sizeof(st->selected_role));
+    st->selected_enabled = ag ? ag->enabled : 0;
+    st->selected_builtin = ag ? ag->builtin : 0;
+    scpy(st->filter, filter_name(gui_filter), sizeof(st->filter));
+    scpy(st->new_kind, gui_kinds[gui_new_kind],
+         sizeof(st->new_kind));
+    scpy(st->new_role, gui_role_value(gui_new_role),
+         sizeof(st->new_role));
+    scpy(st->perm, perm_defs[gui_perm_index].name,
+         sizeof(st->perm));
+    scpy(st->perm_label, perm_defs[gui_perm_index].label,
+         sizeof(st->perm_label));
+    st->perm_on = gui_perm_on();
+    st->dropdown = gui_dropdown;
+}
+int agents_gui_items(struct agents_gui_item *items, int max) {
+    int n = 0;
+    for (int i = 0; i < MAX_AGENTS && n < max; i++) {
+        struct agent *ag = &agents[i];
+        if (!agent_matches(ag, gui_filter)) continue;
+        scpy(items[n].name, ag->name, sizeof(items[n].name));
+        scpy(items[n].kind, ag->kind, sizeof(items[n].kind));
+        scpy(items[n].role, role_name(ag->role),
+             sizeof(items[n].role));
+        items[n].enabled = ag->enabled;
+        items[n].builtin = ag->builtin;
+        items[n].selected = streq(ag->name, gui_selected);
+        n++;
+    }
+    return n;
+}
+int agents_gui_dropdown_count(void) {
+    switch (gui_dropdown) {
+    case AGENTS_DD_FILTER: return AF_DISABLED + 1;
+    case AGENTS_DD_KIND: return GUI_NKINDS;
+    case AGENTS_DD_ROLE: return 3;
+    case AGENTS_DD_PERM: return NPERMS;
+    default: return 0;
+    }
+}
+void agents_gui_dropdown_option(int i, char *value, int vmax,
+                                char *label, int lmax,
+                                int *current) {
+    value[0] = 0; label[0] = 0; *current = 0;
+    if (i < 0 || i >= agents_gui_dropdown_count()) return;
+    if (gui_dropdown == AGENTS_DD_FILTER) {
+        scpy(value, filter_name(i), vmax);
+        scpy(label, filter_name(i), lmax);
+        *current = i == gui_filter;
+    } else if (gui_dropdown == AGENTS_DD_KIND) {
+        scpy(value, gui_kinds[i], vmax);
+        scpy(label, gui_kinds[i], lmax);
+        *current = i == gui_new_kind;
+    } else if (gui_dropdown == AGENTS_DD_ROLE) {
+        static const int roles[3] = { ROLE_ADMIN, ROLE_OPERATOR,
+                                      ROLE_OBSERVER };
+        scpy(value, gui_role_value(roles[i]), vmax);
+        scpy(label, role_name(roles[i]), lmax);
+        *current = roles[i] == gui_new_role;
+    } else if (gui_dropdown == AGENTS_DD_PERM) {
+        struct agent *ag = gui_selected_agent();
+        int on = ag && (ag->perms & perm_defs[i].bit);
+        scpy(value, perm_defs[i].name, vmax);
+        scat(label, on ? "[x] " : "[ ] ", lmax);
+        scat(label, perm_defs[i].name, lmax);
+        scat(label, " - ", lmax);
+        scat(label, perm_defs[i].label, lmax);
+        *current = i == gui_perm_index;
+    }
+}
 static const char *filter_name(int f) {
     switch (f) {
     case AF_BUILTIN: return "wbudowani";
@@ -758,65 +893,106 @@ static void agents_list(void) { agents_list_filter(AF_ALL); }
    Uklad wierszy (kliki myszy w desktop.c): 0 tytul, 1 filtr,
    2 dostawca, 3.. agenci wg filtra, potem przyciski i podpowiedz. */
 int agents_gui_lines(char lines[][72], int max_lines) {
+    struct agents_gui_state st;
+    agents_gui_get_state(&st);
     int i = 0;
     if (i < max_lines) scpy(lines[i++],
-        "Agenci AI - wszyscy agenci: wyswietlanie, dodawanie, usuwanie", 72);
+        "Agenci AI - panel: dropdowny i przyciski +/-", 72);
     if (i < max_lines) {
         char *l = lines[i]; l[0] = 0;
-        scat(l, "Filtr: ", 72);
-        for (int f = 0; f <= AF_DISABLED; f++) {
-            scat(l, gui_filter == f ? "[*" : "[", 72);
-            scat(l, filter_name(f), 72);
-            scat(l, "] ", 72);
-        }
-        i++;
-    }
-    if (i < max_lines) {
-        lines[i][0] = 0;
-        scat(lines[i], "Dostawca: ", 72);
-        if (selected_provider < 0) scat(lines[i], "(nie wybrano)", 72);
+        scat(l, "Filtr: [", 72); scat(l, st.filter, 72);
+        scat(l, " v]  Dostawca: ", 72);
+        if (selected_provider < 0) scat(l, "(nie wybrano)", 72);
         else {
             struct provider *pr = &providers[selected_provider];
-            scat(lines[i], pr->name, 72);
-            scat(lines[i], " / ", 72);
-            scat(lines[i], provider_model(pr), 72);
-            scat(lines[i], pr->api_key[0] ? " / klucz RAM" : "", 72);
+            scat(l, pr->name, 72); scat(l, " / ", 72);
+            scat(l, provider_model(pr), 72);
         }
-        scat(lines[i], "  Zaznaczony: ", 72);
-        scat(lines[i], gui_selected, 72);
         i++;
     }
-    int shown = 0;
-    for (int a = 0; a < MAX_AGENTS && i < max_lines - 3; a++) {
-        struct agent *ag = &agents[a];
-        if (!agent_matches(ag, gui_filter)) continue;
-        shown++;
+    if (i < max_lines) {
         char *l = lines[i]; l[0] = 0;
-        scat(l, streq(ag->name, gui_selected) ? "> " : "  ", 72);
-        scat(l, ag->enabled ? "[ON]  " : "[off] ", 72);
-        scat(l, ag->name, 72);
-        scat(l, " (", 72); scat(l, ag->kind, 72); scat(l, ") ", 72);
-        scat(l, role_name(ag->role), 72);
-        scat(l, ag->builtin ? " [wbudowany]" : " [dodany]", 72);
+        scat(l, "Wybrany: ", 72); scat(l, st.selected, 72);
+        scat(l, st.selected_enabled ? " [ON] " : " [off] ", 72);
+        scat(l, st.selected_role, 72);
+        scat(l, st.selected_builtin ? " [wbudowany]" : " [dodany]",
+             72);
         i++;
     }
-    if (!shown && i < max_lines - 3)
+    if (i < max_lines) {
+        char *l = lines[i]; l[0] = 0;
+        scat(l, "Uprawnienie: [", 72); scat(l, st.perm, 72);
+        scat(l, st.perm_on ? ": WLACZONE v] [+] [-]"
+                            : ": wylaczone v] [+] [-]", 72);
+        i++;
+    }
+    if (i < max_lines) {
+        char *l = lines[i]; l[0] = 0;
+        scat(l, "Nowy agent: rodzaj [", 72);
+        scat(l, st.new_kind, 72); scat(l, " v] rola [", 72);
+        scat(l, st.new_role, 72); scat(l, " v]", 72);
+        i++;
+    }
+    if (i < max_lines)
+        scpy(lines[i++], "[+ Dodaj agenta] [- Usun agenta] "
+                         "[Wlacz/Wylacz]", 72);
+    if (gui_dropdown != AGENTS_DD_NONE) {
+        /* Otwarte rozwijane menu zastępuje liste agentow
+           (nakladka w GUI graficznym, sekcja w tekstowym). */
+        if (i < max_lines) {
+            char *l = lines[i]; l[0] = 0;
+            scat(l, "Rozwijane menu: ", 72);
+            scat(l, gui_dropdown_name(gui_dropdown), 72);
+            scat(l, gui_dropdown == AGENTS_DD_PERM
+                    ? " (klik przelacza [x])" : " (klik wybiera)",
+                 72);
+            i++;
+        }
+        int n = agents_gui_dropdown_count();
+        for (int o = 0; o < n && i < max_lines - 1; o++) {
+            char value[24], label[64]; int current;
+            agents_gui_dropdown_option(o, value, sizeof(value),
+                                       label, sizeof(label),
+                                       &current);
+            char *l = lines[i]; l[0] = 0;
+            scat(l, current ? "> " : "  ", 72);
+            scat(l, label, 72);
+            i++;
+        }
+        if (i < max_lines)
+            scpy(lines[i++], "Wybor: agents gui choose <wartosc> | "
+                             "zamknij: agents gui dropdown close",
+                 72);
+        return i;
+    }
+    if (i < max_lines)
+        scpy(lines[i++], "Lista agentow (klik zaznacza):", 72);
+    struct agents_gui_item items[MAX_AGENTS];
+    int shown = agents_gui_items(items, MAX_AGENTS);
+    for (int a = 0; a < shown && i < max_lines - 1; a++) {
+        char *l = lines[i]; l[0] = 0;
+        scat(l, items[a].selected ? "> " : "  ", 72);
+        scat(l, items[a].enabled ? "[ON]  " : "[off] ", 72);
+        scat(l, items[a].name, 72);
+        scat(l, " (", 72); scat(l, items[a].kind, 72);
+        scat(l, ") ", 72); scat(l, items[a].role, 72);
+        scat(l, items[a].builtin ? " [wbudowany]" : " [dodany]",
+             72);
+        i++;
+    }
+    if (!shown && i < max_lines - 1)
         scpy(lines[i++], "  (brak agentow dla tego filtra)", 72);
     if (i < max_lines)
-        scpy(lines[i++], "[ Dodaj ] [ Wlacz ] [ Wylacz ] [ Usun ] "
-                         "[ Uprawnienia ]", 72);
-    if (i < max_lines)
-        scpy(lines[i++], "Dodaj: sudo agents add <nazwa> <rodzaj> <rola> "
-                         "[getit,siec,...]", 72);
-    if (i < max_lines)
-        scpy(lines[i++], "Zmiany sudo; wbudowany tylko wylacz, dodany "
-                         "mozna usunac; log: agents log", 72);
+        scpy(lines[i++], "Menu: agents gui dropdown "
+                         "filter|kind|role|perm; +/-: sudo agents "
+                         "gui plus|minus", 72);
     return i;
 }
 int agents_gui_set_filter(const char *name) {
     int f = filter_parse(name);
     if (f < 0) return 0;
     gui_filter = f;
+    gui_dropdown = AGENTS_DD_NONE;
     return 1;
 }
 static int contains(const char *hay, const char *needle) {
@@ -860,7 +1036,13 @@ static void agents_help(void) {
     kputs("vm / sandbox            - srodowisko (hypervisor, ograniczenia)\n");
     kputs("agents list [filtr]     - wszyscy agenci; filtr: wszyscy|"
           "wbudowani|dodani|wlaczeni|wylaczeni\n");
-    kputs("agents gui [filtr]      - aplikacja GUI z filtrem i przyciskami\n");
+    kputs("agents gui [filtr]      - panel GUI: dropdowny i +/-\n");
+    kputs("agents gui dropdown filter|kind|role|perm|close\n");
+    kputs("agents gui choose <wartosc> - wybor z rozwijanego menu\n");
+    kputs("agents gui plus|minus   - przycisk +/-: dodaj/usun agenta (sudo)\n");
+    kputs("agents gui perm-plus|perm-minus|perm-toggle (sudo)\n");
+    kputs("agents gui toggle       - wlacz/wylacz zaznaczonego (sudo)\n");
+    kputs("agents gui status       - pola wyboru panelu GUI\n");
     kputs("agents select <nazwa>   - zaznacz agenta w GUI\n");
     kputs("agents remove <nazwa>   - usun dodanego agenta (root/sudo); "
           "wbudowany tylko wylacz\n");
@@ -889,7 +1071,9 @@ static void agents_help(void) {
     kputs("agents provider <nazwa> [model] - wybierz (root/sudo)\n");
     kputs("agents apikey <dostawca> [clear] - klucz API bez echa, "
           "tylko RAM (root/sudo)\n");
-    kputs("agents ask <pytanie>    - zapytaj dostawce (stub: brak TCP/IP)\n");
+    kputs("agents ask <pytanie>    - zapytaj dostawce przez agenta network\n");
+    kputs("agents network status|probe <host> [port]|ask <tekst> - transport\n");
+    kputs("agents endpoint <url>   - endpoint dostawcy (root/sudo)\n");
     kputs("agents learn status|raport|reset - samonauka agentow (szachy, wagi TD)\n");
 }
 
@@ -979,7 +1163,7 @@ static int agents_builtin_run(const char *name) {
         agent_exec(a, "lsmod");
     } else if (streq(name, "dostawca")) {
         if (!a->enabled) { agent_exec(a, "info"); return 1; }
-        audit(a->name, a->role, "agents ask", "stub (brak TCP/IP)");
+        audit(a->name, a->role, "agents ask", "transport network");
         kputs("agent dostawca: ");
         if (selected_provider < 0)
             kputs("nie wybrano dostawcy (agents providers)\n");
@@ -1006,6 +1190,149 @@ static int agents_builtin_run(const char *name) {
         agent_exec(a, "installer run INSTALUJ"); /* odmowa: czlowiek */
     }
     return 1;
+}
+
+/* ============ transport agenta network (HTTP/HTTPS) ============ */
+static void json_escape(char *dst, int max, const char *src) {
+    int n = 0;
+    for (int i = 0; src[i] && n < max - 3; i++) {
+        char ch = src[i];
+        if (ch == '"' || ch == '\\') { dst[n++] = '\\'; dst[n++] = ch; }
+        else if (ch == '\n') { dst[n++] = '\\'; dst[n++] = 'n'; }
+        else if ((unsigned char)ch < 32) { /* pomijamy */ }
+        else dst[n++] = ch;
+    }
+    dst[n] = 0;
+}
+/* Zapytanie do wybranego dostawcy przez agenta network.
+   Wymaga: agent network wlaczony przez czlowieka + uprawnienie
+   siec. Klucz API tylko z RAM, w naglowku, nigdy w logu. */
+static int agent_network_ask(const char *prompt) {
+    struct agent *ag = &agents[AG_NETWORK];
+    if (!ag->enabled) {
+        kputs("agent network jest WYLACZONY - wlacz: "
+              "sudo agents enable network\n");
+        return 1;
+    }
+    if (!(ag->perms & PERM_NET)) {
+        kputs("agent network: brak uprawnienia 'siec' "
+              "(sudo agents perm network siec on)\n");
+        return 1;
+    }
+    if (selected_provider < 0) {
+        kputs("agents ask: nie wybrano dostawcy (agents providers, "
+              "sudo agents provider <nazwa>)\n");
+        return 1;
+    }
+    struct provider *pr = &providers[selected_provider];
+    if (pr->needs_key && !pr->api_key[0]) {
+        kputs("agents ask: brak klucza API (sudo agents apikey ");
+        kputs(pr->id); kputs(")\n");
+        return 1;
+    }
+    if (!netstack_ensure()) {
+        kputs("agent network: brak sieci (DHCP/karta) - "
+              "sprawdz 'ip' i 'net up'\n");
+        return 1;
+    }
+    static char url[320], body[1600], esc[900], auth[220];
+    static char resp[8192];
+    url[0] = 0; body[0] = 0; auth[0] = 0;
+    json_escape(esc, sizeof(esc), prompt);
+    scat(url, provider_endpoint(pr), sizeof(url));
+    int ul = slen(url);
+    if (ul && url[ul - 1] == '/') url[ul - 1] = 0;
+    if (streq(pr->id, "ollama")) {
+        scat(url, "/api/generate", sizeof(url));
+        scat(body, "{\"model\":\"", sizeof(body));
+        scat(body, provider_model(pr), sizeof(body));
+        scat(body, "\",\"prompt\":\"", sizeof(body));
+        scat(body, esc, sizeof(body));
+        scat(body, "\",\"stream\":false}", sizeof(body));
+    } else if (streq(pr->id, "claude")) {
+        scat(url, "/messages", sizeof(url));
+        scat(body, "{\"model\":\"", sizeof(body));
+        scat(body, provider_model(pr), sizeof(body));
+        scat(body, "\",\"max_tokens\":1024,\"messages\":"
+                   "[{\"role\":\"user\",\"content\":\"",
+             sizeof(body));
+        scat(body, esc, sizeof(body));
+        scat(body, "\"}]}", sizeof(body));
+        scat(auth, "x-api-key: ", sizeof(auth));
+        scat(auth, pr->api_key, sizeof(auth));
+        scat(auth, "\r\nanthropic-version: 2023-06-01", sizeof(auth));
+    } else if (streq(pr->id, "gemini")) {
+        scat(url, "/models/", sizeof(url));
+        scat(url, provider_model(pr), sizeof(url));
+        scat(url, ":generateContent", sizeof(url));
+        scat(body, "{\"contents\":[{\"parts\":[{\"text\":\"",
+             sizeof(body));
+        scat(body, esc, sizeof(body));
+        scat(body, "\"}]}]}", sizeof(body));
+        scat(auth, "x-goog-api-key: ", sizeof(auth));
+        scat(auth, pr->api_key, sizeof(auth));
+    } else {  /* OpenAI-compatible: openai/grok/mistral/deepseek/
+                 qwen/meta/lmstudio/custom */
+        scat(url, "/chat/completions", sizeof(url));
+        scat(body, "{\"model\":\"", sizeof(body));
+        scat(body, provider_model(pr), sizeof(body));
+        scat(body, "\",\"messages\":[{\"role\":\"user\","
+                   "\"content\":\"", sizeof(body));
+        scat(body, esc, sizeof(body));
+        scat(body, "\"}]}", sizeof(body));
+        if (pr->api_key[0]) {
+            scat(auth, "Authorization: Bearer ", sizeof(auth));
+            scat(auth, pr->api_key, sizeof(auth));
+        }
+    }
+    kputs("agent network -> "); kputs(pr->name);
+    kputs(" / "); kputs(provider_model(pr));
+    kputs(" ("); kputs(provider_endpoint(pr)); kputs(")\n");
+    int status = 0;
+    int n = starts(url, "https://")
+        ? netstack_https_post(url, body, auth, resp, sizeof(resp),
+                              &status)
+        : netstack_http_post(url, body, auth, resp, sizeof(resp),
+                             &status);
+    for (int i = 0; i < (int)sizeof(auth); i++) auth[i] = 0;
+    if (n < 0) {
+        kputs("agent network: polaczenie nieudane (DNS/TCP/TLS) - "
+              "sprawdz endpoint i siec\n");
+        audit("network", ag->role, "agents ask", "BLAD transportu");
+        return 1;
+    }
+    kputs("agent network: HTTP "); kputnum((u64)status);
+    kputs(", odpowiedz "); kputnum((u64)n); kputs(" B:\n");
+    int show = n > 1500 ? 1500 : n;
+    char saved = resp[show]; resp[show] = 0;
+    kputs(resp); kputs("\n");
+    resp[show] = saved;
+    if (n > show) kputs("[...odpowiedz ucieta do podgladu]\n");
+    audit("network", ag->role, "agents ask",
+          status >= 200 && status < 300 ? "OK" : "HTTP blad");
+    return 1;
+}
+static void agent_network_status(void) {
+    struct agent *ag = &agents[AG_NETWORK];
+    kputs("agent network: "); kputs(ag->enabled ? "WLACZONY" : "wylaczony");
+    kputs(", rola "); kputs(role_name(ag->role));
+    kputs(", uprawnienie siec: ");
+    kputs(ag->perms & PERM_NET ? "tak\n" : "nie\n");
+    kputs("  transport: HTTP POST (lokalne API) / HTTPS POST "
+          "TLS 1.3 + magazyn CA (chmura)\n");
+    kputs("  siec: ");
+    if (netstack_configured()) {
+        char ab[32]; netstack_addr_str(ab, sizeof(ab));
+        kputs(ab); kputs("\n");
+    } else kputs("nieskonfigurowana (net up / dhclient)\n");
+    if (selected_provider >= 0) {
+        struct provider *pr = &providers[selected_provider];
+        kputs("  dostawca: "); kputs(pr->name);
+        kputs(" / "); kputs(provider_model(pr));
+        kputs(" ("); kputs(provider_endpoint(pr)); kputs(")\n");
+    } else kputs("  dostawca: nie wybrano (agents providers)\n");
+    kputs("  komendy: agents network probe <host> [port], "
+          "agents ask <tekst>\n");
 }
 
 int agents_handle(const char *line) {
@@ -1152,6 +1479,7 @@ int agents_handle(const char *line) {
         kputs("agent '"); kputs(ag->name); kputs("' usuniety\n");
         ag->used = 0; ag->enabled = 0; ag->perms = 0;
         ag->name[0] = 0; ag->kind[0] = 0;
+        persist_save();
         if (streq(gui_selected, name))
             scpy(gui_selected, "local", sizeof(gui_selected));
         return 1;
@@ -1165,6 +1493,177 @@ int agents_handle(const char *line) {
     }
     if (streq(line, "agents log")) { agents_log(0); return 1; }
     if (starts(line, "agents log ")) { agents_log(line + 11); return 1; }
+    if (streq(line, "agents gui status")) {
+        struct agents_gui_state st; agents_gui_get_state(&st);
+        kputs("agents gui: filtr=["); kputs(st.filter);
+        kputs(" v] wybrany="); kputs(st.selected);
+        kputs(st.selected_enabled ? " [ON] " : " [off] ");
+        kputs(st.selected_role); kputs("\n");
+        kputs("  uprawnienie=["); kputs(st.perm);
+        kputs(st.perm_on ? ": WLACZONE v] [+] [-]\n"
+                          : ": wylaczone v] [+] [-]\n");
+        kputs("  nowy: rodzaj=["); kputs(st.new_kind);
+        kputs(" v] rola=["); kputs(st.new_role);
+        kputs(" v]  [+ Dodaj] [- Usun]\n");
+        kputs("  otwarte menu: ");
+        kputs(gui_dropdown_name(gui_dropdown)); kputs("\n");
+        return 1;
+    }
+    if (starts(line, "agents gui dropdown")) {
+        char what[24];
+        next_word(line + 19, what, sizeof(what));
+        int dd = -1;
+        if (!what[0] || streq(what, "close") ||
+            streq(what, "none") || streq(what, "zamknij"))
+            dd = AGENTS_DD_NONE;
+        else if (streq(what, "filter") || streq(what, "filtr"))
+            dd = AGENTS_DD_FILTER;
+        else if (streq(what, "kind") || streq(what, "rodzaj"))
+            dd = AGENTS_DD_KIND;
+        else if (streq(what, "role") || streq(what, "rola"))
+            dd = AGENTS_DD_ROLE;
+        else if (streq(what, "perm") ||
+                 streq(what, "uprawnienia") ||
+                 streq(what, "uprawnienie"))
+            dd = AGENTS_DD_PERM;
+        if (dd < 0) {
+            kputs("uzycie: agents gui dropdown "
+                  "filter|kind|role|perm|close\n");
+            return 1;
+        }
+        /* klik pola otwiera menu, ponowny klik je zamyka */
+        gui_dropdown = gui_dropdown == dd ? AGENTS_DD_NONE : dd;
+        kputs("agents gui: rozwijane menu ");
+        kputs(gui_dropdown_name(gui_dropdown));
+        kputs(gui_dropdown == AGENTS_DD_NONE
+              ? " zamkniete\n" : " otwarte (agents gui choose "
+                "<wartosc>)\n");
+        return 1;
+    }
+    if (starts(line, "agents gui choose ")) {
+        char value[32];
+        next_word(line + 18, value, sizeof(value));
+        if (gui_dropdown == AGENTS_DD_NONE) {
+            kputs("agents gui: najpierw otworz menu: agents gui "
+                  "dropdown filter|kind|role|perm\n");
+            return 1;
+        }
+        int ok = 0;
+        if (gui_dropdown == AGENTS_DD_FILTER) {
+            int f = filter_parse(value);
+            if (f >= 0) { gui_filter = f; ok = 1; }
+        } else if (gui_dropdown == AGENTS_DD_KIND) {
+            for (int i = 0; i < GUI_NKINDS; i++)
+                if (streq(value, gui_kinds[i])) {
+                    gui_new_kind = i; ok = 1;
+                }
+        } else if (gui_dropdown == AGENTS_DD_ROLE) {
+            int r = role_parse(value);
+            if (r != ROLE_NONE) { gui_new_role = r; ok = 1; }
+        } else if (gui_dropdown == AGENTS_DD_PERM) {
+            for (int i = 0; i < NPERMS; i++)
+                if (streq(value, perm_defs[i].name) ||
+                    (perm_defs[i].bit == PERM_SECURITY &&
+                     streq(value, "security"))) {
+                    gui_perm_index = i; ok = 1;
+                }
+        }
+        if (!ok) {
+            kputs("agents gui: wartosc '"); kputs(value);
+            kputs("' spoza menu ");
+            kputs(gui_dropdown_name(gui_dropdown)); kputs("\n");
+            return 1;
+        }
+        kputs("agents gui: wybrano z menu ");
+        kputs(gui_dropdown_name(gui_dropdown));
+        kputs(": "); kputs(value); kputs("\n");
+        gui_dropdown = AGENTS_DD_NONE;
+        return 1;
+    }
+    if (streq(line, "agents gui plus") ||
+        streq(line, "agents gui add-button")) {
+        /* Przycisk [+]: nowy agent agentN wg pol rodzaj/rola,
+           z uprawnieniem z pola wyboru jako dodatkowym. */
+        char name[24]; name[0] = 0;
+        for (int n = 1; n < 100 && !name[0]; n++) {
+            char cand[24]; cand[0] = 0;
+            scat(cand, "agent", sizeof(cand));
+            char nb[8]; int t = n, d = 0;
+            char rev[8];
+            while (t) { rev[d++] = (char)('0' + t % 10); t /= 10; }
+            int o = slen(cand);
+            while (d) cand[o++] = rev[--d];
+            cand[o] = 0; (void)nb;
+            if (!find_agent(cand)) scpy(name, cand, sizeof(name));
+        }
+        if (!name[0]) {
+            kputs("agents gui [+]: brak wolnej nazwy agentN\n");
+            return 1;
+        }
+        char cmd[96]; cmd[0] = 0;
+        scat(cmd, "agents add ", sizeof(cmd));
+        scat(cmd, name, sizeof(cmd)); scat(cmd, " ", sizeof(cmd));
+        scat(cmd, gui_kinds[gui_new_kind], sizeof(cmd));
+        scat(cmd, " ", sizeof(cmd));
+        scat(cmd, gui_role_value(gui_new_role), sizeof(cmd));
+        scat(cmd, " ", sizeof(cmd));
+        scat(cmd, perm_defs[gui_perm_index].name, sizeof(cmd));
+        kputs("agents gui [+]: "); kputs(cmd); kputs("\n");
+        gui_dropdown = AGENTS_DD_NONE;
+        return agents_handle(cmd);
+    }
+    if (streq(line, "agents gui minus") ||
+        streq(line, "agents gui remove-button")) {
+        char cmd[64]; cmd[0] = 0;
+        scat(cmd, "agents remove ", sizeof(cmd));
+        scat(cmd, gui_selected, sizeof(cmd));
+        kputs("agents gui [-]: "); kputs(cmd); kputs("\n");
+        gui_dropdown = AGENTS_DD_NONE;
+        return agents_handle(cmd);
+    }
+    if (streq(line, "agents gui toggle")) {
+        struct agent *ag = gui_selected_agent();
+        if (!ag) { kputs("agents gui: brak zaznaczonego\n"); return 1; }
+        char cmd[64]; cmd[0] = 0;
+        scat(cmd, ag->enabled ? "agents disable "
+                               : "agents enable ", sizeof(cmd));
+        scat(cmd, ag->name, sizeof(cmd));
+        kputs("agents gui: "); kputs(cmd); kputs("\n");
+        return agents_handle(cmd);
+    }
+    if (streq(line, "agents gui perm-plus") ||
+        streq(line, "agents gui perm-minus") ||
+        streq(line, "agents gui perm-toggle") ||
+        starts(line, "agents gui perm-choose ")) {
+        if (starts(line, "agents gui perm-choose ")) {
+            char value[32];
+            next_word(line + 23, value, sizeof(value));
+            int found = 0;
+            for (int i = 0; i < NPERMS; i++)
+                if (streq(value, perm_defs[i].name) ||
+                    (perm_defs[i].bit == PERM_SECURITY &&
+                     streq(value, "security"))) {
+                    gui_perm_index = i; found = 1;
+                }
+            if (!found) {
+                kputs("agents gui: nieznane uprawnienie '");
+                kputs(value); kputs("'\n");
+                return 1;
+            }
+        }
+        int on = streq(line, "agents gui perm-plus") ? 1 :
+                 streq(line, "agents gui perm-minus") ? 0 :
+                 !gui_perm_on();
+        char cmd[96]; cmd[0] = 0;
+        scat(cmd, "agents perm ", sizeof(cmd));
+        scat(cmd, gui_selected, sizeof(cmd));
+        scat(cmd, " ", sizeof(cmd));
+        scat(cmd, perm_defs[gui_perm_index].name, sizeof(cmd));
+        scat(cmd, on ? " on" : " off", sizeof(cmd));
+        kputs("agents gui "); kputs(on ? "[+]: " : "[-]: ");
+        kputs(cmd); kputs("\n");
+        return agents_handle(cmd);
+    }
     if (streq(line, "agents gui") || starts(line, "agents gui ")) {
         if (starts(line, "agents gui ")) {
             int f = filter_parse(line + 11);
@@ -1202,10 +1701,11 @@ int agents_handle(const char *line) {
         selected_provider = (int)(pr - providers);
         if (*rest) scpy(pr->chosen_model, rest, 48);
         audit("czlowiek", ROLE_ADMIN, "agents provider", "OK");
+        persist_save();
         kputs("agents: dostawca = "); kputs(pr->name);
         kputs(", model = "); kputs(provider_model(pr)); kputs("\n");
-        kputs("  endpoint: "); kputs(pr->endpoint);
-        kputs(" (transport: stub, brak TCP/IP)\n");
+        kputs("  endpoint: "); kputs(provider_endpoint(pr));
+        kputs(" (transport: agent network, agents ask <tekst>)\n");
         if (pr->needs_key && !pr->api_key[0])
             kputs("  ustaw klucz: sudo agents apikey ");
             /* (kontynuacja ponizej) */
@@ -1249,25 +1749,65 @@ int agents_handle(const char *line) {
         return 1;
     }
     if (starts(line, "agents ask ")) {
+        return agent_network_ask(line + 11);
+    }
+    if (streq(line, "agents network") ||
+        streq(line, "agents network status")) {
+        agent_network_status(); return 1;
+    }
+    if (starts(line, "agents network ask ")) {
+        return agent_network_ask(line + 19);
+    }
+    if (starts(line, "agents network probe ")) {
+        char host[64], ports[16];
+        const char *rest = next_word(line + 21, host, sizeof(host));
+        next_word(rest, ports, sizeof(ports));
+        int port = 0;
+        for (int i = 0; ports[i] >= '0' && ports[i] <= '9'; i++)
+            port = port * 10 + (ports[i] - '0');
+        if (!port) port = 80;
+        struct agent *ag = &agents[AG_NETWORK];
+        if (!ag->enabled) {
+            kputs("agent network jest WYLACZONY - wlacz: "
+                  "sudo agents enable network\n");
+            return 1;
+        }
+        if (!netstack_ensure()) {
+            kputs("agent network: brak sieci (DHCP/karta)\n");
+            return 1;
+        }
+        kputs("agent network probe: TCP "); kputs(host);
+        kputs(":"); kputnum((u64)port); kputs(" ... ");
+        if (netstack_tcp_open(host, port)) {
+            netstack_tcp_close();
+            kputs("OTWARTY (polaczenie TCP udane)\n");
+            audit("network", ag->role, "agents network probe", "OK");
+        } else {
+            kputs("brak polaczenia (DNS/TCP)\n");
+            audit("network", ag->role, "agents network probe",
+                  "BLAD");
+        }
+        return 1;
+    }
+    if (starts(line, "agents endpoint ")) {
         if (selected_provider < 0) {
-            kputs("agents ask: nie wybrano dostawcy "
-                  "(agents providers, sudo agents provider <nazwa>)\n");
+            kputs("agents endpoint: najpierw wybierz dostawce "
+                  "(sudo agents provider <nazwa>)\n");
             return 1;
         }
         struct provider *pr = &providers[selected_provider];
-        kputs("agents ask -> "); kputs(pr->name);
-        kputs(" / "); kputs(provider_model(pr));
-        kputs(" ("); kputs(pr->endpoint); kputs(")\n");
-        if (pr->needs_key && !pr->api_key[0]) {
-            kputs("  brak klucza API (sudo agents apikey ");
-            kputs(pr->id); kputs(")\n");
+        const char *url = line + 16;
+        while (*url == ' ') url++;
+        if (!starts(url, "http://") && !starts(url, "https://")) {
+            kputs("agents endpoint: url musi zaczynac sie od "
+                  "http:// albo https://\n");
+            return 1;
         }
-        kputs("  NIE wyslano: API wymaga HTTPS/TLS (stack TCP/IP "
-              "jest, TLS to kolejny etap; stub "
-              "uczciwy, bez udawanej odpowiedzi).\n");
-        kputs("  Dziala: agent serial (@agent <komenda>) i lokalny "
-              "(agent local raport).\n");
-        audit("czlowiek", ROLE_ADMIN, "agents ask", "stub (brak TCP/IP)");
+        scpy(pr->chosen_endpoint, url, sizeof(pr->chosen_endpoint));
+        audit("czlowiek", ROLE_ADMIN, "agents endpoint", "OK");
+        kputs("endpoint dostawcy "); kputs(pr->id);
+        kputs(" = "); kputs(pr->chosen_endpoint); kputs("\n");
+        persist_save();
         return 1;
     }
     if (streq(line, "agents add") || streq(line, "agents perm") ||
@@ -1340,6 +1880,7 @@ int agents_handle(const char *line) {
             kputs(kind); kputs(", "); kputs(role_name(role));
             kputs("), domyslnie wylaczony - wlacz: agents enable ");
             kputs(name); kputs("\n");
+            persist_save();
             return 1;
         }
         kputs("agents: brak miejsca (max 16 agentow)\n");
@@ -1390,6 +1931,7 @@ int agents_handle(const char *line) {
         kputs("agent "); kputs(ag->name); kputs(": uprawnienie ");
         kputs(pd->name); kputs(" ("); kputs(pd->label); kputs(") ");
         kputs(streq(onoff, "on") ? "WLACZONE\n" : "wylaczone\n");
+        persist_save();
         return 1;
     }
     if (starts(line, "agents exec ")) {
@@ -1398,11 +1940,6 @@ int agents_handle(const char *line) {
         struct agent *ag = find_agent(name);
         if (!ag || !cmd[0]) {
             kputs("uzycie: agents exec <nazwa> <komenda>\n");
-            return 1;
-        }
-        if (streq(ag->kind, "network")) {
-            kputs("agent network: transport sieciowy agenta nie jest "
-                  "jeszcze wpiety w stack (stub), nie wykonuje\n");
             return 1;
         }
         agent_exec(ag, cmd);
@@ -1437,12 +1974,6 @@ int agents_handle(const char *line) {
             kputs("agents: tryb lockdown - wlaczanie agentow zablokowane\n");
             return 1;
         }
-        if (streq(ag->kind, "network") && enable) {
-            audit("czlowiek", ROLE_ADMIN, line, "stub: transport agenta");
-            kputs("agent network: stack TCP/IP jest, ale transport "
-                  "agenta nie jest wpiety - nie wlaczam (stub)\n");
-            return 1;
-        }
         if (enable) {
             int r = role_parse(rolestr);
             if (r != ROLE_NONE) {
@@ -1469,6 +2000,7 @@ int agents_handle(const char *line) {
             audit("czlowiek", ROLE_ADMIN, line, "OK");
             kputs("agent "); kputs(ag->name); kputs(" wylaczony\n");
         }
+        persist_save();
         return 1;
     }
     if (starts(line, "agent run ")) {
@@ -1559,4 +2091,68 @@ int agents_chess_info(const char *name, int *enabled, int *can_read) {
 void agents_chess_audit(const char *name, const char *result) {
     struct agent *ag = find_agent(name);
     audit(name, ag ? ag->role : ROLE_ADMIN, "szachy", result);
+}
+
+/* ================= trwalosc agentow (persist.c) ================= */
+int agents_export_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_AGENTS; i++) if (agents[i].used) n++;
+    return n;
+}
+int agents_export_get(int i, char *name, int nmax, char *kind, int kmax,
+                      int *role, int *enabled, unsigned *perms,
+                      int *builtin) {
+    int seen = 0;
+    for (int k = 0; k < MAX_AGENTS; k++) {
+        if (!agents[k].used) continue;
+        if (seen++ != i) continue;
+        scpy(name, agents[k].name, nmax);
+        scpy(kind, agents[k].kind, kmax);
+        *role = agents[k].role; *enabled = agents[k].enabled;
+        *perms = agents[k].perms; *builtin = agents[k].builtin;
+        return 1;
+    }
+    return 0;
+}
+int agents_import(const char *name, const char *kind, int role,
+                  int enabled, unsigned perms, int builtin) {
+    struct agent *ag = find_agent(name);
+    if (!ag) {
+        for (int i = 0; i < MAX_AGENTS; i++)
+            if (!agents[i].used) { ag = &agents[i]; break; }
+        if (!ag) return 0;
+        scpy(ag->name, name, sizeof(ag->name));
+        ag->desc = "wczytany z JRK (trwalosc)";
+        ag->used = 1;
+    }
+    scpy(ag->kind, kind, sizeof(ag->kind));
+    ag->role = role; ag->enabled = enabled;
+    ag->perms = perms & ~PERM_AGENTS;   /* zarzadzanie: tylko czlowiek */
+    ag->builtin = builtin || ag->builtin;
+    return 1;
+}
+const char *agents_provider_id_export(void) {
+    return selected_provider >= 0 ? providers[selected_provider].id : "";
+}
+const char *agents_provider_model_export(void) {
+    return selected_provider >= 0
+        ? provider_model(&providers[selected_provider]) : "";
+}
+int agents_provider_import(const char *id, const char *model) {
+    struct provider *pr = find_provider(id);
+    if (!pr) return 0;
+    selected_provider = (int)(pr - providers);
+    if (model && model[0] && !streq(model, pr->model))
+        scpy(pr->chosen_model, model, sizeof(pr->chosen_model));
+    return 1;
+}
+const char *agents_provider_endpoint_export(void) {
+    return selected_provider >= 0
+        ? provider_endpoint(&providers[selected_provider]) : "";
+}
+int agents_provider_endpoint_import(const char *url) {
+    if (selected_provider < 0 || !url || !url[0]) return 0;
+    scpy(providers[selected_provider].chosen_endpoint, url,
+         sizeof(providers[selected_provider].chosen_endpoint));
+    return 1;
 }

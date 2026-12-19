@@ -9,7 +9,7 @@
    starszej lub rownej wersji jest odrzucana jako duplikat. */
 
 #define KERNEL_NAME "ROBIN"
-#define KERNEL_VERSION "5.1"
+#define KERNEL_VERSION "5.6"
 
 void kputs(const char *s);
 
@@ -141,6 +141,8 @@ int drivers_sound_set_mute(int muted);
    (poza publicznym repo), AC97 DMA + poll z petli glownej.
    Komenda: startup-sound on|off|play|stop|status. */
 void drivers_startup_sound_boot(void);
+int drivers_startup_sound_enabled(void);
+void drivers_startup_sound_set_enabled(int on);
 void drivers_startup_sound_poll(void);
 /* Raport wykrytego sprzetu i dobranych sterownikow (live/instalator). */
 int drivers_hardware_lines(char lines[][72], int max);

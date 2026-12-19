@@ -72,7 +72,8 @@ static void cmd_fs_list(void){
 static void cmd_blkid(void){
     struct disk_info d; drivers_disk_info(&d);
     kputs("blkid:\n");
-    kputs("  /dev/ram0: TYPE=\"JRK\" LABEL=\"ARMANIOS\" (ramdysk, /mnt/jrk, szyfrowany ChaCha20)\n");
+    kputs(fs_jrk_persistent()?"  /dev/sda3: TYPE=\"JRK\" LABEL=\"ARMANIOS\" (dysk, /mnt/jrk, trwaly, szyfrowany ChaCha20)\n"
+        :"  /dev/ram0: TYPE=\"JRK\" LABEL=\"ARMANIOS\" (ramdysk, /mnt/jrk, szyfrowany ChaCha20)\n");
     kputs("  /dev/root: TYPE=\"ramfs\" (drzewo folderow w RAM)\n");
     if(!d.present){kputs("  dysk: brak (ATA/virtio-blk niewykryty)\n");return;}
     if(!d.readable){kputs("  /dev/sda: ");kputs(d.model);
@@ -113,6 +114,41 @@ static void cmd_blkid(void){
 static u8 jrk_disk[JRK_BLOCKS*512];
 static int jrk_formatted, jrk_mounted;
 static unsigned jrk_nonce_counter=1;
+/* Trwalosc (5.4): JRK wczytany z partycji dysku master
+   (MBR typ 0x4A) + write-through tylko zmienionych sektorow
+   (hash FNV per sektor porownywany z ostatnio zapisanym). */
+static int jrk_persistent;
+static int jrk_backing_drive;
+static unsigned jrk_backing_lba;
+static u32 jrk_synced_hash[JRK_BLOCKS];
+static int jrk_synced_valid;
+static u32 jrk_sector_hash(unsigned idx){
+    u32 h=2166136261u; const u8 *s=jrk_disk+idx*512;
+    for(int i=0;i<512;i++){h^=s[i];h*=16777619u;}
+    return h;
+}
+int fs_jrk_sync(void){
+    if(!jrk_persistent||!jrk_formatted)return 0;
+    int written=0;
+    for(unsigned i=0;i<JRK_BLOCKS;i++){
+        u32 h=jrk_sector_hash(i);
+        if(jrk_synced_valid&&h==jrk_synced_hash[i])continue;
+        if(!drivers_disk_write_sector_drive(jrk_backing_drive,
+                jrk_backing_lba+i,jrk_disk+i*512)){
+            kputs("jrk: BLAD zapisu sektora na dysk (trwalosc)\n");
+            return -1;
+        }
+        jrk_synced_hash[i]=h; written++;
+    }
+    jrk_synced_valid=1;
+    return written;
+}
+int fs_jrk_persistent(void){return jrk_persistent;}
+int fs_jrk_mounted(void){return jrk_mounted;}
+unsigned fs_jrk_backing_lba(void){return jrk_backing_lba;}
+void fs_jrk_detach_backing(void){
+    jrk_persistent=0; jrk_synced_valid=0;
+}
 struct jrk_inode{ u32 mode; unsigned uid,gid; u32 size; u32 mtime;
     u8 dos_attr; u8 parent; unsigned first,nblocks;
     char name[32]; char dos[16]; u32 nonce; u8 flags; };
@@ -176,6 +212,28 @@ static void dos_alias(const char *name,char *out){
     out[o]=0;
 }
 static u32 jrk_checksum(void){u32 s=0;for(int i=0;i<508;i++)s=s*33+jrk_disk[i];return s;}
+/* Pola superbloku poza formatem v1: +40 licznik nonce (zeby
+   ChaCha nie uzywala tego samego nonce po reboot), +60 "CRY1"
+   +64 weryfikator klucza crypto (32B). Suma kontrolna liczona
+   od nowa przy kazdej zmianie. */
+static void jrk_super_touch(void){jrk_wr32(508,jrk_checksum());}
+static unsigned jrk_next_nonce(void){
+    unsigned n=jrk_nonce_counter++;
+    if(jrk_formatted){jrk_wr32(40,jrk_nonce_counter);jrk_super_touch();}
+    return n;
+}
+int fs_jrk_crypto_verifier(unsigned char out[32]){
+    if(!jrk_formatted||!memeq(jrk_disk+60,"CRY1",4))return 0;
+    for(int i=0;i<32;i++)out[i]=jrk_disk[64+i];
+    return 1;
+}
+void fs_jrk_set_crypto_verifier(const unsigned char v[32]){
+    if(!jrk_formatted)return;
+    jrk_disk[60]='C';jrk_disk[61]='R';jrk_disk[62]='Y';jrk_disk[63]='1';
+    for(int i=0;i<32;i++)jrk_disk[64+i]=v[i];
+    jrk_super_touch();
+    fs_jrk_sync();
+}
 static int cmd_mkfs_jrk(void){
     for(unsigned i=0;i<sizeof(jrk_disk);i++)jrk_disk[i]=0;
     jrk_disk[0]='J';jrk_disk[1]='R';jrk_disk[2]='K';jrk_disk[3]='1';
@@ -194,6 +252,8 @@ static int cmd_mkfs_jrk(void){
     inode_save(0,&root);
     jrk_wr32(508,jrk_checksum());
     jrk_formatted=1; jrk_mounted=0;
+    jrk_nonce_counter=1;
+    fs_jrk_sync();
     kputs("mkfs.jrk: utworzono JRK v1 na /dev/ram0 (256 KiB, blok 512B,\n"
           "  64 inode, etykieta ARMANIOS, kompatybilny DOS 8.3 + Unix)\n");
     security_event("jrk: mkfs.jrk na ramdysku");
@@ -339,7 +399,7 @@ static int jrk_write(const char *path,const char *text,int is_dir){
     int first=nb?alloc_blocks(nb):0;
     if(nb&&(first<0)){kputs("jrk: brak miejsca na ramdysku\n");return 1;}
     if(nb)for(unsigned i=0;i<size;i++)jrk_disk[first*512+i]=text[i];
-    in.nonce=jrk_nonce_counter++;
+    in.nonce=jrk_next_nonce();
     if(nb)crypto_crypt(jrk_disk+first*512,(int)size,in.nonce);
     in.mode=is_dir?0040755:((name_has_ext(name,".sh")||name_has_ext(name,".exe"))?0100755:0100644);
     in.flags=is_dir?0:default_flags(name);
@@ -349,6 +409,7 @@ static int jrk_write(const char *path,const char *text,int is_dir){
     in.first=(unsigned)first; in.nblocks=nb;
     scpy(in.name,name,32); dos_alias(name,in.dos);
     inode_save(idx,&in);
+    fs_jrk_sync();
     kputs(is_dir?"mkdir: utworzono katalog ":"zapisz: zapisano ");
     kputs(path);kputs(" [DOS: ");kputs(in.dos);kputs("]");
     print_flags(in.flags);kputs("\n");
@@ -383,7 +444,7 @@ int fs_jrk_write(const char *path,const char *text){
     unsigned nb=(size+511)/512; if(nb==0)nb=1;
     int first=alloc_blocks(nb); if(first<0)return -1;
     for(unsigned i=0;i<size;i++)jrk_disk[first*512+i]=text[i];
-    in.nonce=jrk_nonce_counter++;
+    in.nonce=jrk_next_nonce();
     crypto_crypt(jrk_disk+first*512,(int)size,in.nonce);
     in.mode=(name_has_ext(name,".sh")||name_has_ext(name,".exe"))?0100755:0100644;
     in.flags=default_flags(name);
@@ -392,7 +453,7 @@ int fs_jrk_write(const char *path,const char *text){
     in.dos_attr=0x20; in.parent=(u8)parent;
     in.first=(unsigned)first; in.nblocks=nb;
     scpy(in.name,name,32); dos_alias(name,in.dos);
-    inode_save(idx,&in); return (int)size;
+    inode_save(idx,&in); fs_jrk_sync(); return (int)size;
 }
 int fs_jrk_list(const char *path,char names[][32],int max){
     if(!jrk_mounted)return -1;
@@ -431,7 +492,7 @@ int fs_jrk_set_exec(const char *path,int on){
     struct jrk_inode in;inode_load(idx,&in);
     if(on){in.flags|=FS_JRK_FLAG_EXEC;in.mode|=0111;}
     else{in.flags&=~FS_JRK_FLAG_EXEC;in.mode&=~0111;}
-    inode_save(idx,&in); return in.flags;
+    inode_save(idx,&in); fs_jrk_sync(); return in.flags;
 }
 int fs_jrk_write_bin(const char *path,const unsigned char *data,int len){
     if(crypto_locked()||!jrk_mounted||len<0)return -1;
@@ -444,7 +505,7 @@ int fs_jrk_write_bin(const char *path,const unsigned char *data,int len){
     unsigned nb=((unsigned)len+511)/512; if(nb==0)nb=1;
     int first=alloc_blocks(nb); if(first<0)return -1;
     for(int i=0;i<len;i++)jrk_disk[first*512+i]=data[i];
-    in.nonce=jrk_nonce_counter++;
+    in.nonce=jrk_next_nonce();
     crypto_crypt(jrk_disk+first*512,len,in.nonce);
     in.mode=(name_has_ext(name,".sh")||name_has_ext(name,".exe"))?0100755:0100644;
     in.flags=default_flags(name);
@@ -453,7 +514,7 @@ int fs_jrk_write_bin(const char *path,const unsigned char *data,int len){
     in.dos_attr=0x20; in.parent=(u8)parent;
     in.first=(unsigned)first; in.nblocks=nb;
     scpy(in.name,name,32); dos_alias(name,in.dos);
-    inode_save(idx,&in);
+    inode_save(idx,&in); fs_jrk_sync();
     return len;
 }
 
@@ -478,14 +539,23 @@ void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed)){
         if((in.mode&0170000)==0040000)continue;
         fn(jrk_disk+in.first*512,(int)in.size,in.nonce);
     }
+    fs_jrk_sync();
 }
 
 /* ---------- Brave (GUI, strony lokalne) ---------- */
-static char brave_url[128]="brave://welcome";
+#define BRAVE_DEFAULT_HOMEPAGE "https://pl.xhamster.com"
+static char brave_homepage[128]=BRAVE_DEFAULT_HOMEPAGE;
+static char brave_url[128]=BRAVE_DEFAULT_HOMEPAGE;
 static int brave_tabs=1;
 static char brave_page[4096];   /* cialo strony http (RAM) */
 static int brave_status;
 const char *brave_current_url(void){return brave_url;}
+const char *brave_homepage_url(void){return brave_homepage;}
+int brave_homepage_set(const char *url){
+    if(!url||!url[0])return 0;
+    scpy(brave_homepage,url,sizeof(brave_homepage));
+    return 1;
+}
 int brave_tab_count(void){return brave_tabs;}
 int brave_gui_lines(char lines[][72],int max){
     int i=0;
@@ -527,17 +597,14 @@ int brave_gui_lines(char lines[][72],int max){
         scpy(lines[i++],"Adresy: http://, https:// (TLS 1.3), .onion (Tor)",72);
         scpy(lines[i++],"Strony lokalne: brave://welcome, file:///etc/os-release",72);
     }
-    scpy(lines[i++],"Komendy: brave <adres>, brave tab, brave gui",72);
+    scpy(lines[i++],"Komendy: brave home, brave homepage [adres], brave tab",72);
     return i<max?i:max;
 }
-static int cmd_brave(const char *args){
-    if(args&&streq(args,"tab")){brave_tabs++;kputs("brave: nowa zakladka\n");}
-    else if(args&&args[0]&&!streq(args,"gui")){
+static void brave_navigate(const char *args){
         scpy(brave_url,args,sizeof(brave_url));
         if(starts(args,"http://")||starts(args,"https://")){
             brave_status=0; brave_page[0]=0;
             int https=starts(args,"https://");
-            /* .onion albo transport tor: przez biblioteke tornet */
             int onion=0;
             for(int i=0;args[i];i++)
                 if(starts(args+i,".onion/")||starts(args+i,".onion:")||
@@ -564,6 +631,26 @@ static int cmd_brave(const char *args){
             else if(via_tor)
                 kputs("brave: pobrano przez Tor (tornet SOCKS5)\n");
         }
+}
+static int cmd_brave(const char *args){
+    if(args&&streq(args,"tab")){brave_tabs++;kputs("brave: nowa zakladka\n");}
+    else if(args&&streq(args,"home")){
+        kputs("brave: strona domowa ");kputs(brave_homepage);kputs("\n");
+        brave_navigate(brave_homepage);
+    }
+    else if(args&&streq(args,"homepage")){
+        kputs("brave homepage: ");kputs(brave_homepage);kputs("\n");
+        kputs("brave home otwiera strone domowa; "
+              "brave homepage <adres> zmienia ja\n");
+    }
+    else if(args&&starts(args,"homepage ")){
+        const char *url=args+9;
+        if(streq(url,"reset"))url=BRAVE_DEFAULT_HOMEPAGE;
+        brave_homepage_set(url);
+        kputs("brave homepage: ");kputs(brave_homepage);kputs("\n");
+    }
+    else if(args&&args[0]&&!streq(args,"gui")){
+        brave_navigate(args);
     }
     desktop_open_app(7);
     char lines[16][72];int n=brave_gui_lines(lines,16);
@@ -580,7 +667,11 @@ int fs_handle(const char *line){
     if(streq(line,"mkfs.jrk")||starts(line,"mkfs.jrk ")){return cmd_mkfs_jrk();}
     if(streq(line,"fsck.jrk")||starts(line,"fsck.jrk ")){return cmd_fsck_jrk();}
     if(streq(line,"mount")){
-        if(jrk_mounted)kputs("/dev/ram0 on /mnt/jrk type JRK (rw,ramdysk)\n");
+        if(jrk_mounted&&jrk_persistent){
+            char nb[24];kputs("/dev/sda3 on /mnt/jrk type JRK (rw,dysk LBA=");
+            num(nb,jrk_backing_lba);kputs(nb);kputs(", trwaly po reboot)\n");
+        }
+        else if(jrk_mounted)kputs("/dev/ram0 on /mnt/jrk type JRK (rw,ramdysk)\n");
         else kputs("mount: nic nie zamontowane (sudo mount /dev/ram0 /mnt/jrk)\n");
         kputs("ramfs on / type ramfs (drzewo folderow w RAM)\n");
         return 1;
@@ -588,12 +679,14 @@ int fs_handle(const char *line){
     if(starts(line,"mount ")){
         if(!jrk_valid()){kputs("mount: brak JRK na /dev/ram0 (najpierw: sudo mkfs.jrk)\n");return 1;}
         jrk_mounted=1;
-        kputs("mount: /dev/ram0 (JRK) zamontowany na /mnt/jrk (rw)\n");
+        kputs(jrk_persistent?"mount: JRK z dysku zamontowany na /mnt/jrk (rw, trwaly)\n"
+            :"mount: /dev/ram0 (JRK) zamontowany na /mnt/jrk (rw)\n");
         security_event("jrk: mount /mnt/jrk");
         return 1;
     }
     if(streq(line,"umount")||starts(line,"umount ")){
-        jrk_mounted=0;kputs("umount: /mnt/jrk odmontowany (dane zostaja w RAM do reboot)\n");
+        jrk_mounted=0;kputs(jrk_persistent?"umount: /mnt/jrk odmontowany (dane zapisane na dysku)\n"
+            :"umount: /mnt/jrk odmontowany (dane zostaja w RAM do reboot)\n");
         return 1;
     }
     if(starts(line,"ls /mnt/jrk"))return jrk_ls(line+3);
@@ -613,7 +706,7 @@ int fs_handle(const char *line){
         if(idx<0){kputs("rm: brak pliku na JRK\n");return 1;}
         struct jrk_inode in;inode_load(idx,&in);
         if(in.nblocks)free_blocks(in.first,in.nblocks);
-        in.mode=0;in.name[0]=0;inode_save(idx,&in);
+        in.mode=0;in.name[0]=0;inode_save(idx,&in);fs_jrk_sync();
         kputs("rm: usunieto ");kputs(line+3);kputs("\n");return 1;
     }
     if(starts(line,"chmod ")){
@@ -641,6 +734,10 @@ int fs_handle(const char *line){
 /* Instalator GUI: swiezy JRK z plikiem instalacji, eksport sektorow
    na dysk docelowy (partycja JRK za ESP). */
 int fs_jrk_prepare_install(const char *user, const char *lang) {
+    /* Swiezy JRK dla dysku docelowego: odetnij backing dysku
+       master, zeby mkfs/zapisy nie nadpisaly zainstalowanego
+       systemu, z ktorego ewentualnie bootujemy. */
+    fs_jrk_detach_backing();
     cmd_mkfs_jrk();
     jrk_mounted = 1;
     char txt[128]; txt[0] = 0;
@@ -656,5 +753,47 @@ int fs_jrk_prepare_install(const char *user, const char *lang) {
 int fs_jrk_export_sector(unsigned idx, unsigned char buf[512]) {
     if (idx >= JRK_BLOCKS) return 0;
     for (int i = 0; i < 512; i++) buf[i] = jrk_disk[idx * 512 + i];
+    return 1;
+}
+
+/* Wczytaj zainstalowany JRK z dysku master: partycja MBR typu
+   0x4A (instalator), awaryjnie JRK pod stalym LBA 12288 (uklad
+   instalatora). Walidacja magic + suma kontrolna superbloku. */
+int fs_jrk_load_installed(void){
+    static u8 mbr[512];
+    struct disk_info d; drivers_disk_info_n(0,&d);
+    if(!d.present||!d.readable)return 0;
+    unsigned lba=0; int found=0;
+    if(drivers_disk_read_sector_drive(0,0,mbr)&&
+       mbr[510]==0x55&&mbr[511]==0xAA){
+        for(int p=0;p<4;p++){
+            const u8 *e=mbr+446+p*16;
+            if(e[4]==0x4A&&rd32(e+12)>=JRK_BLOCKS){
+                lba=rd32(e+8); found=1; break;
+            }
+        }
+    }
+    if(!found&&d.sectors>12288+JRK_BLOCKS)lba=12288;
+    if(!lba)return 0;
+    for(unsigned i=0;i<JRK_BLOCKS;i++)
+        if(!drivers_disk_read_sector_drive(0,lba+i,jrk_disk+i*512))
+            return 0;
+    if(!memeq(jrk_disk,"JRK1",4)||jrk_rd32(508)!=jrk_checksum()){
+        for(unsigned i=0;i<sizeof(jrk_disk);i++)jrk_disk[i]=0;
+        jrk_formatted=0; jrk_mounted=0;
+        return 0;
+    }
+    jrk_formatted=1; jrk_mounted=1;
+    jrk_persistent=1; jrk_backing_drive=0; jrk_backing_lba=lba;
+    unsigned stored_nonce=jrk_rd32(40);
+    if(stored_nonce>=jrk_nonce_counter)
+        jrk_nonce_counter=stored_nonce+1;
+    for(unsigned i=0;i<JRK_BLOCKS;i++)
+        jrk_synced_hash[i]=jrk_sector_hash(i);
+    jrk_synced_valid=1;
+    char nb[24];
+    kputs("jrk: zainstalowany JRK wczytany z /dev/sda (LBA=");
+    num(nb,lba);kputs(nb);
+    kputs("), /mnt/jrk zamontowany, zapisy trafiaja na dysk\n");
     return 1;
 }

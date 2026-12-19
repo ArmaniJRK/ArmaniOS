@@ -340,14 +340,35 @@ static void cat_file(const char *path) {
     }
     if (streq(path, "/etc/hostname")) { kputs("armanios\n"); return; }
     if (streq(path, "/etc/passwd")) {
-        kputs("root:x:0:0:superuser:/root:/bin/armash\n");
-        kputs("armani:x:1000:1000:Armani:/home/armani:/bin/armash\n");
+        for (int i = 0; i < users_count(); i++) {
+            char name[24]; int uid = 0, sudo = 0;
+            if (!users_get(i, name, sizeof(name), &uid, &sudo, 0))
+                continue;
+            char nb[16]; int v = uid, tn = 0;
+            char rev[16]; int rn = 0;
+            if (!v) rev[rn++] = '0';
+            while (v) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+            while (rn) nb[tn++] = rev[--rn];
+            nb[tn] = 0;
+            kputs(name); kputs(":x:"); kputs(nb); kputs(":");
+            kputs(nb); kputs("::");
+            kputs(uid == 0 ? "/root" : "/home/");
+            if (uid != 0) kputs(name);
+            kputs(":/bin/armash\n");
+        }
         return;
     }
     if (streq(path, "/etc/sudoers")) {
-        kputs("# sudoers w RAM (hashe hasel tez w RAM)\n");
-        kputs("root ALL=(ALL) ALL\n");
-        kputs("armani ALL=(ALL) ALL\n");
+        kputs("# sudoers: konta z sudo (zainstalowany: hashe na JRK, "
+              "live: RAM)\n");
+        for (int i = 0; i < users_count(); i++) {
+            char name[24]; int uid = 0, sudo = 0;
+            if (!users_get(i, name, sizeof(name), &uid, &sudo, 0))
+                continue;
+            if (uid == 0 || sudo) {
+                kputs(name); kputs(" ALL=(ALL) ALL\n");
+            }
+        }
         kputs("# agenci AI: tylko rola agent-admin, po wlaczeniu "
               "przez czlowieka/root\n");
         return;

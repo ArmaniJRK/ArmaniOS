@@ -15,6 +15,9 @@
 #include "arch.h"
 #include "input.h"
 #include "bootinfo.h"
+#include "amd.h"
+#include "persist.h"
+#include "wifi.h"
 /* Prywatny dzwiek startowy (glos Armaniego): private/ jest w
    .gitignore, wiec asset nie trafia do publicznego repo. Bez
    pliku kernel buduje sie normalnie i raportuje jego brak. */
@@ -462,7 +465,322 @@ static int probe_usb(char *detail, int max) {
     scat(detail, " (enumeracja: lsusb)", max);
     return 1;
 }
+/* --- USB host (5.4): UHCI enumeracja + EHCI/xHCI porty ---
+   UHCI: prawdziwy sterownik hosta - reset kontrolera i portow,
+   frame list, QH/TD, transfery kontrolne endpoint 0
+   (GET_DESCRIPTOR device/config/string, SET_ADDRESS,
+   SET_CONFIGURATION), identyfikacja klasy (HID/mass storage/
+   hub/CDC). EHCI/xHCI: odczyt statusu portow z MMIO (bez
+   transferow - uczciwie). OHCI: tylko wykrycie kontrolera. */
+struct usb_dev_info {
+    int used, port, addr, low_speed;
+    unsigned vid, pid;
+    int cls, sub, proto, config;
+    char manufacturer[32], product[40];
+};
+#define MAX_USB_DEVS 8
+static struct usb_dev_info usb_devs[MAX_USB_DEVS];
+static int usb_dev_count;
+
+static u64 usb_rdtsc(void) {
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((u64)hi << 32) | lo;
+}
+static void usb_delay_ms(int ms) {
+    u64 start = usb_rdtsc();
+    u64 ticks = (u64)ms * 1000000u;  /* zakladamy >=1 GHz TSC */
+    while (usb_rdtsc() - start < ticks) { }
+}
+struct uhci_td {
+    volatile u32 link, status, token, buffer;
+    u32 pad[4];
+} __attribute__((aligned(16)));
+struct uhci_qh {
+    volatile u32 head, elem;
+    u32 pad[2];
+} __attribute__((aligned(16)));
+static u32 uhci_frame_list[1024] __attribute__((aligned(4096)));
+static struct uhci_qh uhci_qh;
+static struct uhci_td uhci_tds[48];
+static u8 uhci_setup_buf[8] __attribute__((aligned(16)));
+static u8 uhci_data_buf[512] __attribute__((aligned(16)));
+static u32 phys32(const void *p) {
+    return (u32)(unsigned long)p;  /* identity mapping 0..4GiB */
+}
+/* Transfer kontrolny EP0. Zwraca bajty danych albo -1. */
+static int uhci_control(u16 io, int addr, int low_speed,
+                        const u8 setup[8], u8 *data, int len, int in) {
+    for (int i = 0; i < 8; i++) uhci_setup_buf[i] = setup[i];
+    int chunk = low_speed ? 8 : 64;
+    int ndata = len ? (len + chunk - 1) / chunk : 0;
+    int ntd = 1 + ndata + 1;
+    if (ntd > 48) return -1;
+    for (int i = 0; i < ntd; i++) {
+        struct uhci_td *td = &uhci_tds[i];
+        td->link = (i + 1 < ntd)
+            ? (phys32(&uhci_tds[i + 1]) | 4)   /* depth-first */
+            : 1;                               /* terminate */
+        td->status = (3u << 27) |              /* 3 bledy */
+                     (low_speed ? (1u << 26) : 0) |
+                     (1u << 23);               /* active */
+        int pid, toggle, tlen;
+        const u8 *buf;
+        if (i == 0) {                          /* SETUP */
+            pid = 0x2D; toggle = 0; tlen = 8; buf = uhci_setup_buf;
+        } else if (i <= ndata) {               /* DATA */
+            int off = (i - 1) * chunk;
+            tlen = len - off > chunk ? chunk : len - off;
+            pid = in ? 0x69 : 0xE1;
+            toggle = i & 1;
+            buf = data + off;
+            if (!in)
+                for (int k = 0; k < tlen; k++)
+                    uhci_data_buf[off + k] = data[off + k];
+            buf = uhci_data_buf + off;
+        } else {                               /* STATUS */
+            pid = in ? 0xE1 : 0x69;
+            toggle = 1; tlen = 0; buf = uhci_data_buf;
+        }
+        td->token = (u32)pid | ((u32)addr << 8) |
+                    ((u32)toggle << 19) |
+                    ((u32)(tlen ? tlen - 1 : 0x7FF) << 21);
+        td->buffer = phys32(buf);
+    }
+    uhci_qh.head = 1;
+    uhci_qh.elem = phys32(&uhci_tds[0]);
+    /* czekaj na ostatni TD (timeout ~0.5 s TSC) */
+    u64 start = usb_rdtsc();
+    while (uhci_tds[ntd - 1].status & (1u << 23)) {
+        if (usb_rdtsc() - start > 500000000ull) return -1;
+    }
+    int total = 0;
+    for (int i = 0; i < ntd; i++) {
+        u32 st = uhci_tds[i].status;
+        if (st & 0x7E0000u) return -1;         /* bity bledow */
+        if (i >= 1 && i <= ndata) {
+            int act = (int)(st & 0x7FF);
+            total += act == 0x7FF ? 0 : act + 1;
+        }
+    }
+    if (in && total > 0)
+        for (int i = 0; i < total && i < len; i++) data[i] = uhci_data_buf[i];
+    (void)io;
+    return total;
+}
+static int uhci_get_desc(u16 io, int addr, int low, int type, int idx,
+                         u8 *buf, int len) {
+    u8 setup[8] = {0x80, 6, (u8)idx, (u8)type,
+                   0x09, 0x04, (u8)len, (u8)(len >> 8)};
+    if (type != 3) { setup[4] = 0; setup[5] = 0; }
+    return uhci_control(io, addr, low, setup, buf, len, 1);
+}
+static void usb_string(u16 io, int addr, int low, int idx,
+                       char *dst, int max) {
+    dst[0] = 0;
+    if (!idx) return;
+    static u8 buf[128];
+    int n = uhci_get_desc(io, addr, low, 3, idx, buf, 128);
+    if (n < 4) return;
+    int slen2 = buf[0] < n ? buf[0] : n;
+    int o = 0;
+    for (int i = 2; i + 1 < slen2 && o < max - 1; i += 2)
+        dst[o++] = (buf[i] >= 32 && buf[i] < 127) ? (char)buf[i] : '?';
+    dst[o] = 0;
+}
+static const char *usb_class_name(int cls) {
+    switch (cls) {
+    case 0: return "per-interface";
+    case 1: return "audio";
+    case 2: return "CDC/comm";
+    case 3: return "HID";
+    case 6: return "image/PTP";
+    case 7: return "printer";
+    case 8: return "mass storage";
+    case 9: return "hub";
+    case 10: return "CDC data";
+    case 14: return "video";
+    case 224: return "wireless";
+    case 255: return "vendor-specific";
+    default: return "inna";
+    }
+}
+static void uhci_enumerate_device(u16 io, int low, int port,
+                                  int depth);
+static void uhci_enumerate_device(u16 io, int low, int port,
+                                  int depth) {
+
+static u8 desc[256];
+int n = uhci_get_desc(io, 0, low, 1, 0, desc, 8);
+if (n < 8) return;
+int addr = 2 + usb_dev_count;
+u8 set_addr[8] = {0, 5, (u8)addr, 0, 0, 0, 0, 0};
+if (uhci_control(io, 0, low, set_addr, desc, 0, 0) < 0)
+    return;
+usb_delay_ms(10);
+n = uhci_get_desc(io, addr, low, 1, 0, desc, 18);
+if (n < 18) return;
+struct usb_dev_info *d = &usb_devs[usb_dev_count];
+d->used = 1; d->port = port; d->addr = addr;
+d->low_speed = low;
+d->vid = desc[8] | (desc[9] << 8);
+d->pid = desc[10] | (desc[11] << 8);
+d->cls = desc[4]; d->sub = desc[5]; d->proto = desc[6];
+d->config = 0;
+d->manufacturer[0] = d->product[0] = 0;
+int i_man = desc[14], i_prod = desc[15];
+/* konfiguracja: naglowek + calosc, klasy interfejsow */
+n = uhci_get_desc(io, addr, low, 2, 0, desc, 9);
+if (n >= 9) {
+    int total = desc[2] | (desc[3] << 8);
+    if (total > 256) total = 256;
+    d->config = desc[5];
+    n = uhci_get_desc(io, addr, low, 2, 0, desc, total);
+    if (n > 9 && d->cls == 0) {
+        for (int q = 9; q + 2 <= n; ) {
+            int l = desc[q], ty = desc[q + 1];
+            if (l < 2) break;
+            if (ty == 4 && q + 9 <= n) {
+                d->cls = desc[q + 5];
+                d->sub = desc[q + 6];
+                d->proto = desc[q + 7];
+                break;
+            }
+            q += l;
+        }
+    }
+    u8 set_cfg[8] = {0, 9, (u8)d->config, 0, 0, 0, 0, 0};
+    uhci_control(io, addr, low, set_cfg, desc, 0, 0);
+}
+usb_string(io, addr, low, i_man, d->manufacturer, 32);
+usb_string(io, addr, low, i_prod, d->product, 40);
+if (usb_dev_count < MAX_USB_DEVS) usb_dev_count++;
+/* Hub: enumeruj urzadzenia na portach downstream
+   (GET_STATUS/SET_FEATURE PORT_RESET, klasa hub). */
+if (d->cls == 9 && depth < 2) {
+    static u8 hubdesc[16];
+    u8 get_hub[8] = {0xA0, 6, 0, 0x29, 0, 0, 16, 0};
+    int hn = uhci_control(io, addr, low, get_hub, hubdesc, 16, 1);
+    int nports = hn >= 3 ? hubdesc[2] : 0;
+    for (int hp = 1; hp <= nports && hp <= 8; hp++) {
+        static u8 pstat[4];
+        u8 get_st[8] = {0xA3, 0, 0, 0, (u8)hp, 0, 4, 0};
+        if (uhci_control(io, addr, low, get_st, pstat, 4, 1) < 4)
+            continue;
+        unsigned ps = pstat[0] | (pstat[1] << 8);
+        if (!(ps & 1)) continue;          /* brak polaczenia */
+        u8 set_rst[8] = {0x23, 3, 4, 0, (u8)hp, 0, 0, 0};
+        uhci_control(io, addr, low, set_rst, pstat, 0, 0);
+        usb_delay_ms(50);
+        if (uhci_control(io, addr, low, get_st, pstat, 4, 1) < 4)
+            continue;
+        ps = pstat[0] | (pstat[1] << 8);
+        /* wyczysc zmiany: C_PORT_CONNECTION=16, C_PORT_RESET=20 */
+        u8 clr1[8] = {0x23, 1, 16, 0, (u8)hp, 0, 0, 0};
+        u8 clr2[8] = {0x23, 1, 20, 0, (u8)hp, 0, 0, 0};
+        uhci_control(io, addr, low, clr1, pstat, 0, 0);
+        uhci_control(io, addr, low, clr2, pstat, 0, 0);
+        if (!(ps & 1) || !(ps & 2)) continue;
+        int dlow = (ps & 0x200) ? 1 : 0;
+        uhci_enumerate_device(io, dlow, hp, depth + 1);
+    }
+}
+}
+static void uhci_enumerate(struct pci_dev *p) {
+    if (!(p->bar[4] & 1)) return;
+    u16 io = (u16)(p->bar[4] & ~0x1Fu);
+    /* bus mastering + IO enable */
+    u32 cmd = pci_read(p->bus, p->slot, p->func, 0x04);
+    pci_write(p->bus, p->slot, p->func, 0x04, cmd | 0x5);
+    /* reset kontrolera */
+    outw(io + 0x00, 0x0002);                  /* HCRESET */
+    for (int i = 0; i < 100000 && (inw(io + 0x00) & 2); i++) { }
+    outw(io + 0x00, 0x0004);                  /* global reset */
+    usb_delay_ms(50);
+    outw(io + 0x00, 0);
+    outw(io + 0x04, 0);                       /* bez przerwan */
+    outw(io + 0x06, 0);                       /* FRNUM */
+    for (int i = 0; i < 1024; i++)
+        uhci_frame_list[i] = phys32(&uhci_qh) | 2;
+    uhci_qh.head = 1; uhci_qh.elem = 1;
+    outl(io + 0x08, phys32(uhci_frame_list));  /* FLBASEADD */
+    outw(io + 0x02, 0xFFFF);                  /* wyczysc status */
+    outw(io + 0x00, 0x0081);                  /* run + 64B max packet */
+    usb_delay_ms(10);
+    for (int port = 0; port < 2; port++) {
+        u16 pio = (u16)(io + 0x10 + 2 * port);
+        u16 st = inw(pio);
+        if (!(st & 1)) continue;              /* brak urzadzenia */
+        /* reset portu */
+        outw(pio, (u16)((st & ~0x000A) | 0x0200));
+        usb_delay_ms(50);
+        outw(pio, (u16)(inw(pio) & ~0x0200));
+        usb_delay_ms(10);
+        st = inw(pio);
+        outw(pio, (u16)(st | 0x0004));        /* enable */
+        usb_delay_ms(10);
+        st = inw(pio);
+        if (!(st & 1) || !(st & 4)) continue;
+        uhci_enumerate_device(io, (st & 0x0100) ? 1 : 0, port + 1, 0);
+    }
+}
+static void usb_rescan(void) {
+    usb_dev_count = 0;
+    for (int i = 0; i < MAX_USB_DEVS; i++) usb_devs[i].used = 0;
+    for (int i = 0; i < pci_count; i++) {
+        struct pci_dev *p = &pci_devs[i];
+        if (p->class_code == 0x0C && p->subclass == 0x03 &&
+            p->prog_if == 0x00)
+            uhci_enumerate(p);
+    }
+}
+static void ehci_xhci_ports(struct pci_dev *p) {
+    if (p->bar[0] & 1) {
+        kputs("  (BAR0 IO, status portow MMIO niedostepny)\n");
+        return;
+    }
+    u32 base = p->bar[0] & ~0xFu;
+    if (!base) {  /* identity mapping obejmuje 0..4GiB */
+        kputs("  (BAR0 MMIO nieprzydzielony: ");
+        kputhex(p->bar[0], 8); kputs(")\n");
+        return;
+    }
+    volatile u32 *mmio = (volatile u32 *)(unsigned long)base;
+    u32 caplen = mmio[0] & 0xFF;
+    if (p->prog_if == 0x20) {                 /* EHCI */
+        u32 params = mmio[1];                 /* HCSPARAMS */
+        int ports = (int)(params & 0xF);
+        volatile u32 *op = (volatile u32 *)((unsigned long)base + caplen);
+        for (int i = 0; i < ports && i < 8; i++) {
+            u32 ps = op[(0x44 + 4 * i) / 4];
+            kputs("  port "); kputnum((u64)i + 1);
+            kputs(": PORTSC="); kputhex(ps, 8);
+            kputs(ps & 1 ? " urzadzenie podlaczone" : " pusty");
+            kputs(ps & 4 ? ", wlaczony" : "");
+            kputs(ps & 0x2000 ? ", wlasciciel companion (UHCI/OHCI)" : "");
+            kputs("\n");
+        }
+        kputs("  (EHCI: status portow z MMIO; transfery EHCI "
+              "niezaimplementowane)\n");
+    } else if (p->prog_if == 0x30) {          /* xHCI */
+        u32 params = mmio[1];                 /* HCSPARAMS1 */
+        int ports = (int)(params >> 24);
+        volatile u32 *op = (volatile u32 *)((unsigned long)base + caplen);
+        for (int i = 0; i < ports && i < 8; i++) {
+            u32 ps = op[(0x400 + 0x10 * i) / 4];
+            kputs("  port "); kputnum((u64)i + 1);
+            kputs(": PORTSC="); kputhex(ps, 8);
+            kputs(ps & 1 ? " urzadzenie podlaczone" : " pusty");
+            kputs(ps & 2 ? ", wlaczony" : "");
+            kputs(", predkosc="); kputnum((ps >> 10) & 0xF);
+            kputs("\n");
+        }
+        kputs("  (xHCI: status portow z MMIO; transfery xHCI "
+              "niezaimplementowane)\n");
+    }
+}
 static void lsusb_x86(void) {
+    usb_rescan();
     int found = 0;
     for (int i = 0; i < pci_count; i++) {
         struct pci_dev *p = &pci_devs[i];
@@ -476,19 +794,48 @@ static void lsusb_x86(void) {
         kputnum(p->slot); kputs("."); kputnum(p->func);
         kputs("\n");
         if (p->prog_if == 0x00 && (p->bar[4] & 1)) {
-            /* UHCI: BAR4 = IO base, PORTSC1/2 pod +0x10/+0x12,
-               bit0 = urzadzenie podlaczone, bit1 = zmiana stanu. */
             u16 io = (u16)(p->bar[4] & ~0x1Fu);
             for (int port = 0; port < 2; port++) {
                 u16 st = inw((u16)(io + 0x10 + 2 * port));
                 kputs("  port "); kputnum((u64)port + 1);
                 kputs(": PORTSC="); kputhex(st, 4);
-                kputs(st & 1 ? " urzadzenie podlaczone\n"
-                             : " pusty\n");
+                kputs(st & 1 ? " urzadzenie podlaczone" : " pusty");
+                kputs(st & 4 ? ", wlaczony" : "");
+                kputs(st & 0x100 ? ", low-speed" : ", full-speed");
+                kputs("\n");
             }
+        } else if (p->prog_if == 0x20 || p->prog_if == 0x30) {
+            ehci_xhci_ports(p);
+        } else {
+            kputs("  (OHCI: wykrycie kontrolera, enumeracja "
+                  "niezaimplementowana)\n");
         }
     }
-    if (!found) kputs("brak kontrolera USB\n");
+    if (!found) { kputs("brak kontrolera USB\n"); return; }
+    if (!usb_dev_count) {
+        kputs("Urzadzenia USB: brak (UHCI enumeracja: nic na "
+              "portach root hub)\n");
+        return;
+    }
+    kputs("Urzadzenia USB (enumeracja UHCI, deskryptory EP0):\n");
+    for (int i = 0; i < usb_dev_count; i++) {
+        struct usb_dev_info *d = &usb_devs[i];
+        kputs("  Bus 001 Device "); kputnum((u64)d->addr);
+        kputs(": ID "); kputhex(d->vid, 4); kputs(":");
+        kputhex(d->pid, 4);
+        if (d->manufacturer[0] || d->product[0]) {
+            kputs(" "); kputs(d->manufacturer);
+            kputs(" "); kputs(d->product);
+        }
+        kputs("\n    port "); kputnum((u64)d->port);
+        kputs(d->low_speed ? ", low-speed" : ", full-speed");
+        kputs(", klasa "); kputnum((u64)d->cls);
+        kputs(" ("); kputs(usb_class_name(d->cls)); kputs(")");
+        kputs(", sub "); kputnum((u64)d->sub);
+        kputs(", proto "); kputnum((u64)d->proto);
+        kputs(", konfiguracja "); kputnum((u64)d->config);
+        kputs(" ustawiona\n");
+    }
 }
 
 /* --- Timer: PIT + TSC --- */
@@ -1240,6 +1587,24 @@ static int probe_secureboot(char *detail, int max) {
 #endif /* ARM/ARM64 */
 
 /* ---------- inicjalizacja ---------- */
+#ifdef ARCH_X86_64
+static int probe_amd_cpu(char *detail, int max) {
+    if (!amd_is_amd()) { scpy(detail, "CPU nie AMD (vendor CPUID inny)", max); return 0; }
+    scpy(detail, amd_svm_available() ? "AMD64, SVM/AMD-V dostepne (amd-info cpu)"
+                                     : "AMD64, SVM niedostepne (amd-info cpu)", max);
+    return 1;
+}
+static int probe_amdgpu(char *detail, int max) {
+    if (!amd_gpu_count()) { scpy(detail, "brak GPU AMD/ATI na PCI", max); return 0; }
+    scpy(detail, "GPU AMD/ATI wykryte, sterownik wykrywania (amd-gpu)", max);
+    return 1;
+}
+static int probe_amd_chipset(char *detail, int max) {
+    if (!amd_chipset_count()) { scpy(detail, "brak chipsetu AMD na PCI", max); return 0; }
+    scpy(detail, "chipset AMD wykryty na PCI (amd-info chipset)", max);
+    return 1;
+}
+#endif
 void drivers_init(void) {
     char msg[DMESG_LEN];
     msg[0] = 0;
@@ -1249,6 +1614,11 @@ void drivers_init(void) {
     dmesg_log(msg);
 
     register_driver("cpu", "cpu", (1u << 16) | 2, probe_cpu);
+#ifdef ARCH_X86_64
+    register_driver("amd-cpu", "cpu", (1u << 16) | 0, probe_amd_cpu);
+    register_driver("amdgpu", "gpu", (1u << 16) | 0, probe_amdgpu);
+    register_driver("amd-chipset", "chipset", (1u << 16) | 0, probe_amd_chipset);
+#endif
 #ifdef ARCH_X86_64
     register_driver("pci", "bus", (1u << 16) | 1, probe_pci);
     register_driver("gpu", "gpu", (1u << 16) | 0, probe_gpu);
@@ -1639,19 +2009,76 @@ static void cmd_bluetoothctl(const char *args) {
     kputs("  Controller: "); kputs(g_bt.name); kputs("\n");
     kputs("  Powered: no (brak stacku HCI - samo wykrycie PCI)\n");
 }
+static char wifi_want_ssid[33];
 static void cmd_iw(const char *args) {
-    (void)args;
+    while (*args == ' ') args++;
+    if (streq(args, "selftest")) {
+        int err = wifi_selftest();
+        kputs("iw selftest: parser beaconow 802.11 (SSID/kanal/RSN) + "
+              "WPA2-PSK PMK (PBKDF2-HMAC-SHA1, wektor 802.11i): ");
+        kputs(err ? "BLAD\n" : "OK\n");
+        return;
+    }
+    if (starts(args, "connect ")) {
+        const char *ssid = args + 8;
+        char name[33]; int i = 0;
+        while (ssid[i] && ssid[i] != ' ' && i < 32) {
+            name[i] = ssid[i]; i++;
+        }
+        name[i] = 0;
+        const char *pass = ssid + i;
+        while (*pass == ' ') pass++;
+        scpy(wifi_want_ssid, name, sizeof(wifi_want_ssid));
+        if (*pass) {
+            unsigned char pmk[32];
+            wifi_wpa2_pmk(pass, name, pmk);
+            kputs("iw: PMK WPA2-PSK dla SSID '"); kputs(name);
+            kputs("' wyprowadzony (PBKDF2-HMAC-SHA1 4096, "
+                  "nie wypisuje klucza)\n");
+            for (int k = 0; k < 32; k++) pmk[k] = 0;
+        }
+        if (!g_wlan.present) {
+            kputs("iw: brak karty WLAN - asocjacja niemozliwa "
+                  "(QEMU nie udostepnia Wi-Fi; zadany SSID "
+                  "zapamietany)\n");
+        } else {
+            kputs("iw: karta wykryta, ale brak sterownika MAC/"
+                  "firmware producenta - asocjacja niedostepna "
+                  "(uczciwie, bez udawania polaczenia)\n");
+        }
+        return;
+    }
+    if (streq(args, "disconnect")) {
+        wifi_want_ssid[0] = 0;
+        kputs("iw: rozlaczono (zadany SSID wyczyszczony)\n");
+        return;
+    }
     if (!g_wlan.present) {
         kputs("iw: brak interfejsu WLAN (phy0/wlan0 nie istnieje)\n");
         kputs("    karta Wi-Fi niewykryta na PCI/USB (lsmod: wlan, "
-              "lspci); QEMU jej nie udostepnia, stacku 802.11 nie ma\n");
+              "lspci); QEMU jej nie udostepnia\n");
+        kputs("    parser 802.11 + WPA2-PSK dzialaja: iw selftest; "
+              "skan radiowy wymaga karty i sterownika MAC\n");
+        if (wifi_want_ssid[0]) {
+            kputs("    zadany SSID: "); kputs(wifi_want_ssid);
+            kputs(" (oczekuje na karte)\n");
+        }
         return;
     }
     kputs("phy0\n");
     kputs("    Interface wlan0\n");
     kputs("        type managed\n");
     kputs("        karta: "); kputs(g_wlan.name); kputs("\n");
-    kputs("        (brak stacku 802.11 - skan/polaczenie niedostepne)\n");
+    if (starts(args, "scan"))
+        kputs("        skan: brak sterownika MAC/firmware - "
+              "beaconow nie odbieram (parser: iw selftest)\n");
+    else
+        kputs("        (wykrywanie PCI dziala; sterownik MAC/"
+              "firmware brak - skan/asocjacja niedostepne)\n");
+    if (wifi_want_ssid[0]) {
+        kputs("        zadany SSID: "); kputs(wifi_want_ssid);
+        kputs("\n");
+    }
 }
 
 
@@ -1759,6 +2186,10 @@ static int ac97_play_tone(void) {
    nie blokuja sie na czas nagrania. Domyslnie wlaczony;
    startup-sound off|on|play|status, mute tez zatrzymuje. */
 static int startup_enabled = 1;
+int drivers_startup_sound_enabled(void) { return startup_enabled; }
+void drivers_startup_sound_set_enabled(int on) {
+    startup_enabled = on ? 1 : 0;
+}
 static int startup_playing;
 static int startup_finished;
 #ifdef ARCH_X86_64
@@ -2006,7 +2437,7 @@ static int startup_sound_handle(const char *line) {
         return 1;
     }
     if (streq(arg, "on")) {
-        startup_enabled = 1;
+        startup_enabled = 1; persist_save();
         if (!startup_playing && startup_sound_play())
             kputs("startup-sound: wlaczony i odtwarza glos Armaniego\n");
         else
@@ -2015,7 +2446,7 @@ static int startup_sound_handle(const char *line) {
         return 1;
     }
     if (streq(arg, "off")) {
-        startup_enabled = 0;
+        startup_enabled = 0; persist_save();
         startup_sound_stop();
         kputs("startup-sound: wylaczony i zatrzymany\n");
         return 1;
@@ -2105,14 +2536,17 @@ static int sound_handle(const char *line) {
     else if (starts(line, "sound ")) arg = line + 6;
     if (arg) {
         if (streq(arg, "mute")) {
-            drivers_sound_set_mute(1); sound_status(); return 1;
+            drivers_sound_set_mute(1); persist_save();
+            sound_status(); return 1;
         }
         if (streq(arg, "unmute")) {
-            drivers_sound_set_mute(0); sound_status(); return 1;
+            drivers_sound_set_mute(0); persist_save();
+            sound_status(); return 1;
         }
         int v = parse_small_int(arg);
         if (v >= 0 && v <= 100) {
-            drivers_sound_set_volume(v); sound_status(); return 1;
+            drivers_sound_set_volume(v); persist_save();
+            sound_status(); return 1;
         }
     }
     if (starts(line, "sound") || starts(line, "alsamixer") ||
@@ -2215,8 +2649,19 @@ int drivers_handle(const char *line) {
     if (streq(line, "iw") || starts(line, "iw ")) {
         cmd_iw(line + 2); return 1;
     }
+    if (streq(line, "wifi") || starts(line, "wifi ")) {
+        cmd_iw(line + 4); return 1;
+    }
     if (streq(line, "lscpu")) { cmd_lscpu(); return 1; }
     if (streq(line, "lspci")) { cmd_lspci(); return 1; }
+    if (streq(line, "usb") || starts(line, "usb ")) {
+#ifdef ARCH_X86_64
+        lsusb_x86();
+#else
+        kputs("usb: brak kontrolera USB na QEMU virt (UHCI tylko x86_64)\n");
+#endif
+        return 1;
+    }
     if (streq(line, "lsusb")) {
 #ifdef ARCH_X86_64
         lsusb_x86();

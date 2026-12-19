@@ -5,10 +5,11 @@
    handshake (X25519 + TLS_CHACHA20_POLY1305_SHA256, HKDF,
    weryfikacja Finished serwera), HTTPS GET przez dowolny
    transport bajtowy (bezposredni TCP stacku albo SOCKS5
-   tornet). UCZCIWE OGRANICZENIA: brak magazynu CA, wiec
-   lancuch certyfikatu i podpis CertificateVerify NIE sa
-   weryfikowane (raportujemy CN/SAN i odcisk SHA-256 liscia,
-   verified=0); tylko TLS 1.3 + ChaCha20-Poly1305 + X25519
+   tornet). Lancuch certyfikatu weryfikowany w x509.c przeciw
+   magazynowi rootow CA (ca_store.h) wraz z nazwa hosta i
+   waznoscia. UCZCIWE OGRANICZENIA: brak CRL/OCSP i weryfikacji
+   podpisu CertificateVerify; tylko TLS 1.3 +
+   ChaCha20-Poly1305 + X25519
    (serwer wymagajacy TLS 1.2/AES/P-256 odrzuci handshake);
    entropia z czasu/MAC (brak sprzetowego RNG w kernelu). */
 
@@ -30,12 +31,21 @@ struct tls_info {
     char cert_san[96];       /* pierwszy dNSName z SAN */
     char fingerprint[65];    /* SHA-256 DER liscia, hex */
     int cert_len;            /* rozmiar certyfikatu liscia */
-    int verified;            /* zawsze 0: brak magazynu CA */
+    int verified;            /* 1 = lancuch do roota CA + host */
+    char ca_root[64];        /* root z magazynu CA */
+    char verify_reason[96];  /* wynik weryfikacji x509 */
 };
 
 /* Ziarno entropii (czas, MAC, licznik) - wolane przed uzyciem. */
 void tls_seed_entropy(const unsigned char *data, int len);
 
+/* HTTPS POST (JSON API agentow): body + opcjonalny naglowek
+   Authorization. Jak GET, zwraca dlugosc ciala albo -1. */
+int tls_https_post(struct tls_io *io, const char *host, int port,
+                   const char *path, const char *body,
+                   const char *auth_header,
+                   char *out, int max, int *status,
+                   struct tls_info *info);
 /* HTTPS GET po gotowym transporcie (TCP juz polaczony do
    host:port albo tunel SOCKS). host = SNI/Host. Cialo do out,
    status HTTP do *status, szczegoly TLS do *info (moze byc 0).

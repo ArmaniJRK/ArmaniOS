@@ -10,6 +10,7 @@
 #include "drivers.h"
 #include "security.h"
 #include "tls.h"
+#include "x509.h"
 #include "tornet.h"
 
 typedef unsigned int u32;
@@ -781,7 +782,10 @@ static int io_recv_cb(void *ctx, u8 *data, int max, int timeout_ms) {
 }
 
 /* ---------- HTTP ---------- */
-int netstack_http_get(const char *url, char *out, int max, int *status) {
+static int netstack_http_request(const char *url, const char *method,
+                                 const char *body,
+                                 const char *auth_header,
+                                 char *out, int max, int *status) {
     if (status) *status = 0;
     if (!starts(url, "http://")) return -1;
     const char *p = url + 7;
@@ -798,12 +802,29 @@ int netstack_http_get(const char *url, char *out, int max, int *status) {
     u8 ip[4];
     if (!dns_resolve(host, ip)) return -1;
     if (!tcp_connect(ip, (u16)port)) return -1;
-    static char req[512];
+    static char req[4096];
     req[0] = 0;
-    scat(req, "GET ", 512); scat(req, path, 512);
-    scat(req, " HTTP/1.0\r\nHost: ", 512); scat(req, host, 512);
+    scat(req, method, 4096); scat(req, " ", 4096);
+    scat(req, path, 4096);
+    scat(req, " HTTP/1.0\r\nHost: ", 4096); scat(req, host, 4096);
     scat(req, "\r\nUser-Agent: ArmaniOS-ROBIN/" KERNEL_VERSION
-              "\r\nConnection: close\r\n\r\n", 512);
+              "\r\nConnection: close\r\n", 4096);
+    if (auth_header && auth_header[0]) {
+        scat(req, auth_header, 4096); scat(req, "\r\n", 4096);
+    }
+    if (body) {
+        char nb[16]; int v = slen(body), tn = 0;
+        char rev[16]; int rn = 0;
+        if (!v) rev[rn++] = '0';
+        while (v) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+        while (rn) nb[tn++] = rev[--rn];
+        nb[tn] = 0;
+        scat(req, "Content-Type: application/json\r\n"
+                  "Content-Length: ", 4096);
+        scat(req, nb, 4096); scat(req, "\r\n", 4096);
+    }
+    scat(req, "\r\n", 4096);
+    if (body) scat(req, body, 4096);
     if (!tcp_send_all((const u8 *)req, slen(req))) {
         tcp_close(); return -1;
     }
@@ -829,24 +850,37 @@ int netstack_http_get(const char *url, char *out, int max, int *status) {
             s = s * 10 + (tcp_rx[i] - '0');
         *status = s;
     }
-    int body = 0;
+    int body_off = 0;
     for (int i = 0; i + 3 < tcp_rx_len; i++)
         if (tcp_rx[i] == '\r' && tcp_rx[i + 1] == '\n' &&
             tcp_rx[i + 2] == '\r' && tcp_rx[i + 3] == '\n') {
-            body = i + 4; break;
+            body_off = i + 4; break;
         }
-    int blen = tcp_rx_len - body;
+    int blen = tcp_rx_len - body_off;
     if (blen >= max) blen = max - 1;
-    for (int i = 0; i < blen; i++) out[i] = (char)tcp_rx[body + i];
+    for (int i = 0; i < blen; i++) out[i] = (char)tcp_rx[body_off + i];
     out[blen] = 0;
-    char ev[96]; scpy(ev, "net: HTTP GET ", 96); scat(ev, host, 96);
+    char ev[96]; scpy(ev, "net: HTTP ", 96); scat(ev, method, 96);
+    scat(ev, " ", 96); scat(ev, host, 96);
     security_event(ev);
     return blen;
 }
 
+int netstack_http_get(const char *url, char *out, int max, int *status) {
+    return netstack_http_request(url, "GET", 0, 0, out, max, status);
+}
+int netstack_http_post(const char *url, const char *body,
+                       const char *auth_header,
+                       char *out, int max, int *status) {
+    return netstack_http_request(url, "POST", body, auth_header,
+                                 out, max, status);
+}
+
 /* ---------- HTTPS (TLS 1.3, tls.c) ---------- */
-int netstack_https_get(const char *url, char *out, int max,
-                       int *status) {
+static int netstack_https_request(const char *url, const char *method,
+                                  const char *body,
+                                  const char *auth_header,
+                                  char *out, int max, int *status) {
     if (status) *status = 0;
     if (!starts(url, "https://")) return -1;
     const char *p = url + 8;
@@ -868,9 +902,22 @@ int netstack_https_get(const char *url, char *out, int max,
     if (!netstack_tcp_open(host, port)) return -1;
     struct tls_io io;
     io.ctx = 0; io.send = io_send_cb; io.recv = io_recv_cb;
-    int n = tls_https_get(&io, host, port, path, out, max, status, 0);
+    int n = method[0] == 'P'
+        ? tls_https_post(&io, host, port, path, body, auth_header,
+                         out, max, status, 0)
+        : tls_https_get(&io, host, port, path, out, max, status, 0);
     netstack_tcp_close();
     return n;
+}
+int netstack_https_get(const char *url, char *out, int max,
+                       int *status) {
+    return netstack_https_request(url, "GET", 0, 0, out, max, status);
+}
+int netstack_https_post(const char *url, const char *body,
+                        const char *auth_header,
+                        char *out, int max, int *status) {
+    return netstack_https_request(url, "POST", body, auth_header,
+                                  out, max, status);
 }
 
 /* ---------- NTP ---------- */
@@ -1673,13 +1720,49 @@ int netstack_handle(const char *line) {
         cmd_ipv6(arg_after(line, "ipv6"));
         return 1;
     }
+    if (streq(line, "cacerts") || starts(line, "cacerts ") ||
+        streq(line, "ca-store") || starts(line, "ca-store ")) {
+        const char *a = arg_after(line, starts(line, "ca-store")
+                                        ? "ca-store" : "cacerts");
+        if (streq(a, "selftest")) {
+            kputs(x509_selftest()
+                  ? "cacerts selftest: BLEDY\n"
+                  : "cacerts selftest: OK (SHA-384, ECDSA P-256, "
+                    "magazyn CA)\n");
+            return 1;
+        }
+        if (streq(a, "count") || !*a) {
+            kputs("magazyn CA: "); 
+            char nb[16]; int v = x509_ca_count(), tn = 0;
+            char rev[16]; int rn = 0;
+            if (!v) rev[rn++] = '0';
+            while (v) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+            while (rn) nb[tn++] = rev[--rn];
+            nb[tn] = 0; kputs(nb);
+            kputs(" rootow CA (bundle Mozilla, kernel/ca_store.h); "
+                  "lista: cacerts list\n");
+            kputs("weryfikacja TLS: lancuch podpisow RSA/ECDSA, "
+                  "SAN hosta, waznosc; bez CRL/OCSP i "
+                  "CertificateVerify\n");
+            return 1;
+        }
+        if (streq(a, "list")) {
+            for (int i = 0; i < x509_ca_count(); i++) {
+                kputs("  "); kputs(x509_ca_name(i)); kputs("\n");
+            }
+            return 1;
+        }
+        kputs("uzycie: cacerts [count|list|selftest]\n");
+        return 1;
+    }
     if (streq(line, "tls") || starts(line, "tls ")) {
         const char *a = arg_after(line, "tls");
         if (streq(a, "selftest")) { tls_selftest(); return 1; }
         if (!*a) {
             kputs("uzycie: tls <host>[:port] | tls selftest\n");
             kputs("TLS 1.3 klient: X25519 + ChaCha20-Poly1305, "
-                  "certyfikat niezweryfikowany (brak CA)\n");
+                  "lancuch certyfikatu weryfikowany przeciw "
+                  "magazynowi CA (cacerts list)\n");
             return 1;
         }
         char host[96]; scpy(host, a, 96);

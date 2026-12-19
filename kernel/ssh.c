@@ -133,7 +133,7 @@ static int cmd_sshd(const char *arg) {
     if (streq(arg, "status") || !*arg) {
         kputs("sshd: ");
         kputs(sshd_running ? "WLACZONY" : "wylaczony");
-        kputs(" (port 22, transport loopback/serial - brak TCP/IP)\n");
+        kputs(" (port 22, transport loopback/serial; nasluch TCP nie wpiety)\n");
         kputs("  konfiguracja: /etc/ssh/sshd_config\n");
         kputs("  klucz hosta (RAM): ");
         kputs(host_fingerprint);

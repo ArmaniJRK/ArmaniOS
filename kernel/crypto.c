@@ -3,6 +3,7 @@
 #include "security.h"
 #include "fs.h"
 #include "drivers.h"
+#include "persist.h"
 
 typedef unsigned int u32; typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -122,6 +123,7 @@ static void chacha20(const u8 key[32],unsigned seed,u8*data,int len){
 }
 
 /* ---------- klucz systemu ---------- */
+static void wipe(u8*p,int n);
 static u8 sys_key[32];
 static u8 verifier[32];   /* SHA-256(klucza) do weryfikacji hasla */
 static int locked;
@@ -141,6 +143,24 @@ void crypto_init(void){
           "(ChaCha20, JRK w spoczynku, klucz z hasla)\n");
 }
 int crypto_locked(void){return locked;}
+void crypto_export_verifier(unsigned char out[32]){
+    for(int i=0;i<32;i++)out[i]=verifier[i];
+}
+/* Po wczytaniu JRK z dysku: jesli haslo crypto bylo zmienione,
+   weryfikator w superbloku nie pasuje do klucza domyslnego -
+   zablokuj do crypto unlock <haslo> (wtedy persist_load). */
+int crypto_check_persisted_verifier(void){
+    u8 stored[32];
+    if(!fs_jrk_crypto_verifier(stored))return 1;
+    int ok=1; for(int i=0;i<32;i++)if(stored[i]!=verifier[i])ok=0;
+    if(ok)return 1;
+    for(int i=0;i<32;i++)verifier[i]=stored[i];
+    wipe(sys_key,32); locked=1;
+    kputs("crypto: JRK z dysku ma inne haslo szyfrowania - "
+          "ZABLOKOWANY, odblokuj: sudo crypto unlock <haslo>\n");
+    security_event("crypto: boot zablokowany (haslo crypto zmienione)");
+    return 0;
+}
 int crypto_crypt(u8*data,int len,unsigned seed){
     if(locked)return 0;
     chacha20(sys_key,seed,data,len);
@@ -259,7 +279,7 @@ static void crypto_status(void){
                 :"odblokowany (klucz w RAM)\n");
     kputs("  KDF: SHA-256 x10001 z sola (zalazek, nie Argon2)\n");
     kputs("  ograniczenia: brak TPM/secure boot, metadane JRK "
-          "(nazwy) nieszyfrowane, RAM znika po reboot\n");
+          "(nazwy) nieszyfrowane; zainstalowany JRK trwaly na dysku\n");
     kputs("  komendy: crypto lock | crypto unlock <haslo> | "
           "crypto passwd <nowe> (sudo)\n");
 }
@@ -293,6 +313,7 @@ int crypto_handle(const char*line){
         for(int i=0;i<32;i++)sys_key[i]=key[i];
         wipe(key,32);locked=0;
         kputs("crypto: odblokowano - JRK dostepny\n");
+        persist_load();   /* konfiguracja z JRK po odblokowaniu */
         security_event("crypto: unlock OK");
         return 1;
     }
@@ -303,6 +324,7 @@ int crypto_handle(const char*line){
         fs_jrk_transform(rekey_transform); /* przeszyfruj dane JRK */
         for(int i=0;i<32;i++)sys_key[i]=new_key[i];
         sha256(sys_key,32,verifier);
+        fs_jrk_set_crypto_verifier(verifier); /* trwaly weryfikator */
         wipe(old_key,32);wipe(new_key,32);
         kputs("crypto: haslo szyfrowania zmienione, dane JRK "
               "przeszyfrowane nowym kluczem\n");

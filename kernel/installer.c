@@ -7,6 +7,7 @@
 #include "arch.h"
 #include "getit.h"
 #include "locale.h"
+#include "persist.h"
 
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -44,6 +45,7 @@ static void num_str(char *dst, unsigned v) {
 static int inst_disk = 1;            /* domyslnie drugi dysk (slave) */
 static char inst_user[24] = "armani";
 static int inst_pass_set;
+static char inst_pass[64];  /* tylko RAM do instalacji, potem wipe */
 static int inst_done;
 static int inst_progress;            /* 0..100 */
 static int inst_getit_update = 1;    /* aktualizowac getit po instalacji */
@@ -235,6 +237,15 @@ static int do_install(void) {
                 }
         fs_jrk_write("/mnt/jrk/instalacja.txt", cfg);
     }
+    /* Trwalosc: konto z haslem (hash), ustawienia i agenci
+       do system.cfg/agenci.cfg na partycji JRK dysku docelowego. */
+    if (!persist_prepare_install(inst_user, inst_pass)) {
+        kputs("installer: blad zapisu konfiguracji trwalosci\n");
+        return 1;
+    }
+    for (int i = 0; i < (int)sizeof(inst_pass); i++) inst_pass[i] = 0;
+    kputs("installer: konto+haslo (hash), jezyk/klawiatura/strefa/"
+          "tapeta i agenci zapisani na JRK (trwale po reboot)\n");
     security_event("installer: start instalacji na dysk docelowy");
     kputs(inst_pendrive ? "Instalowanie ArmaniOS na pendrive USB /dev/sdb...\n" : "Instalowanie ArmaniOS na /dev/sdb...\n");
     static unsigned char buf[512];
@@ -371,7 +382,8 @@ int installer_handle(const char *line) {
             kputs("installer: haslo za krotkie (min. 4 znaki)\n");
             return 1;
         }
-        inst_pass_set = 1;   /* hasla nie przechowujemy jawnie */
+        scpy(inst_pass, a + 9, sizeof(inst_pass));
+        inst_pass_set = 1;   /* jawne tylko w RAM do instalacji */
         kputs("installer: haslo ustawione dla "); kputs(inst_user);
         kputs("\n"); return 1;
     }

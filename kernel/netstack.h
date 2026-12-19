@@ -2,8 +2,8 @@
 #define NETSTACK_H
 
 /* Stack TCP/IP ArmaniOS (kernel ROBIN 3.8): Ethernet, ARP,
-   IPv4, ICMP, UDP, DHCP, DNS A/AAAA, TCP (klient), HTTP GET,
-   HTTPS GET (TLS 1.3, tls.c), IPv6 (link-local EUI-64,
+   IPv4, ICMP, UDP, DHCP, DNS A/AAAA, TCP (klient), HTTP GET/POST,
+   HTTPS GET/POST (TLS 1.3, tls.c), IPv6 (link-local EUI-64,
    SLAAC z RA, NDP, ICMPv6). Tor: biblioteka tornet (SOCKS5
    do demona Tor, .onion v3). Warstwa ramkowa: e1000 (x86_64)
    / virtio-net mmio (ARM) z kernel/drivers.c. Firewall
@@ -34,9 +34,16 @@ int netstack_ensure(void);              /* DHCP jesli trzeba */
 /* HTTP/HTTPS GET (http://|https://host[:port]/sciezka): cialo
    odpowiedzi do out (NUL-terminated), status HTTP do *status.
    Zwraca dlugosc ciala albo -1. Uzywane przez curl/wget/Brave.
-   HTTPS: TLS 1.3, certyfikat niezweryfikowany (brak CA). */
+   HTTPS: TLS 1.3, lancuch certyfikatu weryfikowany
+   przeciw magazynowi CA (x509.c, bez CRL/OCSP). */
 int netstack_http_get(const char *url, char *out, int max, int *status);
+int netstack_http_post(const char *url, const char *body,
+                       const char *auth_header,
+                       char *out, int max, int *status);
 int netstack_https_get(const char *url, char *out, int max, int *status);
+int netstack_https_post(const char *url, const char *body,
+                        const char *auth_header,
+                        char *out, int max, int *status);
 
 /* Strumien TCP (jedno polaczenie naraz) dla TLS i tornet:
    open = DNS + connect, recv = bajty/0 (timeout/zamkniete). */

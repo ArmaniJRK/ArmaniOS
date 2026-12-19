@@ -18,6 +18,8 @@ const char *fs_detect_at(unsigned lba);
 /* Linie okna Brave GUI. */
 int brave_gui_lines(char lines[][72], int max_lines);
 const char *brave_current_url(void);
+const char *brave_homepage_url(void);
+int brave_homepage_set(const char *url);
 int brave_tab_count(void);
 /* Dla Pythona/os: odczyt/zapis/listowanie JRK. */
 int fs_jrk_read(const char *path, char *buf, int max);
@@ -42,4 +44,17 @@ void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed));
 /* Instalator: swiezy JRK + eksport sektorow na dysk docelowy. */
 int fs_jrk_prepare_install(const char *user, const char *lang);
 int fs_jrk_export_sector(unsigned idx, unsigned char buf[512]);
+/* Trwalosc (5.4): wczytaj partycje JRK (MBR typ 0x4A) z dysku
+   master, zamontuj i wlacz write-through zmienionych sektorow.
+   Zwraca 1, gdy znaleziono zainstalowany JRK. */
+int fs_jrk_load_installed(void);
+int fs_jrk_persistent(void);      /* JRK na dysku, nie tylko RAM */
+int fs_jrk_mounted(void);
+unsigned fs_jrk_backing_lba(void);
+int fs_jrk_sync(void);            /* zapisz zmienione sektory */
+void fs_jrk_detach_backing(void); /* instalator: nie nadpisz mastera */
+/* Weryfikator klucza crypto w superbloku (offset 64, 32B):
+   po zmianie hasla crypto boot startuje zablokowany. */
+int fs_jrk_crypto_verifier(unsigned char out[32]);
+void fs_jrk_set_crypto_verifier(const unsigned char v[32]);
 #endif

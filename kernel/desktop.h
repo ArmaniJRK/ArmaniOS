@@ -25,5 +25,8 @@ void desktop_open_app(int which);
    na framebufferze (x86_64; na ARM/ARM64 no-op). */
 void desktop_mouse_click(int x, int y);
 void desktop_mouse_moved(void);
+/* Tapeta pulpitu (trwalosc: persist.c). */
+int desktop_wallpaper_on(void);
+void desktop_wallpaper_set(int on);
 
 #endif

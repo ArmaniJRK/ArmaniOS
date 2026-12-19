@@ -153,6 +153,12 @@ struct package {
     int upgraded;               /* zainstalowana jest najnowsza */
 };
 
+static void cmd_amd_pkg(const char *args) {
+    (void)args;
+    kputs("Pakiet AMD (zrodlo amd w getit sources): wpis indeksu, "
+          "pobieranie mikrokodu/firmware niedostepne; wykrywanie "
+          "sprzetu: amd-info, amd-gpu.\n");
+}
 static void cmd_kali(const char *args) {
     (void)args;
     kputs("Pakiet z repozytorium Kali Linux (zrodlo kali w getit "
@@ -183,6 +189,15 @@ static struct package repo[] = {
     { "kali-wallpapers", "2024.4",
       "tapety Kali Linux (repo kali, bez sieci: stub)",
       "kali-wallpapers", 0, cmd_kali, 0, 0x6748BA65u, "2025.1", 0 },
+    { "amd-microcode", "1.0",
+      "mikrokod CPU AMD (zrodlo amd, bez sieci: stub)",
+      "amd-microcode", 0, cmd_amd_pkg, 0, 0x6EA042FBu, "1.1", 0 },
+    { "amdgpu-firmware", "1.0",
+      "firmware GPU AMD/ATI (zrodlo amd, bez sieci: stub)",
+      "amdgpu-firmware", 0, cmd_amd_pkg, 0, 0x7AD91937u, "1.1", 0 },
+    { "amd-tools", "1.0",
+      "narzedzia AMD64: amd-info i amd-gpu (zrodlo amd)",
+      "amd-tools", 0, cmd_amd_pkg, 0, 0x0B6CACF8u, "1.1", 0 },
     { "kali-menu", "2024.4",
       "menu aplikacji Kali Linux (repo kali, bez sieci: stub)",
       "kali-menu", 0, cmd_kali, 0, 0xA3E9E57Bu, "2025.1", 0 },
@@ -245,6 +260,8 @@ static struct source sources[MAX_SOURCES] = {
     { "armanios", "builtin://armanios/repo (wbudowane w kernel)", 1 },
     { "kali", "http://http.kali.org/kali kali-rolling main contrib "
               "non-free non-free-firmware", 1 },
+    { "amd", "https://www.amd.com/en/support/download/drivers.html "
+             "(CPU/GPU/chipset AMD64)", 1 },
 };
 int getit_add_source(const char *name, const char *url) {
     for (int i = 0; i < MAX_SOURCES; i++)
@@ -274,7 +291,7 @@ void getit_print_sources(void) {
             kputs("  deb "); kputs(sources[i].name);
             kputs(" "); kputs(sources[i].url); kputs("\n");
         }
-    kputs("Pobieranie z sieci niedostepne (brak TCP/IP) - zrodla "
+    kputs("Pobieranie pakietow ze zrodel sieciowych jeszcze nie wpiete - zrodla "
           "(armanios, kali, producenci 3rd party) sa wpisane, "
           "pobieranie pakietow/sterownikow to stub.\n");
 }

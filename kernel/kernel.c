@@ -39,6 +39,8 @@
 #include "protonmail.h"
 #include "media.h"
 #include "rufus.h"
+#include "amd.h"
+#include "persist.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -147,6 +149,8 @@ static void print_help(void) {
     kputs("  remmina/putty - zdalny pulpit i SSH GUI; usb-modeswitch/macchanger/adb\n");
     kputs("  sound/alsamixer/aplay - dzwiek AC97/HDA/PC speaker; hardware - wykryty sprzet\n");
     kputs("  startup-sound on|off|play|status - glos Armaniego przy starcie (domyslnie wlaczony)\n");
+    kputs("  persist status|save|load - trwalosc po instalacji (konta/ustawienia/agenci na JRK)\n");
+    kputs("  useradd/userdel - konta (zainstalowany: zapisywane na JRK)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
     kputs("  halt         - zatrzymaj CPU\n");
@@ -199,6 +203,8 @@ int shell_execute_raw(const char *line) {
     if (protonmail_handle(line)) return 1;
     if (media_handle(line)) return 1;
     if (rufus_handle(line)) return 1;
+    if (amd_handle(line)) return 1;
+    if (persist_handle(line)) return 1;
     if (win32_handle(line)) return 1;
     if (exe_handle(line)) return 1;
     if (installer_handle(line)) return 1;
@@ -242,13 +248,14 @@ void kernel_main(void) {
         if (!in) kputs("input: brak PS/2 na tej architekturze - wejscie tylko serial\n");
     }
     drivers_init();
-    drivers_startup_sound_boot();  /* glos Armaniego przy starcie */
     desktop_boot_splash();  /* logo + pasek postepu */
     agents_init();
     security_init();
     users_init();
     ssh_init();
     crypto_init();
+    persist_boot();  /* zainstalowany JRK: konta/ustawienia/agenci */
+    drivers_startup_sound_boot();  /* glos Armaniego (wg ustawien) */
     kputs("Shell domyslny: armash (/bin/armash). Wpisz 'help' i Enter.\n");
 
     char line[LINE_MAX];
