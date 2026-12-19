@@ -1,0 +1,19 @@
+# CI dla GitLaba: budowanie kernela ROBIN na trzy architektury
+# i kontrola -help/man. Bez tego pliku GitLab probuje Auto DevOps
+# i pipeline pada, jak przy komunikatorze.
+image: debian:bookworm-slim
+
+build:
+  stage: build
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends clang lld llvm make python3
+  script:
+    - python3 tools/check_help.py
+    - make
+  artifacts:
+    paths:
+      - build/kernel-x86_64.bin
+      - build/kernel-arm.elf
+      - build/kernel-arm64.elf
+    expire_in: 1 week
