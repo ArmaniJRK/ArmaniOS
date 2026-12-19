@@ -280,6 +280,24 @@ static int builtin(const char *cmd) {
     char word[32];
     const char *rest = next_word(cmd, word, sizeof(word));
 
+    /* Zasada -help/man takze dla builtinow armash: pomoc z
+       rejestru help.c, nie wykonanie builtina (echo -help ma
+       pokazac pomoc, nie wypisac "-help"). */
+    if ((streq(rest, "-help") || streq(rest, "--help") ||
+         streq(rest, "help")) &&
+        (streq(word, "echo") || streq(word, "cd") ||
+         streq(word, "pwd") || streq(word, "export") ||
+         streq(word, "env") || streq(word, "printenv") ||
+         streq(word, "alias") || streq(word, "unalias") ||
+         streq(word, "history") || streq(word, "exit") ||
+         streq(word, "grep") || streq(word, "wc") ||
+         streq(word, "head") || streq(word, "tail") ||
+         streq(word, "cat") || streq(word, "armash") ||
+         streq(word, "source"))) {
+        last_status = shell_execute_raw(cmd) ? 0 : 1;
+        return 1;
+    }
+
     if (streq(word, "echo")) {
         int newline = 1;
         if (starts(rest, "-n ") || streq(rest, "-n")) {

@@ -1,7 +1,7 @@
 /* ArmaniOS: uzytkownicy, su/sudo i sciezka programow /bin.
-   Patrz users.h. Uczciwy zakres: brak filesystemu dyskowego, wiec
-   /bin i /usr/bin to rejestr programow w RAM, konta i hashe hasel
-   tez zyja w RAM i znikaja po reboot (hasla domyslne wracaja). */
+   Patrz users.h. /bin i /usr/bin to rejestr programow w RAM;
+   konta i hashe hasel w live zyja w RAM, po instalacji
+   zapisywane na JRK dysku (persist.c) i wracaja po reboot. */
 #include "users.h"
 #include "arch.h"
 #include "getit.h"
@@ -189,7 +189,9 @@ static const char *bin_programs[] = {
     "persist", "trwalosc",
     "getit", "apt", "dpkg", "chmod", "hood", "lscpu", "lspci", "lsusb", "lsmod", "dmesg",
     "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib",
-    "security", "update", "amd-info", "amd-gpu", "amd64", "desktop", "gui", "wallpaper", "tapeta", "monitor", "top",
+    "security", "update", "selinux", "sestatus", "getenforce", "setenforce",
+    "chcon", "restorecon", "getsebool", "setsebool", "semanage",
+    "ausearch", "matchpathcon", "amd-info", "amd-gpu", "amd64", "desktop", "gui", "wallpaper", "tapeta", "monitor", "top",
     "ifconfig", "iwconfig", "usb", "wifi", "nmap", "net", "nmcli",
     "ip", "ping", "ping6", "ipv6", "nslookup", "host", "dig",
     "curl", "wget", "tls", "cacerts", "ca-store", "tornet", "tor", "tordaemon",
@@ -216,13 +218,14 @@ static const char *bin_programs[] = {
     "remmina", "putty", "usb-modeswitch", "usbmodeswitch",
     "macchanger", "adb",
     "sound", "alsamixer", "aplay", "speaker-test", "startup-sound",
+    "shutdown-sound",
     "hardware", "sprzet", "lshw", "mikser", "dzwiek",
-    "libs", "sha256sum", "md5sum", "vt", "virustotal-cli",
+    "libs", "sha256sum", "md5sum", "vt", "virustotal-cli", "cython", "c2py",
     "busybox", "uname", "gemini", "grok", "Muse", "chatgpt", "pendrive",
     "protonmail", "proton",
     "gimp", "vlc", "gom", "gom-audio", "gomaudio", "codecs", "kodeki",
     "rufus", "armanirufus", "kod", "code",
-    "halt", "reboot",
+    "halt", "shutdown", "reboot",
 };
 #define NBIN (int)(sizeof(bin_programs) / sizeof(bin_programs[0]))
 
@@ -283,8 +286,13 @@ static int ends_with_exe_install(const char *line) {
 
 /* ---------- bramka uprawnien (root/sudo/agent-admin) ---------- */
 static int is_admin_command(const char *line) {
-    if (streq(line, "halt") || streq(line, "reboot")) return 1;
+    if (streq(line, "halt") || streq(line, "shutdown") ||
+        streq(line, "reboot")) return 1;
     if (starts(line, "security lockdown")) return 1;
+    if (starts(line, "setenforce") || starts(line, "chcon") ||
+        starts(line, "restorecon") || starts(line, "setsebool") ||
+        starts(line, "selinux config") ||
+        starts(line, "selinux relabel")) return 1;
     if (starts(line, "security auto-update on") ||
         starts(line, "security auto-update off")) return 1;
     if (starts(line, "update apply") ||
@@ -304,6 +312,7 @@ static int is_admin_command(const char *line) {
         starts(line, "agents gui toggle") ||
         starts(line, "agents provider ") ||
         starts(line, "agents apikey") ||
+        starts(line, "agents ssh regen") ||
         starts(line, "agents exec")) return 1;
     if (starts(line, "mkfs.jrk") || starts(line, "mount ") ||
         starts(line, "umount")) return 1;
@@ -375,10 +384,14 @@ static int is_admin_command(const char *line) {
         return 1;
     if (starts(line, "getit install") ||
         starts(line, "getit remove") ||
-        starts(line, "getit upgrade")) return 1;
+        starts(line, "getit upgrade") ||
+        starts(line, "getit sources add") ||
+        starts(line, "getit sources remove")) return 1;
     if (starts(line, "apt install") ||
         starts(line, "apt remove") ||
-        starts(line, "apt upgrade")) return 1;
+        starts(line, "apt upgrade") ||
+        starts(line, "apt sources add") ||
+        starts(line, "apt sources remove")) return 1;
     if (starts(line, "dpkg -i") || starts(line, "dpkg --install") ||
         starts(line, "dpkg -r") || starts(line, "dpkg --remove"))
         return 1;

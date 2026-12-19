@@ -1,4 +1,4 @@
-/* Disk Director (styl Acronis) + Programy getit/pip (kernel 1.9).
+/* Disk Director (styl Acronis) + Programy getit/pip.
    - lista dyskow po lewej, graficzny pasek partycji, tabela,
      operacje create/delete/format/resize/move/convert/split/
      merge/label/check jako plan oczekujacy (jak w Acronis:
@@ -1110,7 +1110,7 @@ struct pip_pkg {
     int installed, upgraded;
 };
 static struct pip_pkg pip_repo[] = {
-    { "requests", "requests", "2.32", "2.33", "klient HTTP (modul zastepczy, brak sieci)", 0, 0 },
+    { "requests", "requests", "2.32", "2.33", "klient HTTP (modul zastepczy; prawdziwy HTTP: curl)", 0, 0 },
     { "numpy", "numpy", "1.26", "2.0", "tablice i matematyka (podzbior)", 0, 0 },
     { "pandas", "pandas", "2.2", "2.3", "dane tabelaryczne (podzbior)", 0, 0 },
     { "flask", "flask", "3.0", "3.1", "framework WWW (modul zastepczy)", 0, 0 },
@@ -1174,7 +1174,7 @@ static void pip_help(void) {
     kputs("  pip uninstall <pakiet>- usun modul\n");
     kputs("  pip show <pakiet>     - szczegoly; pip search <tekst>\n");
     kputs("  pip -help|--help|help - ta pomoc; man pip - manual\n");
-    kputs("Uwaga: brak sieci - repo wbudowane, moduly zastepcze dla\n");
+    kputs("Uwaga: repo wbudowane (pobieranie pip nie wpiete), moduly\n");
     kputs("podzbioru Pythona, import dziala po instalacji.\n");
 }
 static void pip_man(void) {

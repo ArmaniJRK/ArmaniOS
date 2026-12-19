@@ -34,8 +34,8 @@ w `kernel/help.c`, wołane przed bramką uprawnień.
   na etap. Sterowniki i pakiety: newest-wins, bez dublowania.
 - Budowanie bez ostrzeżeń na x86_64, ARM i ARM64 (`make`),
   testy w QEMU na trzech architekturach przed commitem.
-- Uczciwie raportować ograniczenia (brak TLS/HTTPS,
-  stan w RAM, QEMU only) — nie udawać działających funkcji.
+- Uczciwie raportować ograniczenia (stan live w RAM,
+  QEMU only, zakres parserów/dekoderów) — nie udawać działających funkcji.
 - Nic nie pushować bez polecenia Armaniego; commity lokalne.
 
 ## Kernel ROBIN i README

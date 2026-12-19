@@ -1,11 +1,13 @@
 /* Natywne zabezpieczenia kernela i systemu ArmaniOS.
-   Patrz security.h. Uczciwy zakres: brak sieci, wiec auto-update
-   sprawdza wbudowany manifest wersji i raportuje "brak nowszych /
-   brak sieci" zamiast udawac pobieranie. */
+   Patrz security.h. Uczciwy zakres: zrodlo sieciowe aktualizacji
+   nie jest wpiete (stack TCP/IP dziala), wiec auto-update
+   sprawdza wbudowany manifest wersji i raportuje to wprost
+   zamiast udawac pobieranie. */
 #include "security.h"
 #include "arch.h"
 #include "drivers.h"
 #include "getit.h"
+#include "selinux.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -220,7 +222,7 @@ static int mmu_enabled(void) {
 }
 #endif
 
-/* ---------- manifest aktualizacji (wbudowany, brak sieci) ---------- */
+/* ---------- manifest aktualizacji (wbudowany, zrodlo sieciowe nie wpiete) ---------- */
 struct manifest_entry {
     const char *name;
     const char *kind;       /* kernel / sterownik / pakiet */
@@ -251,7 +253,7 @@ static void update_check(int verbose) {
     }
     if (verbose) {
         kputs("auto-update: sprawdzanie manifestu wbudowanego "
-              "(brak sieci - nie pobieram z internetu)\n");
+              "(zrodlo sieciowe nie wpiete - nie pobieram z internetu)\n");
         for (int i = 0; i < NMANIFEST; i++) {
             u32 cur = current_version(&manifest[i]);
             kputs("  "); kputs(manifest[i].name);
@@ -273,8 +275,8 @@ static void update_check(int verbose) {
     } else {
         if (verbose)
             kputs("auto-update: brak nowszych wersji, system aktualny. "
-                  "Zrodlo sieciowe niedostepne (brak sieci).\n");
-        security_event("auto-update check: brak nowszych (manifest, brak sieci)");
+                  "Zrodlo sieciowe aktualizacji nie wpiete (manifest wbudowany).\n");
+        security_event("auto-update check: brak nowszych (manifest wbudowany)");
     }
 }
 
@@ -301,9 +303,9 @@ static void update_apply(const char *name, const char *ver_str) {
             security_event("update apply kernel: starsza/rowna wersja odrzucona");
         } else {
             kputs("update: kernel v"); print_version(want);
-            kputs(" nowszy, ale brak sieci/pakietu kernela - "
+            kputs(" nowszy, ale brak pakietu kernela/zrodla sieciowego - "
                   "nie moge pobrac ani zainstalowac\n");
-            security_event("update apply kernel: nowsza, brak sieci");
+            security_event("update apply kernel: nowsza, brak pakietu");
         }
         return;
     }
@@ -344,8 +346,8 @@ static void update_apply(const char *name, const char *ver_str) {
         } else {
             kputs("update: pakiet "); kputs(name);
             kputs(" v"); print_version(want);
-            kputs(" nowszy, ale brak sieci i pakietu w repo wbudowanym\n");
-            security_event("update apply pakiet: nowsza, brak sieci/repo");
+            kputs(" nowszy, ale brak pakietu w repo wbudowanym (zrodlo sieciowe nie wpiete)\n");
+            security_event("update apply pakiet: nowsza, brak pakietu w repo");
         }
         return;
     }
@@ -366,7 +368,7 @@ static void security_status(void) {
     kputs("  auto-update (flaga): ");
     kputs(auto_update ? "WLACZONA" : "wylaczona");
     kputs(" (sprawdzanie: start + co 25 komend, zrodlo: manifest "
-          "wbudowany, brak sieci; sprawdzen: ");
+          "wbudowany, zrodlo sieciowe nie wpiete; sprawdzen: ");
     kputnum((u64)update_checks); kputs(")\n");
     kputs("  lockdown: "); onoff(lockdown);
     kputs(lockdown ? " (getit install/remove i agents enable zablokowane)\n"
@@ -406,6 +408,9 @@ static void security_status(void) {
     kputs(" sum kontrolnych OK\n");
     kputs("  audyt bezpieczenstwa: wlaczone (security log, wpisow: ");
     kputnum((u64)sec_log_count); kputs(")\n");
+    kputs("  SELinux MAC: "); kputs(selinux_mode_name());
+    kputs(" (targeted, userspace 3.12, sestatus/ausearch, "
+          "kontekst: id -Z)\n");
     kputs("  agenci zewnetrzni: domyslnie wylaczeni, wlacza czlowiek\n");
     kputs("  szyfrowanie systemu: wlaczone domyslnie (ChaCha20, JRK, crypto status)\n");
 }
@@ -418,6 +423,7 @@ static void security_help(void) {
     kputs("update status|check      - stan/sprawdzenie aktualizacji (manifest)\n");
     kputs("update apply <nazwa> <wersja> - zastosuj (tylko nowsza wersja)\n");
     kputs("update auto on|off       - to samo co security auto-update\n");
+    kputs("sestatus/getenforce/setenforce - SELinux MAC targeted\n");
 }
 
 static void set_auto_update(int on) {
@@ -466,7 +472,7 @@ int security_handle(const char *line) {
         streq(line, "update auto") || streq(line, "update status")) {
         kputs("auto-update: ");
         kputs(auto_update ? "WLACZONA" : "wylaczona");
-        kputs(" (zrodlo: manifest wbudowany, brak sieci; sprawdzen: ");
+        kputs(" (zrodlo: manifest wbudowany, zrodlo sieciowe nie wpiete; sprawdzen: ");
         kputnum((u64)update_checks); kputs(")\n");
         return 1;
     }
@@ -499,7 +505,7 @@ void security_tick(void) {
     if (++tick_count >= 25) {
         tick_count = 0;
         kputs("[auto-update] okresowe sprawdzenie manifestu... "
-              "brak nowszych wersji (brak sieci)\n");
+              "brak nowszych wersji (manifest wbudowany)\n");
         update_check(0);
     }
 }

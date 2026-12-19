@@ -9,7 +9,7 @@
    starszej lub rownej wersji jest odrzucana jako duplikat. */
 
 #define KERNEL_NAME "ROBIN"
-#define KERNEL_VERSION "5.9"
+#define KERNEL_VERSION "6.5"
 
 void kputs(const char *s);
 
@@ -144,6 +144,17 @@ void drivers_startup_sound_boot(void);
 int drivers_startup_sound_enabled(void);
 void drivers_startup_sound_set_enabled(int on);
 void drivers_startup_sound_poll(void);
+/* Dzwiek zamykania (6.5): syntezowane pohukiwanie sowy
+   (dwa tony 392 i 349 Hz z obwiednia, AC97 DMA 48 kHz)
+   przy halt/shutdown/reboot. Domyslnie wlaczony, mute
+   respektowany, ustawienie trwale na JRK (persist.c).
+   Komenda: shutdown-sound on|off|play|stop|status.
+   before_power gra i czeka na koniec DMA (z timeoutem)
+   przed zatrzymaniem/resetem; bez AC97 uczciwy komunikat. */
+void drivers_shutdown_sound_before_power(const char *what);
+int drivers_shutdown_sound_enabled(void);
+void drivers_shutdown_sound_set_enabled(int on);
+void drivers_shutdown_sound_poll(void);
 /* Raport wykrytego sprzetu i dobranych sterownikow (live/instalator). */
 int drivers_hardware_lines(char lines[][72], int max);
 void drivers_hardware_summary(char *dst, int max);

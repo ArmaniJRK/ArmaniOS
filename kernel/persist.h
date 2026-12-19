@@ -6,10 +6,13 @@
    JRK, montuje /mnt/jrk i stosuje konfiguracje z plikow JRK:
      /mnt/jrk/system.cfg  - konta+hashe hasel, biezace konto,
                             jezyk, klawiatura, strefa czasowa,
-                            tapeta, glosnosc/mute, dzwiek startowy
+                            tapeta, glosnosc/mute, dzwiek startowy,
+                            SELinux (tryb/booleany/etykiety chcon)
      /mnt/jrk/agenci.cfg  - agenci (nazwa/rodzaj/rola/wlaczenie/
-                            uprawnienia) + wybrany dostawca/model
-                            (klucze API NIGDY nie sa zapisywane)
+                            uprawnienia), klucze SSH Ed25519 kazdego
+                            agenta (publiczny jawny, seed prywatny
+                            zawiniety kluczem crypto) + wybrany
+                            dostawca/model (klucze API NIGDY na dysk)
    Kazdy zapis JRK jest write-through na dysk (tylko zmienione
    sektory), wiec zmiany przezywaja reboot. W wersji live bez
    partycji JRK na dysku master stan zyje w RAM jak dotad.

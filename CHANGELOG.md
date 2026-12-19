@@ -2,6 +2,143 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## Release ROBIN 6.5.0: README od nowa i czyste ISO — 2026-12-19 (bez podbicia wersji, ROBIN 6.5)
+
+- **README przepisane od nowa jako podsumowanie systemu jako
+  całości** (zasada projektu): wydanie 6.5, zasady, architektury
+  i budowanie, HOOD/logo/głos/sowa, pulpit i GUI z dropdownami
+  i przyciskami `+`/`-`, Brave, Disk Director, armash, JRK
+  i szyfrowanie ChaCha20, getit/apt ze źródłami sieciowymi, pip,
+  Cython, agenci AI z kluczami SSH Ed25519, sieć/HTTPS/IPv6/Tor,
+  SELinux MAC targeted, sprzęt/AMD64/USB/Wi-Fi, instalator, Rufus,
+  ustawienia, multimedia, struktura repo i uczciwa lista braków.
+- **Czyste ISO publiczne bez prywatnego głosu:** build wykonany
+  po czasowym odsunięciu `private/startup_voice.h`, wyłącznie
+  z kodu z repo. Plik `ArmaniOS_ROBIN_v6.5.0.iso`
+  (12 961 792 B), SHA256
+  `ac07c6af52412474895ba27bf849c0693944a3eb74ca8975535758cde32b8910`.
+  ISO bootuje przez HOOD BIOS (El Torito) i UEFI; notatki wydania
+  przygotowane razem z plikiem `.sha256`. Obrazy lokalne
+  z prywatnym głosem nadal nie nadają się na release asset.
+- Testy wydania: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń,
+  `tools/check_help.py` OK (229 programów /bin, 241 stron man,
+  32 ikony = 32 `.desktop`), `make images`, `make test-qemu`
+  PASS na trzech architekturach, boot czystego ISO w QEMU przez
+  HOOD BIOS do kernela ROBIN 6.5.
+
+## ROBIN 6.5: głos sowy przy zamykaniu systemu — 2026-12-19
+
+- **Sowa przy zamykaniu:** przed `halt`, `shutdown` (nowa komenda
+  zamykająca jak `halt`) i `reboot` kernel odtwarza syntezowane
+  pohukiwanie „hu-hu" — dwa tony 392 i 349 Hz z obwiednią
+  attack/release i lekką drugą harmoniczną, 0,9 s, 48 kHz stereo
+  przez DMA AC97 (ten sam BDL co głos startowy; odtwarzanie
+  jednego zatrzymuje drugie) — i czeka na koniec DMA
+  (timeout 3 s), zanim zatrzyma CPU albo zresetuje maszynę.
+  Log seriala pokazuje pohukiwanie i jego zakończenie przed
+  zatrzymaniem.
+- **Komenda `shutdown-sound on|off|play|stop|status`** (bez ikony
+  pulpitu; 229 programów /bin, 241 stron man): domyślnie
+  włączony, `play`/`on` pohukują w tle (poll z pętli głównej,
+  `stop` przerywa), `sound mute` i głośność 0 wyciszają.
+  Ustawienie trwałe na JRK po instalacji (`shutdown_sound`
+  w `system.cfg`, jak `startup_sound`).
+- **Bramki:** `shutdown-sound` jak `startup-sound` (też agent
+  z uprawnieniem odczytu); `halt`/`shutdown`/`reboot` nadal
+  sudo/root, agent tylko z uprawnieniem `power`, SELinux
+  `kernel_t` jak dotąd. Nowe wpisy `/bin`, `-help`/`man` dla
+  `shutdown-sound` i `shutdown`, zaktualizowane `halt`/`reboot`.
+- Uczciwie: na ARM/ARM64 nie ma AC97 — komenda działa, ale
+  raportuje brak urządzenia i nic nie gra; pohukiwanie to
+  synteza w kernelu, nie nagranie. Wersja kernela ROBIN
+  6.4 → 6.5, README przepisane jako całość.
+- Testy: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń,
+  `check_help.py` OK (229/241), `make test-qemu` PASS na trzech
+  architekturach; QEMU x86_64 z AC97 (audiodev WAV):
+  `shutdown-sound status/play/off/on/stop`, `-help`/`man`
+  `shutdown-sound` i `shutdown`, mute blokuje `play`, zapis
+  `shutdown_sound=0/1` w `system.cfg` na JRK i `persist load`,
+  `halt` bez sudo odrzucony, `sudo halt`/`sudo reboot` pohukały
+  przed zatrzymaniem/resetem (WAV: 392 Hz, pauza, 349 Hz),
+  agent obserwator odmówiony dla `shutdown` (brak `power`),
+  agent administrator zamknął system z pohukiwaniem; regresja
+  ARM i ARM64: boot ROBIN 6.5, komenda działa, uczciwy komunikat
+  o braku AC97 przy `play` i `sudo shutdown`.
+
+## ROBIN 6.4 — SELinux MAC targeted (userspace 3.12)
+
+- Dodano natywny silnik SELinux zgodny z interfejsem najnowszego
+  SELinux userspace 3.12: polityka targeted, konteksty
+  `user:role:type:level` ludzi (`unconfined_t`, `sysadm_t`,
+  `kernel_t`), agentów AI (`agent_t`, `agent_admin_t`,
+  `agent_observer_t` wg roli), procesów (`ps -Z`) i plików
+  (`ls -Z`, `file_contexts`, `matchpathcon`).
+- Tryby Enforcing (domyślnie), Permissive (AVC bez blokady)
+  i Disabled; komendy `selinux`, `sestatus`, `getenforce`,
+  `setenforce`, `chcon`, `restorecon`, `getsebool`, `setsebool`,
+  `semanage`, `ausearch`, `matchpathcon`, `id -Z` — każda
+  z `-help` i man (227 programów /bin, 239 stron man).
+- Bramka MAC na komendach i plikach JRK: `secret_t`,
+  `system_cfg_t`, `agent_cfg_t`, `shadow_t` i klucze SSH
+  niedostępne dla `unconfined_t` i agentów; obserwator tylko
+  odczyt bez sieci; zmiana polityki tylko człowiek/root;
+  lockdown blokuje osłabienie. Odmowy w audycie AVC
+  (`ausearch -m AVC`, też `security log`).
+- Booleany polityki (`agent_network`, `agent_code`,
+  `agent_disks`, `agent_getit`, `agent_observer_network`,
+  `unconfined_read_secret`, `brave_network`); tryb, booleany
+  i etykiety `chcon` trwałe na JRK w `system.cfg`.
+- Pliki wirtualne `/etc/selinux/config`,
+  `file_contexts`, `/sys/fs/selinux/enforce|policyvers|mls`;
+  biblioteka `libselinux 3.12` (23 biblioteki), dziedzina
+  agentów `selinux` (24 dziedziny), status w `security status`
+  i GUI Bezpieczeństwo. Bez ikony pulpitu (narzędzia terminalowe).
+- Uczciwie: silnik natywny ArmaniOS, nie port Linux/libselinux
+  ani binarna polityka `.pp`; JRK bez xattr, etykiety
+  w rejestrze kernela + `system.cfg`; `setenforce` zapisuje
+  też config. Testy QEMU x86_64/ARM/ARM64 + live ISO.
+
+## ROBIN 6.3: źródła sieciowe apt/getit update — 2026-12-19
+
+- **Źródła APT wpięte w sieć:** `apt update`/`getit update` pobiera przez HTTP/HTTPS indeksy `dists/<suite>/InRelease` (przy 404 `Release`) oraz `dists/<suite>/<komponent>/binary-<arch>/Packages` ze źródeł typu apt (domyślnie Kali `kali-rolling` main/contrib/non-free/non-free-firmware, stare źródła zachowane), parsuje pakiety (Package/Version/Description/Filename) do indeksu RAM (max 96 wpisów) i zapisuje cache na JRK (`/mnt/jrk/getit-cache.txt`, wczytywany leniwie przy list/search/show). Błąd jednego źródła nie kasuje pozostałych, status HTTP i liczba pakietów widoczne w `getit sources`, wszystko audytowane w security log.
+- **Przekierowania HTTP:** stack podąża za `Location` przy 301/302/303/307/308 dla GET (max 3 skoki, też HTTP→HTTPS), np. http.kali.org → mirror Kali.
+- **Źródła zarządzane:** `sudo getit sources add <nazwa> <url> [suite] [komponenty]` i `sudo getit sources remove <nazwa>` (wbudowanego usunąć się nie da, duplikaty odrzucane); źródła producentów sterowników (AMD/Intel/NVIDIA/...) to strony WWW, nie repo APT — update pomija je z komunikatem.
+- **Indeks w komendach:** `list|search|show` obejmują pakiety z indeksu sieciowego, `upgrade` bierze wersję z indeksu, gdy nowsza od zainstalowanej (porównanie wersji w stylu Debiana), GUI Programy pokazuje wersje z indeksu. Agent wykonuje update i zmianę źródeł tylko z uprawnieniem `getit` (obserwator odmawiany), lockdown blokuje update i zmianę źródeł. Zaktualizowane `-help`/`man getit` i `man apt` (216 programów, 228 man, `check_help.py` OK).
+- **Układ obrazu live:** kernel przekroczył 2 MiB, więc partycja ESP przesunięta z LBA 4096 na 8192 (`tools/make_images.py`, instalator i Rufus spójnie: obraz live 16384 sektory).
+- Uczciwie: zawartości `.deb` ze zdalnego repo system nie pobiera (skompresowane, obca architektura) — pakiet tylko z indeksu da się listować/szukać/podglądać, install raportuje to wprost i audytuje odmowę; duży indeks (Kali Packages ~86 MB) parsowany jest tylko z początku bufora 24 KiB z komunikatem o obcięciu; podpisu InRelease system nie weryfikuje. Wersja kernela ROBIN 6.2 → 6.3, README przepisane jako całość.
+- Testy: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń, `make images`, `make test-qemu` PASS na trzech architekturach; QEMU x86_64 z lokalnym repo APT na hoście (10.0.2.2): sources add/remove, apt update (Release OK, 3 pakiety), list/search/show pakietu z indeksu, install hello + upgrade do wersji 2.0 z indeksu sieciowego, odmowa install pakietu tylko z indeksu, cache JRK zapisany i odczytany, agent obserwator odmówiony, agent administrator z `getit` wykonał update, przekierowanie 302 lokalnego repo obsłużone, boot obrazu live ROBIN 6.3 i apt update z dysku; regresja ARM i ARM64 (virtio-net) apt update z lokalnego repo PASS. Prawdziwe Kali z tego sandboxa niedostępne (brak egress, fałszywy DNS 198.18.x.x) — update raportuje błąd źródła wprost.
+
+## ROBIN 6.2: klucz SSH dla każdego agenta — 2026-12-19
+
+- **Każdy agent ma własną parę kluczy SSH Ed25519:** przy boot `agents_init()` przypisuje klucze wszystkim agentom z rejestru (obecnie 10: 8 wbudowanych oraz network i script), a `agents add` generuje klucz nowemu agentowi. Nowa implementacja `kernel/ed25519.c`/`kernel/ed25519.h` (SHA-512, arytmetyka pola 2^255−19, krzywa Edwardsa, podpis i weryfikacja RFC 8032, autotest z wektorem RFC 8032) linkowana na x86_64, ARM i ARM64.
+- **Format OpenSSH:** klucz publiczny `ssh-ed25519 AAAA... <agent>@armanios`, odcisk `SHA256:...` liczony jak OpenSSH (SHA-256 bloba klucza publicznego, base64 bez paddingu). Komendy `agents ssh list`, `agents ssh show [nazwa]`, `agents ssh pubkey [nazwa]`, `agents ssh authorized`, `agents ssh test [nazwa|all]` (prawdziwy podpis i weryfikacja) oraz `sudo agents ssh regen <nazwa|all>` (nowa para, generacja +1). Odcisk i generacja widoczne też w `agents list`, `agents builtin` i panelu GUI wybranego agenta. Zaktualizowane `-help`/`man agents`, bez nowych programów (216 programów /bin, 228 stron man).
+- **Klucz prywatny chroniony:** 32-bajtowy seed nigdy nie jest wypisywany ani logowany; w live tylko RAM, po instalacji w `/mnt/jrk/agenci.cfg` wyłącznie zawinięty ChaCha20 kluczem crypto (osobny nonce per agent/generacja), a dane JRK są dodatkowo szyfrowane w spoczynku. Import z JRK odszyfrowuje seed, wyprowadza klucz publiczny i odrzuca niezgodny wpis; brakujące/odrzucone klucze są naprawiane i zapisywane. `crypto passwd` przepisuje konfigurację nowym kluczem, usunięcie dodanego agenta kasuje seed z RAM.
+- **Uprawnienia i audyt:** list/show/authorized pokazują dane publiczne; agent z `security` testuje tylko własny klucz; regen wyłącznie człowiek/root przez sudo (agent odrzucany nawet z `security`), lockdown blokuje regen. Przypisanie, import, test, regen i odmowy trafiają do audytu (`agents log ssh`) i zdarzeń bezpieczeństwa.
+- Uczciwie: seed generowany z puli entropii (agent/generacja/licznik/uptime/RTC-NTP/MAC/liczniki sieci i audytu/CPU/poprzedni seed oraz RDRAND na x86_64, gdy dostępny); bez RDRAND nieprzewidywalność w QEMU może być słaba. Ed25519 nie jest stałoczasowe. Klucze mają format OpenSSH, transport SSH systemu nadal loopback i niezgodny z OpenSSH na drucie. Wersja kernela ROBIN 6.1 → 6.2, README przepisane jako całość.
+- Testy: hostowy autotest Ed25519 (wektor RFC 8032, podpis/weryfikacja, odrzucenie sfałszowanego podpisu) OK; czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń, `make images`, `check_help.py` OK (216/228), `make test-qemu` PASS na trzech architekturach; QEMU x86_64: boot przypisał klucze 10 agentom, `agents ssh list/show/authorized`, `agents ssh test all` 10/10, regen bez sudo odrzucony, `sudo agents ssh regen local` zmienił odcisk i generację na 2, dodany agent dostał klucz, agent nie zregenerował cudzego klucza, przetestował własny i nie przetestował cudzego, `agents log ssh`, `agents -help`/`man agents`, zapis na JRK RAM, `cat /mnt/jrk/agenci.cfg` pokazał tylko klucz publiczny i zawinięty seed, `persist load` wczytał 11 kluczy z tym samym odciskiem, usunięcie agenta skasowało klucz; regresja ARM i ARM64 tym samym scenariuszem SSH PASS.
+
+## ROBIN 6.1: test i naprawa powiązań wszystkich plików — 2026-12-19
+
+- **Audyt powiązań:** include (każdy `#include "..."` ma plik), Makefile, linki i ścieżki README, rejestr `/bin` ↔ `-help`/`man`, handlery modułów w dyspozytorze `kernel.c`, ikony pulpitu ↔ menu logo ↔ `/usr/share/applications/*.desktop`, kontrolki GUI ↔ prawdziwe komendy, pakiety getit/pip, rejestr bibliotek `libs`, dziedziny agentów `agentlib` ↔ Python `armanios.*`, generatory w `tools/` ↔ generowane nagłówki. Runtime w QEMU: `-help` każdego z 216 programów `/bin`.
+- **Naprawione zerwane powiązania:** pakiety AMD z getit (`amd-microcode`, `amdgpu-firmware`, `amd-tools`) nie miały `-help`/`man` — dodane wpisy pomocy (228 stron man); builtiny armash przechwytywały `-help` (`echo -help` wypisywało `-help`, `wc -help` liczyło stdin) — teraz pomoc z rejestru także dla builtinów; ikona Dźwięk brakowała na pulpicie i w menu logo (nano/msedit też w menu graficznym) — rejestr ma 32 ikony, menu 32 pozycje, glif głośnika; `/usr/share/applications` miało tylko 17 z 32 plików `.desktop` — uzupełnione wszystkie z poprawnym `Exec=`; reguły ARM/ARM64 w `Makefile` nie miały zależności nagłówkowych (x86_64 brakowało `arch.h`/`logo_bitmap.h`) — wszystkie `kernel/*.h` są zależnościami każdej architektury; `tools/make_font.py` był atrapą (tylko wypisywał komunikat) — prawdziwy generator `kernel/font8x16.h` z DejaVu Sans Mono, nagłówek przeregenerowany; domyślny wybór głośności w kontrolkach GUI Dźwięk 0% → 70% jak mikser.
+- **Przestarzałe opisy doprowadzone do stanu systemu:** libssl/agentlib/transport — certyfikat weryfikowany do roota CA (nie „brak CA”), libusb — enumeracja UHCI, getit/pip/security — źródło sieciowe nie wpięte zamiast „brak sieci”, agent network — transport HTTP/HTTPS zamiast „interfejs zarezerwowany”, konta — trwałość JRK po instalacji; README: 23 dziedziny agentów i 22 biblioteki (było 18/16), galeria wszystkich 30 zrzutów z `docs/`, zrzut pulpitu przeregenerowany na ROBIN 6.1.
+- `tools/check_help.py` rozszerzony o powiązania: komendy pakietów getit muszą mieć `-help`/`man`, liczba ikon pulpitu musi równać się liczbie plików `.desktop`, duplikaty `.desktop` wykrywane. Wersja kernela ROBIN 6.0 → 6.1, README przepisane jako całość do 6.1.
+- Testy: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń, `make images`, `check_help.py` OK (216 programów /bin, 228 stron man, 12 komend getit, 32 ikony = 32 `.desktop`), `make test-qemu` PASS na trzech architekturach; QEMU x86_64: `-help` wszystkich 216 programów, builtiny `-help`, `amd-microcode -help`/`man`, instalacja pakietu AMD i uruchomienie komendy, `ls /usr/share/applications` (32), `desktop icons list` (32, Dźwięk slot 31), `libs test` OK, `agents lib` (23 dziedziny), Python `armanios.tls('selftest')`, screendump pulpitu 6.1 zweryfikowany wzrokowo.
+
+## Cython: zmiana nazwy programu c2py — 2026-12-19 (bez podbicia wersji, ROBIN 6.0)
+
+- Na polecenie Armaniego program tłumaczenia C na Python nazywa się **Cython**: główna komenda `cython` (`kernel/cython.c`/`kernel/cython.h`, przemianowane z `c2py.c`/`c2py.h`), a `c2py` zostaje jako alias przyjmujący te same argumenty (`plik.c [-o plik.py]|sample|test|status`). Obie nazwy są w rejestrze `/bin` (`which cython` → `/bin/cython`, `which c2py` → `/bin/c2py`) i mają własne `-help`/`man` (216 programów /bin, 225 stron man, `check_help.py` OK).
+- Napisy programu pod nową nazwą: status `Cython: tlumaczenie C na Python` z linią o aliasie, nagłówek wyniku `# Przetlumaczono z C przez Cython`, komentarze TODO i zmienna switch (`_cython_switch`), pomoc w `help` shella. Bramka agenta zapisu `-o` (uprawnienie `kod`) obejmuje obie nazwy `cython` i `c2py`.
+- README odświeżone jako całość systemu do ROBIN 6.0 (sekcja Cython z aliasem, liczniki 216/225, ograniczenia), wersja kernela bez zmian (6.0) — zmiana nazwy w obrębie etapu, w którym program powstał.
+- Testy: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń, `make images`, `check_help.py` OK (216/225), `make test-qemu` PASS na trzech architekturach; QEMU x86_64: `cython -help`, `man cython`, `c2py -help`, `man c2py`, `cython test` i `c2py test` 15/15 PASS, `cython status`, `which cython`/`which c2py`, `cython sample` z nagłówkiem Cython; regresja ARM i ARM64: `cython -help`, `man cython`/`man c2py`, `cython test` i `c2py test` 15/15 PASS, boot ROBIN 6.0.
+
+## ROBIN 6.0: c2py — tłumaczenie C na Python — 2026-12-19
+
+- **Nowy program `c2py`** (`kernel/c2py.c`, bez ikony pulpitu; 215 programów /bin, 224 strony man, `check_help.py` OK): `c2py plik.c` tłumaczy plik z JRK na ekran, `c2py plik.c -o plik.py` zapisuje wynik na JRK, `c2py sample` wbudowany przykład C→Python, `c2py test` autotest translatora (15 sprawdzeń), `c2py status`. Agent tłumaczy z uprawnieniem `odczyt`, zapis `-o` wymaga uprawnienia `kod` (bramka w `agents.c`).
+- **Podzbiór C:** `#include` (math.h→`import math`, stdlib.h→`import sys`) i `#define` na stałe, funkcje i prototypy (parametry bez typów), deklaracje zmiennych i tablic (też kilka naraz, inicjalizator `{1,2,3}`→`[1, 2, 3]`, `int a[5]`→`[0] * 5`), `if`/`else if`/`else`, `for` na `range` (też `<=`, `>`, `>=`, krok `+=k`/`-=k`; nietypowy `for` = init+`while`+komentarz kroku), `while`, `switch`/`case`/`default` na `if`/`elif`/`else`, `break`/`continue`, `return`, `printf` (`%d/%i/%u/%f/%s/%c/%x/%%`) na `print(f"...")`, `puts`/`putchar`, operatory `&&`/`||`/`!` na `and`/`or`/`not`, `true`/`false`/`NULL` na `True`/`False`/`None`, rzutowania `(int)x`→`int(x)`, `strlen`→`len`, komentarze `//` i blokowe, `main` dostaje start `if __name__ == "__main__":`.
+- Uczciwie: poza podzbiorem (`struct`/`enum`/`union`/`typedef`, wskaźniki, `goto`, operator `?:`, `do-while` przybliżone jako `while True`) translator zostawia komentarz TODO w wyniku zamiast udawać poprawne tłumaczenie. Wynik to standardowy Python (CPython, f-stringi); natywny `python` ArmaniOS nie obsługuje f-stringów ani `__name__`, więc nie każdy wynik uruchomi się w systemie. Wersja kernela ROBIN 5.9 → 6.0, README przepisane jako całość do 6.0.
+- Testy: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń, `make images`, `check_help.py` OK (215/224), `make test-qemu` PASS na trzech architekturach; QEMU x86_64: `c2py -help`, `man c2py`, `c2py test` 15/15 PASS, `c2py sample`, zapis `c2py przyklad.c -o przyklad.py` na JRK po mkfs/mount i odczyt wyniku, prawdziwy plik `test2.c` z JRK przetłumaczony do `test2.py`, brak pliku raportowany wprost; regresja ARM i ARM64: boot ROBIN 6.0, `c2py test` 15/15 PASS.
+
 ## CI: test bootu QEMU i naprawa ARM __aeabi_*divmod — 2026-12-19 (bez podbicia wersji, ROBIN 5.9)
 
 - **Przyczyna timeoutu ARM w CI:** pipeline zatrzymywał się po linii `agents: 8 wbudowanych AI...`, x86_64 i ARM64 przechodziły. `__aeabi_uidivmod/idivmod/uldivmod/ldivmod` w `arch/arm/aeabi.c` były zwykłymi funkcjami C zwracającymi strukturę `{quot, rem}`, więc kompilowały się z ukrytym wskaźnikiem sret w `r0` i przesuniętymi argumentami, a wywołania libcall RTABI starszego clanga z Debiana przekazują dzielną/dzielnik w rejestrach i oczekują ilorazu/reszty w rejestrach — implementacja pisała wynik pod adres równy dzielnej. Pierwsze takie wywołanie przy boot to `audit()` w `agents_init()` (`u64 % 10` numeru sekwencji), stąd wiszenie dokładnie po linii agents. Lokalnie nowszy clang rozwija dzielenie inline (Cortex-A15 ma UDIV), więc boot działał i błąd był niewidoczny.

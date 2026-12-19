@@ -39,6 +39,7 @@
 #include "rufus.h"
 #include "logo_bitmap.h"
 #include "persist.h"
+#include "selinux.h"
 #ifdef ARCH_X86_64
 #include "wallpaper_bitmap.h"
 #endif
@@ -218,9 +219,9 @@ static void promote_window(void) {
    sortowanie wg nazwy/kategorii, uklad reczny (move), menu
    pulpitu i zapis ukladu na JRK (/mnt/jrk/desktop-icons.txt).
    Siatka: kolumna 1: 14 slotow co 48 px, kolumna 2: 11 slotow
-   co 56 px, kolumna 3/dol: 6 slotow (GIMP..Rufus) - sloty nie
+   co 56 px, kolumna 3/dol: 7 slotow (GIMP..Dzwiek) - sloty nie
    wchodza pod okno terminala/monitora ani pasek zadan. */
-#define DESK_ICONS 31
+#define DESK_ICONS 32
 struct desk_icon { const char *name; int app; const char *cat; u32 bg; };
 static const struct desk_icon desk_icons[DESK_ICONS] = {
     { "Terminal", 0, "System", 0x263238 },
@@ -254,6 +255,7 @@ static const struct desk_icon desk_icons[DESK_ICONS] = {
     { "Zegar", 29, "Ustawienia", 0x37474F },
     { "Ustawienia", 30, "Ustawienia", 0x455A64 },
     { "Rufus", 31, "Narzedzia", 0x00838F },
+    { "Dzwiek", 19, "Multimedia", 0x00838F },
 };
 static int icon_order[DESK_ICONS];      /* slot -> ikona */
 static int icon_manual_x[DESK_ICONS], icon_manual_y[DESK_ICONS];
@@ -274,7 +276,8 @@ static void icon_slot_pos(int slot, int *x, int *y) {
     else if (slot < 25) { *x = 84; *y = 28 + (slot - 14) * 56; }
     else if (slot < 29) { *x = 152; *y = 492 + (slot - 25) * 56; }
     else if (slot == 29) { *x = 224; *y = 660; }
-    else { *x = 296; *y = 660; }
+    else if (slot == 30) { *x = 296; *y = 660; }
+    else { *x = 368; *y = 660; }
 }
 static void icons_ensure(void) {
     if (icon_state_ready) return;
@@ -453,8 +456,8 @@ static void icons_status(int list) {
     kputs(icon_auto_arrange ? "WLACZONE (siatka slotow)\n"
                             : "wylaczone (uklad reczny, move)\n");
     kputs("  sortowanie: "); kputs(icon_sort_name());
-    kputs(", ikon: 31, siatka: kol.1 14x48px, kol.2 11x56px, "
-          "kol.3/dol 6 slotow\n");
+    kputs(", ikon: 32, siatka: kol.1 14x48px, kol.2 11x56px, "
+          "kol.3/dol 7 slotow\n");
     kputs("  zapis ukladu: ");
     kputs(icon_layout_saved == 2 ? "/mnt/jrk/desktop-icons.txt (JRK)\n" :
           icon_layout_saved == 1 ? "migawka RAM (JRK niezamontowany; "
@@ -1022,7 +1025,7 @@ static void print_taskbar_text(void) {
         kputs("\033[1;37;40m Menu ArmaniOS (logo): [Terminal] [Dyski] "
               "[Siec] [Agenci] [Ochrona] [Pliki] [Snake] [Szachy] [Brave] "
               "[Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] "
-              "[Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] [Gemini] [Grok] [Muse] [ChatGPT] [Proton Mail] [GIMP] [VLC] [GOM Audio] [Zegar] [Ustawienia] \033[0m\n");
+              "[Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] [Dzwiek] [Gemini] [Grok] [Muse] [ChatGPT] [Proton Mail] [GIMP] [VLC] [GOM Audio] [Zegar] [Ustawienia] [Rufus] \033[0m\n");
     }
     /* logo ArmaniOS zamiast przycisku START (lewy koniec paska) */
     kputs("\033[1;37;40m [logo ArmaniOS] \033[1;37;42m ");
@@ -1428,7 +1431,7 @@ static const struct gui_ctl gui_ctls[32] = {
     GC("Schemat/FS","+ Obraz","rufus sample",
        "- Status","rufus status",o_rufus),
 };
-static int gui_sel[32];        /* wybrana opcja pola wyboru */
+static int gui_sel[32] = { [19] = 3 }; /* wybrana opcja; Dzwiek: 70% jak mikser */
 static int gui_open_app;       /* ktore menu jest otwarte (0=brak) */
 static const struct gui_ctl *gui_ctl_of(int which) {
     if (which < 1 || which > 31 || !gui_ctls[which].field) return 0;
@@ -1629,6 +1632,15 @@ static int app_lines(int which, char lines[][72]) {
         n++;
         scpy(lines[n++], "Szczegoly: security status, audyt: security log", 72);
         scpy(lines[n++], "Auto-update: security auto-update status", 72);
+        scpy(lines[n], "SELinux: ", 72);
+        scat(lines[n], selinux_mode_name(), 72);
+        scat(lines[n], " targeted (sestatus, ausearch)", 72); n++;
+        {
+            char ctx[80];
+            selinux_current_context(ctx, sizeof(ctx));
+            scpy(lines[n], "Kontekst: ", 72);
+            scat(lines[n], ctx, 72); n++;
+        }
         return n;
     }
     { int n; net_lines(lines, &n); return n; }
@@ -1978,6 +1990,7 @@ static void fb_logo(int cx, int cy, int h, int phase) {
 static void fb_delay(int n) {
     for (int k = 0; k < n; k++) {
         drivers_startup_sound_poll();
+        drivers_shutdown_sound_poll();
         for (volatile int i = 0; i < 400000; i++) { }
     }
 }
@@ -3057,6 +3070,11 @@ static void fb_draw_desk_icon(int icon, int x, int y, int label) {
         fb_rect(x + 21, y + 30, 6, 8, w);
         fb_rect(x + 6, y + 17, 8, 6, w);
         fb_rect(x + 34, y + 17, 8, 6, w); break;
+    case 31:  /* Dzwiek: glosnik */
+        fb_rect(x + 8, y + 16, 8, 10, w);
+        fb_rect(x + 16, y + 12, 6, 18, w);
+        fb_rect(x + 26, y + 14, 4, 14, w);
+        fb_rect(x + 33, y + 10, 4, 22, w); break;
     default:  /* Rufus: pendrive USB */
         fb_rect(x + 18, y + 4, 12, 10, w);
         fb_rect(x + 20, y + 7, 3, 4, bg);
@@ -3228,20 +3246,22 @@ static int draw_fb(int verbose) {
         fb_logo(28, FB_H - 18, 28, 0);
         if (start_menu_open) {
             const char *items[] = { "Terminal", "Dyski", "Siec",
-                "Agenci", "Ochrona", "Pliki", "Snake", "Szachy",
-                "Brave", "Zadania", "Urzadzenia", "Zainstaluj", "MC",
-                "Archiwa", "Atom", "Programy", "Remmina", "PuTTY",
+                "Agenci", "Ochrona", "Pliki", "Snake", "Brave",
+                "Zadania", "Urzadzenia", "Zainstaluj", "MC",
+                "Archiwa", "Atom", "Programy", "nano", "msedit",
+                "Remmina", "PuTTY", "Dzwiek", "Szachy",
                 "Gemini", "Grok", "Muse", "ChatGPT", "Proton Mail",
-                "GIMP", "VLC", "GOM Audio", "Zegar", "Ustawienia", "Rufus" };
-            int mh = 29 * 23 + 44;
+                "GIMP", "VLC", "GOM Audio", "Zegar", "Ustawienia",
+                "Rufus" };
+            int mh = 32 * 20 + 44;
             fb_rect(0, FB_H - 36 - mh, 230, mh, 0x10222E);
             fb_rect(0, FB_H - 36 - mh, 230, 40, 0x000000);
             fb_logo(30, FB_H - 36 - mh + 20, 32, 0);
             fb_text(52, FB_H - 36 - mh + 6, "ArmaniOS", 0xFFFFFF);
             fb_text(52, FB_H - 36 - mh + 22,
                     "kernel " KERNEL_NAME " " KERNEL_VERSION, 0x90A4AE);
-            for (int i = 0; i < 29; i++)
-                fb_text(18, FB_H - 36 - mh + 48 + i * 23,
+            for (int i = 0; i < 32; i++)
+                fb_text(18, FB_H - 36 - mh + 46 + i * 20,
                         items[i], 0xFFFFFF);
         }
         /* tylko uruchomione programy: aktywny jasny, zminimalizowany
@@ -3758,14 +3778,14 @@ void desktop_mouse_click(int x, int y) {
         return;
     }
     if (start_menu_open && x < 230) {
-        static const int menu_app[29] = { 0, 1, 2, 3, 6, 4, 5, 20, 7,
-                                          8, 9, 10, 11, 12, 13, 14, 17, 18,
-                                          21, 22, 23, 24, 25, 26, 27, 28, 29,
-                                          30, 31 };
-        int mh = 29 * 23 + 44;
+        static const int menu_app[32] = { 0, 1, 2, 3, 6, 4, 5, 7,
+                                          8, 9, 10, 11, 12, 13, 14, 15,
+                                          16, 17, 18, 19, 20, 21, 22, 23,
+                                          24, 25, 26, 27, 28, 29, 30, 31 };
+        int mh = 32 * 20 + 44;
         int top = FB_H - 36 - mh + 44;
-        if (y >= top && y < top + 29 * 23) {
-            int idx = (y - top) / 23;
+        if (y >= top && y < top + 32 * 20) {
+            int idx = (y - top) / 20;
             start_menu_open = 0;
             kputs("mysz: menu logo - otwieram aplikacje\n");
             if (menu_app[idx] == 0) app_open = 0;

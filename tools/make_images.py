@@ -5,7 +5,7 @@ Uklad dysku live (sektory 512 B):
   LBA 0      MBR / HOOD stage1 (+ tablica partycji)
   LBA 1..32  HOOD stage2 (menu BIOS)
   LBA 33..   kernel x86_64 (surowy obraz)
-  LBA 4096   partycja ESP (FAT, EFI/BOOT/BOOTX64.EFI) - UEFI
+  LBA 8192   partycja ESP (FAT, EFI/BOOT/BOOTX64.EFI) - UEFI
 
 Wyjscia w build/:
   armanios-live.img   dysk live bootowalny BIOS i UEFI
@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 SECTOR = 512
 KERNEL_LBA = 33
-ESP_LBA = 4096  # kernel z glosem startowym >1 MiB
+ESP_LBA = 8192  # kernel >2 MiB (glos startowy, indeks apt)
 ESP_SECTORS = 8192          # 4 MiB
 TOTAL_SECTORS = ESP_LBA + ESP_SECTORS
 

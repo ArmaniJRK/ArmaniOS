@@ -1,17 +1,27 @@
 /* getit - natywny menedzer pakietow ArmaniOS, wzorowany na APT.
  *
- * Uczciwy zakres: kernel nie ma jeszcze filesystemu ani sieci, wiec
- * repozytorium pakietow jest wbudowane w obraz kernela, a "pakiety"
- * to wbudowane programy. Instalacja = aktywacja pakietu w RAM,
- * remove = dezaktywacja. Baza zainstalowanych trzymana jest w RAM
- * i znika po reboot. Komendy zainstalowanych pakietow dzialaja
- * w shellu jak zwykle komendy.
+ * Zrodla sieciowe APT sa wpiete (ROBIN 6.3): "getit update"
+ * pobiera przez HTTP/HTTPS indeksy InRelease/Release i
+ * dists/<suite>/<komponent>/binary-<arch>/Packages ze zrodel
+ * typu apt (Kali i dodane przez "getit sources add"), parsuje
+ * pakiety (Package/Version/Description/Filename) do indeksu
+ * RAM i zapisuje cache na JRK (/mnt/jrk/getit-cache.txt).
+ * Pakiety wbudowane aktywuja sie w RAM jak dotad; upgrade
+ * bierze wersje z indeksu sieciowego, gdy jest nowsza.
+ * Uczciwy zakres: pobieranie i instalacja zawartosci .deb
+ * ze zdalnego repo nie jest wpiete (pakiety Debiana/Kali sa
+ * skompresowane i na obca architekture), wiec pakiet tylko
+ * z indeksu sieciowego da sie listowac/szukac/podgladac,
+ * a install raportuje to wprost. Zrodla producentow (strony
+ * WWW sterownikow) nie sa repozytoriami APT i update je
+ * pomija z komunikatem.
  */
 #include "arch.h"
 #include "getit.h"
 #include "security.h"
 #include "fs.h"
 #include "users.h"
+#include "netstack.h"
 
 /* ---------- male narzedzia ---------- */
 
@@ -26,6 +36,8 @@ static int starts(const char *s, const char *prefix) {
     }
     return 1;
 }
+
+static int ends_with(const char *s, const char *suffix);
 
 static int contains(const char *s, const char *sub) {
     if (!*sub) return 1;
@@ -151,6 +163,8 @@ struct package {
     unsigned checksum;  /* FNV-1a: nazwa+wersja+opis+komenda */
     const char *update_version; /* nowsza wersja w repo (aktualizacja) */
     int upgraded;               /* zainstalowana jest najnowsza */
+    char net_version[32];       /* wersja z indeksu sieciowego (update) */
+    char installed_version[32]; /* wersja po install/upgrade */
 };
 
 static void cmd_amd_pkg(const char *args) {
@@ -162,45 +176,46 @@ static void cmd_amd_pkg(const char *args) {
 static void cmd_kali(const char *args) {
     (void)args;
     kputs("Pakiet z repozytorium Kali Linux (zrodlo kali w getit "
-          "sources). Pobieranie pakietow nie jest jeszcze wpiete "
-          "w stack TCP/IP (HTTP dziala: curl), "
-          "pakiet jest wpisem indeksu, nie pobrana zawartoscia.\n");
+          "sources). Indeks Kali pobiera 'getit update' przez "
+          "HTTP; zawartosci pakietow .deb system nie pobiera "
+          "(skompresowane, obca architektura), wiec to wpis "
+          "indeksu, nie pobrana zawartosc.\n");
 }
 
 /* Wbudowane repozytorium pakietow (indeks). */
 static struct package repo[] = {
     { "hello",    "1.0", "powitanie z nazwa architektury",
-      "hello", 0, cmd_hello, 0, 0x558FA688u, "1.1", 0 },
+      "hello", 0, cmd_hello, 0, 0x558FA688u, "1.1", 0, "", "" },
     { "calc",     "1.2", "kalkulator liczb calkowitych: calc <a> <op> <b>",
-      "calc", 0, cmd_calc, 0, 0xCA2A7F99u, "1.3", 0 },
+      "calc", 0, cmd_calc, 0, 0xCA2A7F99u, "1.3", 0, "", "" },
     { "czas",     "0.5", "licznik komend sesji (brak timera w kernelu)",
-      "czas", 0, cmd_czas, 0, 0xD3795ABAu, "0.6", 0 },
+      "czas", 0, cmd_czas, 0, 0xD3795ABAu, "0.6", 0, "", "" },
     { "notatnik", "0.9", "notatka w RAM: notatka <tekst>, notatka pokazuje",
-      "notatka", "hello", cmd_notatka, 0, 0x4F5724EDu, "1.0", 0 },
+      "notatka", "hello", cmd_notatka, 0, 0x4F5724EDu, "1.0", 0, "", "" },
     { "los",      "1.1", "losowanie liczby: los [max]",
-      "los", 0, cmd_los, 0, 0x25EEA3F3u, "1.2", 0 },
+      "los", 0, cmd_los, 0, 0x25EEA3F3u, "1.2", 0, "", "" },
     { "monitor",  "0.3", "status systemu i zainstalowanych pakietow",
-      "monitor", "calc", cmd_monitor, 0, 0xFD50DB58u, "0.4", 0 },
+      "monitor", "calc", cmd_monitor, 0, 0xFD50DB58u, "0.4", 0, "", "" },
     /* Pakiety z repozytorium Kali Linux (zrodlo kali ponizej):
-       wpisy indeksu, pobieranie bez sieci niedostepne (stub). */
+       wpisy indeksu; indeks Kali pobiera apt update. */
     { "kali-themes", "2024.4",
-      "motywy Kali Linux (repo kali, bez sieci: stub)",
-      "kali-themes", 0, cmd_kali, 0, 0xEF89A93Bu, "2025.1", 0 },
+      "motywy Kali Linux (repo kali, indeks przez apt update)",
+      "kali-themes", 0, cmd_kali, 0, 0x31C37B74u, "2025.1", 0, "", "" },
     { "kali-wallpapers", "2024.4",
-      "tapety Kali Linux (repo kali, bez sieci: stub)",
-      "kali-wallpapers", 0, cmd_kali, 0, 0x6748BA65u, "2025.1", 0 },
+      "tapety Kali Linux (repo kali, indeks przez apt update)",
+      "kali-wallpapers", 0, cmd_kali, 0, 0x05994AF2u, "2025.1", 0, "", "" },
     { "amd-microcode", "1.0",
-      "mikrokod CPU AMD (zrodlo amd, bez sieci: stub)",
-      "amd-microcode", 0, cmd_amd_pkg, 0, 0x6EA042FBu, "1.1", 0 },
+      "mikrokod CPU AMD (zrodlo amd, strona producenta)",
+      "amd-microcode", 0, cmd_amd_pkg, 0, 0xD6A2EF21u, "1.1", 0, "", "" },
     { "amdgpu-firmware", "1.0",
-      "firmware GPU AMD/ATI (zrodlo amd, bez sieci: stub)",
-      "amdgpu-firmware", 0, cmd_amd_pkg, 0, 0x7AD91937u, "1.1", 0 },
+      "firmware GPU AMD/ATI (zrodlo amd, strona producenta)",
+      "amdgpu-firmware", 0, cmd_amd_pkg, 0, 0x593E0E7Du, "1.1", 0, "", "" },
     { "amd-tools", "1.0",
       "narzedzia AMD64: amd-info i amd-gpu (zrodlo amd)",
-      "amd-tools", 0, cmd_amd_pkg, 0, 0x0B6CACF8u, "1.1", 0 },
+      "amd-tools", 0, cmd_amd_pkg, 0, 0x0B6CACF8u, "1.1", 0, "", "" },
     { "kali-menu", "2024.4",
-      "menu aplikacji Kali Linux (repo kali, bez sieci: stub)",
-      "kali-menu", 0, cmd_kali, 0, 0xA3E9E57Bu, "2025.1", 0 },
+      "menu aplikacji Kali Linux (repo kali, indeks przez apt update)",
+      "kali-menu", 0, cmd_kali, 0, 0xAC38F5D8u, "2025.1", 0, "", "" },
 };
 #define NPKG (int)(sizeof(repo) / sizeof(repo[0]))
 
@@ -253,47 +268,138 @@ static struct package *find_pkg(const char *name) {
 }
 
 
-/* ---------- zrodla instalacji (sources) + sterowniki 3rd party --- */
-struct source { char name[24]; char url[96]; int used; };
+/* ---------- zrodla instalacji (sources) + sterowniki 3rd party ---
+   Typy zrodel: builtin (repo w kernelu), apt (repozytorium
+   Debian/Kali: update pobiera InRelease + Packages przez
+   HTTP/HTTPS), web (strona producenta sterownikow, nie repo
+   APT - update pomija z komunikatem). */
+#define SRC_BUILTIN 0
+#define SRC_APT 1
+#define SRC_WEB 2
+struct source {
+    char name[24];
+    char url[128];        /* baza repo (apt) albo adres strony (web) */
+    char suite[32];       /* np. kali-rolling (tylko apt) */
+    char components[64];  /* np. "main contrib" (tylko apt) */
+    int used;
+    int kind;
+    int last_status;      /* HTTP ostatniego update, 0 = brak */
+    int last_pkgs;        /* pakietow sparsowanych przy update */
+    int last_bytes;       /* bajtow indeksu Packages */
+    int fetched;          /* update probowal pobrac to zrodlo */
+};
 #define MAX_SOURCES 16
 static struct source sources[MAX_SOURCES] = {
-    { "armanios", "builtin://armanios/repo (wbudowane w kernel)", 1 },
-    { "kali", "http://http.kali.org/kali kali-rolling main contrib "
-              "non-free non-free-firmware", 1 },
-    { "amd", "https://www.amd.com/en/support/download/drivers.html "
-             "(CPU/GPU/chipset AMD64)", 1 },
+    { "armanios", "builtin://armanios/repo", "", "", 1, SRC_BUILTIN,
+      0, 0, 0, 0 },
+    { "kali", "http://http.kali.org/kali", "kali-rolling",
+      "main contrib non-free non-free-firmware", 1, SRC_APT,
+      0, 0, 0, 0 },
+    { "amd", "https://www.amd.com/en/support/download/drivers.html",
+      "", "", 1, SRC_WEB, 0, 0, 0, 0 },
 };
-int getit_add_source(const char *name, const char *url) {
+static void src_copy(char *d, const char *s, int max) {
+    int i = 0;
+    while (s && s[i] && i < max - 1) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+static struct source *find_source(const char *name) {
     for (int i = 0; i < MAX_SOURCES; i++)
-        if (sources[i].used) {
-            int same = 1;
-            const char *a = sources[i].name, *b = name;
-            while (*a && *b) { if (*a++ != *b++) same = 0; }
-            if (same && *a == *b) return 0;   /* bez dublowania */
-        }
+        if (sources[i].used && streq(sources[i].name, name))
+            return &sources[i];
+    return 0;
+}
+/* Dodaj zrodlo: url http(s)://.../sciezka [suite [komponenty]]
+   daje zrodlo apt (domyslnie suite "stable", komponent "main");
+   adres strony producenta (instalator) daje zrodlo web, chyba
+   ze podano suite. Zwraca 1 przy dodaniu, 0 przy duplikacie/braku
+   miejsca. */
+static int add_source_full(const char *name, const char *url,
+                           const char *suite, const char *components) {
+    if (find_source(name)) return 0;          /* bez dublowania */
     for (int i = 0; i < MAX_SOURCES; i++) {
         if (sources[i].used) continue;
+        struct source *s = &sources[i];
+        for (int k = 0; k < (int)sizeof(*s); k++)
+            ((unsigned char *)s)[k] = 0;
+        src_copy(s->name, name, 24);
+        /* url moze byc linia apt: "http://host/repo suite comp..." */
+        char base[128];
         int n = 0;
-        while (name[n] && n < 23) { sources[i].name[n] = name[n]; n++; }
-        sources[i].name[n] = 0;
-        n = 0;
-        while (url[n] && n < 95) { sources[i].url[n] = url[n]; n++; }
-        sources[i].url[n] = 0;
-        sources[i].used = 1;
+        while (url[n] && url[n] != ' ' && n < 127) {
+            base[n] = url[n]; n++;
+        }
+        base[n] = 0;
+        while (n > 0 && base[n - 1] == '/') base[--n] = 0;
+        src_copy(s->url, base, 128);
+        const char *rest = url + n;
+        while (*rest == ' ') rest++;
+        char line_suite[32] = "";
+        char line_comp[64] = "";
+        if (*rest) {
+            int m = 0;
+            while (rest[m] && rest[m] != ' ' && m < 31) {
+                line_suite[m] = rest[m]; m++;
+            }
+            line_suite[m] = 0;
+            rest += m;
+            while (*rest == ' ') rest++;
+            src_copy(line_comp, rest, 64);
+        }
+        if (suite && suite[0]) src_copy(s->suite, suite, 32);
+        else src_copy(s->suite, line_suite, 32);
+        if (components && components[0])
+            src_copy(s->components, components, 64);
+        else src_copy(s->components, line_comp, 64);
+        if (starts(s->url, "builtin://")) s->kind = SRC_BUILTIN;
+        else if (s->suite[0]) s->kind = SRC_APT;
+        else if (ends_with(s->url, ".html") ||
+                 ends_with(s->url, ".htm") ||
+                 contains(s->url, "/download") ||
+                 contains(s->url, "/support") ||
+                 contains(s->url, "/drivers"))
+            s->kind = SRC_WEB;
+        else {
+            s->kind = SRC_APT;
+            src_copy(s->suite, "stable", 32);
+        }
+        if (s->kind == SRC_APT && !s->components[0])
+            src_copy(s->components, "main", 64);
+        s->used = 1;
         return 1;
     }
     return 0;
 }
+int getit_add_source(const char *name, const char *url) {
+    return add_source_full(name, url, 0, 0);
+}
 void getit_print_sources(void) {
     kputs("Zrodla instalacji getit (sources):\n");
-    for (int i = 0; i < MAX_SOURCES; i++)
-        if (sources[i].used) {
-            kputs("  deb "); kputs(sources[i].name);
-            kputs(" "); kputs(sources[i].url); kputs("\n");
+    for (int i = 0; i < MAX_SOURCES; i++) {
+        struct source *s = &sources[i];
+        if (!s->used) continue;
+        kputs("  deb "); kputs(s->name); kputs(" ");
+        kputs(s->url);
+        if (s->kind == SRC_APT) {
+            kputs(" "); kputs(s->suite);
+            kputs(" "); kputs(s->components);
+        } else if (s->kind == SRC_BUILTIN)
+            kputs(" (wbudowane w kernel)");
+        else
+            kputs(" (strona producenta, nie repo APT)");
+        if (s->fetched) {
+            kputs(" [update: HTTP ");
+            putnum(s->last_status);
+            kputs(", pakietow ");
+            putnum(s->last_pkgs);
+            kputs("]");
         }
-    kputs("Pobieranie pakietow ze zrodel sieciowych jeszcze nie wpiete - zrodla "
-          "(armanios, kali, producenci 3rd party) sa wpisane, "
-          "pobieranie pakietow/sterownikow to stub.\n");
+        kputs("\n");
+    }
+    kputs("getit update pobiera indeksy ze zrodel apt przez "
+          "HTTP/HTTPS; dodawanie: sudo getit sources add <nazwa> "
+          "<url> [suite] [komponenty], usuwanie: sudo getit "
+          "sources remove <nazwa>.\n");
 }
 /* Producenci sterownikow 3rd party i ich oficjalne zrodla. */
 static const struct { const char *id, *name, *url; } thirdparty[] = {
@@ -321,7 +427,251 @@ const char *getit_thirdparty_id(int i) { return thirdparty[i].id; }
 const char *getit_thirdparty_name(int i) { return thirdparty[i].name; }
 const char *getit_thirdparty_url(int i) { return thirdparty[i].url; }
 
+/* ---------- indeks sieciowy (apt update) ----------
+   Pakiety sparsowane z Packages zrodel apt. Indeks trzymany
+   w RAM (max MAX_REMOTE wpisow), cache podsumowania i wpisow
+   zapisywany na JRK, jesli zamontowany. Duze repo (Kali)
+   przekracza bufor pobrania, wiec parsujemy poczatek indeksu
+   i raportujemy obciecie wprost. */
+#define MAX_REMOTE 96
+struct remote_pkg {
+    char name[40];
+    char version[32];
+    char desc[80];
+    char source[24];
+    char filename[96];
+};
+static struct remote_pkg remote_pkgs[MAX_REMOTE];
+static int remote_count;
 static int index_updated;
+static int cache_loaded;
+
+static struct remote_pkg *find_remote(const char *name) {
+    for (int i = 0; i < remote_count; i++)
+        if (streq(remote_pkgs[i].name, name)) return &remote_pkgs[i];
+    return 0;
+}
+/* Porownanie wersji w stylu Debiana (segmenty numeryczne
+   i tekstowe, epoka przed ':' pomijana w porownaniu liczb).
+   Zwraca <0, 0, >0. */
+static int version_cmp(const char *a, const char *b) {
+    while (*a || *b) {
+        while (*a && !((*a >= '0' && *a <= '9') ||
+                       (*a >= 'a' && *a <= 'z') ||
+                       (*a >= 'A' && *a <= 'Z'))) a++;
+        while (*b && !((*b >= '0' && *b <= '9') ||
+                       (*b >= 'a' && *b <= 'z') ||
+                       (*b >= 'A' && *b <= 'Z'))) b++;
+        int na = (*a >= '0' && *a <= '9');
+        int nb = (*b >= '0' && *b <= '9');
+        if (na && nb) {
+            long va = 0, vb = 0;
+            while (*a >= '0' && *a <= '9') va = va * 10 + (*a++ - '0');
+            while (*b >= '0' && *b <= '9') vb = vb * 10 + (*b++ - '0');
+            if (va != vb) return va < vb ? -1 : 1;
+        } else {
+            while (*a && *b && *a == *b &&
+                   !(*a >= '0' && *a <= '9')) { a++; b++; }
+            if (*a != *b) {
+                if (!*a) return -1;
+                if (!*b) return 1;
+                return *a < *b ? -1 : 1;
+            }
+        }
+    }
+    return 0;
+}
+static const char *pkg_effective_update(struct package *p) {
+    if (p->net_version[0] &&
+        version_cmp(p->net_version, p->update_version) > 0)
+        return p->net_version;
+    return p->update_version;
+}
+static const char *pkg_installed_version(struct package *p) {
+    return p->installed_version[0] ? p->installed_version
+                                   : p->version;
+}
+static int pkg_has_update(struct package *p) {
+    return version_cmp(pkg_effective_update(p),
+                       pkg_installed_version(p)) > 0;
+}
+/* Po update: wersja z indeksu sieciowego dla pakietow
+   wbudowanych, jesli nowsza niz zainstalowana/wbudowana. */
+static void refresh_net_versions(void) {
+    for (int i = 0; i < NPKG; i++) {
+        struct remote_pkg *r = find_remote(repo[i].name);
+        repo[i].net_version[0] = 0;
+        if (!r) continue;
+        src_copy(repo[i].net_version, r->version, 32);
+    }
+}
+/* Parsuj indeks Packages (stanze oddzielone pusta linia).
+   Zwraca liczbe dodanych wpisow z tego zrodla. */
+static int parse_packages(const char *text, const char *srcname) {
+    int added = 0;
+    struct remote_pkg cur;
+    int have = 0;
+    const char *p = text;
+    while (*p) {
+        const char *line = p;
+        while (*p && *p != '\n') p++;
+        int len = (int)(p - line);
+        if (*p == '\n') p++;
+        if (len && line[len - 1] == '\r') len--;
+        if (len == 0) {
+            if (have && cur.name[0] && cur.version[0]) {
+                struct remote_pkg *old = find_remote(cur.name);
+                if (old) {
+                    if (version_cmp(cur.version, old->version) > 0)
+                        *old = cur;
+                } else if (remote_count < MAX_REMOTE) {
+                    remote_pkgs[remote_count++] = cur;
+                    added++;
+                }
+            }
+            have = 0;
+            for (int k = 0; k < (int)sizeof(cur); k++)
+                ((unsigned char *)&cur)[k] = 0;
+            src_copy(cur.source, srcname, 24);
+            continue;
+        }
+        if (!have) {
+            have = 1;
+            for (int k = 0; k < (int)sizeof(cur); k++)
+                ((unsigned char *)&cur)[k] = 0;
+            src_copy(cur.source, srcname, 24);
+        }
+        struct { const char *field; char *dst; int max; } fields[4] = {
+            { "Package:", cur.name, 40 },
+            { "Version:", cur.version, 32 },
+            { "Description:", cur.desc, 80 },
+            { "Filename:", cur.filename, 96 },
+        };
+        for (int f = 0; f < 4; f++) {
+            int fl = 0;
+            while (fields[f].field[fl]) fl++;
+            if (len <= fl) continue;
+            int same = 1;
+            for (int k = 0; k < fl; k++)
+                if (line[k] != fields[f].field[k]) same = 0;
+            if (!same) continue;
+            int v = fl;
+            while (v < len && line[v] == ' ') v++;
+            int o = 0;
+            while (v + o < len && o < fields[f].max - 1) {
+                fields[f].dst[o] = line[v + o]; o++;
+            }
+            fields[f].dst[o] = 0;
+        }
+    }
+    return added;
+}
+/* Pole z InRelease/Release (Suite/Codename/Date/Architectures). */
+static void release_field(const char *text, const char *field,
+                          char *dst, int max) {
+    dst[0] = 0;
+    int fl = 0;
+    while (field[fl]) fl++;
+    const char *p = text;
+    while (*p) {
+        const char *line = p;
+        while (*p && *p != '\n') p++;
+        int len = (int)(p - line);
+        if (*p == '\n') p++;
+        if (len <= fl) continue;
+        int same = 1;
+        for (int k = 0; k < fl; k++)
+            if (line[k] != field[k]) same = 0;
+        if (!same) continue;
+        int v = fl;
+        while (v < len && line[v] == ' ') v++;
+        int o = 0;
+        while (v + o < len && o < max - 1 && line[v + o] != '\r') {
+            dst[o] = line[v + o]; o++;
+        }
+        dst[o] = 0;
+        return;
+    }
+}
+static void url_join(char *dst, int max, const char *base,
+                     const char *path) {
+    int n = 0;
+    while (base[n] && n < max - 1) { dst[n] = base[n]; n++; }
+    const char *p = path;
+    while (*p && n < max - 1) dst[n++] = *p++;
+    dst[n] = 0;
+}
+static const char *deb_arch(void) {
+    const char *a = arch_name();
+    if (starts(a, "arm64")) return "arm64";
+    if (starts(a, "arm")) return "armhf";
+    return "amd64";
+}
+#define IDX_BUF_MAX 24576
+static char idx_buf[IDX_BUF_MAX];
+/* Pobierz URL do idx_buf; zwraca dlugosc albo -1, status HTTP. */
+static int fetch_index(const char *url, int *status) {
+    *status = 0;
+    if (starts(url, "https://"))
+        return netstack_https_get(url, idx_buf, IDX_BUF_MAX, status);
+    return netstack_http_get(url, idx_buf, IDX_BUF_MAX, status);
+}
+/* Cache indeksu na JRK: naglowek + wpisy "nazwa wersja zrodlo".
+   Zapis tylko gdy JRK zamontowany; odczyt leniwie przy
+   list/search/show, gdy indeks RAM jest pusty. */
+static void cache_save(void) {
+    if (!fs_jrk_mounted()) return;
+    static char buf[8192];
+    int n = 0;
+    const char *hdr = "# getit cache indeksu sieciowego\n";
+    while (hdr[n] && n < 8100) { buf[n] = hdr[n]; n++; }
+    for (int i = 0; i < remote_count && n < 8000; i++) {
+        const char *parts[3] = { remote_pkgs[i].name,
+                                 remote_pkgs[i].version,
+                                 remote_pkgs[i].source };
+        for (int k = 0; k < 3; k++) {
+            const char *s = parts[k];
+            while (*s && n < 8100) buf[n++] = *s++;
+            if (n < 8100) buf[n++] = k < 2 ? ' ' : '\n';
+        }
+    }
+    buf[n] = 0;
+    if (fs_jrk_write("/mnt/jrk/getit-cache.txt", buf) >= 0)
+        kputs("Cache indeksu zapisany: /mnt/jrk/getit-cache.txt\n");
+}
+static void cache_load(void) {
+    if (cache_loaded || remote_count > 0) return;
+    cache_loaded = 1;
+    if (!fs_jrk_mounted()) return;
+    static char buf[8192];
+    int len = fs_jrk_read("/mnt/jrk/getit-cache.txt", buf,
+                          (int)sizeof(buf));
+    if (len <= 0) return;
+    const char *p = buf;
+    while (*p && remote_count < MAX_REMOTE) {
+        const char *line = p;
+        while (*p && *p != '\n') p++;
+        int llen = (int)(p - line);
+        if (*p == '\n') p++;
+        if (llen <= 0 || line[0] == '#') continue;
+        struct remote_pkg *r = &remote_pkgs[remote_count];
+        for (int k = 0; k < (int)sizeof(*r); k++)
+            ((unsigned char *)r)[k] = 0;
+        char *dst[3] = { r->name, r->version, r->source };
+        int maxs[3] = { 40, 32, 24 };
+        int f = 0, o = 0;
+        for (int i = 0; i < llen && f < 3; i++) {
+            if (line[i] == ' ') { dst[f][o] = 0; f++; o = 0; continue; }
+            if (o < maxs[f] - 1) dst[f][o++] = line[i];
+        }
+        if (f < 3) dst[f][o] = 0;
+        if (r->name[0] && r->version[0]) remote_count++;
+    }
+    if (remote_count > 0) {
+        index_updated = 1;
+        refresh_net_versions();
+    }
+}
 
 /* ---------- komendy getit ---------- */
 
@@ -336,37 +686,171 @@ static void getit_help(void) {
     kputs("  getit upgrade [pakiet]- aktualizacja newest-wins (sudo)\n");
     kputs("  getit gui             - lista programow GUI (programy)\n");
     kputs("  getit sources         - zrodla instalacji (sources.list)\n");
+    kputs("  getit sources add <nazwa> <url> [suite] [komponenty]\n");
+    kputs("                        - dodaj zrodlo apt (sudo)\n");
+    kputs("  getit sources remove <nazwa> - usun zrodlo (sudo)\n");
     kputs("  getit drivers         - sterowniki 3rd party (producenci)\n");
     kputs("  getit install <plik.deb> - instalator .deb (sudo)\n");
     kputs("  apt = alias getit (apt install ./plik.deb)\n");
     kputs("  dpkg -i/-l/-r/--info/--example - pakiety .deb\n");
-    kputs("Uwaga: repozytorium jest wbudowane w kernel; pobieranie\n");
-    kputs("pakietow przez stack TCP/IP to kolejny etap.\n");
-    kputs("w kernel, a zainstalowane pakiety trzymane sa w RAM\n");
-    kputs("i znikaja po reboot.\n");
+    kputs("update pobiera indeksy InRelease/Packages ze zrodel apt\n");
+    kputs("przez HTTP/HTTPS (cache: /mnt/jrk/getit-cache.txt).\n");
+    kputs("Zawartosci .deb ze zdalnego repo system nie pobiera\n");
+    kputs("(skompresowane, obca architektura); pakiety wbudowane\n");
+    kputs("aktywuja sie w RAM i znikaja po reboot.\n");
 }
 
 static void print_pkg_line(struct package *p) {
-    kputs(p->installed ? (p->upgraded ? "[aktualny]      "
-                                      : "[aktualizacja]  ")
+    kputs(p->installed ? (pkg_has_update(p)
+                                      ? "[aktualizacja]  "
+                                      : "[aktualny]      ")
                        : "[dostepny]      ");
     kputs(p->name);
     kputs(" ");
-    kputs(p->installed && p->upgraded ? p->update_version : p->version);
-    if (p->installed && !p->upgraded) {
-        kputs(" -> "); kputs(p->update_version);
+    kputs(pkg_installed_version(p));
+    if (p->installed && pkg_has_update(p)) {
+        kputs(" -> "); kputs(pkg_effective_update(p));
+        if (p->net_version[0] &&
+            streq(pkg_effective_update(p), p->net_version))
+            kputs(" (indeks sieciowy)");
     }
     kputs(" - ");
     kputs(p->desc);
     kputs("\n");
 }
+static void print_remote_line(struct remote_pkg *r) {
+    kputs("[indeks "); kputs(r->source); kputs("] ");
+    kputs(r->name); kputs(" "); kputs(r->version);
+    if (r->desc[0]) { kputs(" - "); kputs(r->desc); }
+    kputs("\n");
+}
 
+/* apt/getit update: indeks wbudowany + pobranie indeksow
+   ze zrodel apt przez HTTP/HTTPS. Blad jednego zrodla nie
+   kasuje pozostalych; wszystko audytowane. */
 static void do_update(void) {
+    if (security_lockdown_active()) {
+        kputs("getit: tryb lockdown - update zablokowany\n");
+        security_event("getit update: ODMOWA (lockdown)");
+        return;
+    }
     index_updated = 1;
-    kputs("Pobieranie indeksu pakietow... (repo wbudowane w kernel)\n");
-    kputs("Czytanie list pakietow... Gotowe. Pakietow w repo: ");
+    remote_count = 0;
+    cache_loaded = 1;
+    kputs("Pobieranie indeksu pakietow...\n");
+    kputs("  armanios (wbudowane): pakietow ");
     putnum(NPKG);
     kputs("\n");
+    int have_net = netstack_ensure();
+    int ok_sources = 0, fail_sources = 0;
+    for (int i = 0; i < MAX_SOURCES; i++) {
+        struct source *s = &sources[i];
+        if (!s->used || s->kind == SRC_BUILTIN) continue;
+        if (s->kind == SRC_WEB) {
+            kputs("  "); kputs(s->name);
+            kputs(": pominieto (strona producenta, nie repo APT)\n");
+            continue;
+        }
+        s->fetched = 1;
+        s->last_status = 0;
+        s->last_pkgs = 0;
+        s->last_bytes = 0;
+        if (!have_net) {
+            kputs("  "); kputs(s->name);
+            kputs(": BLAD brak sieci (DHCP nieudane)\n");
+            fail_sources++;
+            continue;
+        }
+        /* InRelease, a przy 404 Release */
+        char url[256], path[160];
+        int status = 0;
+        url_join(path, 160, "/dists/", s->suite);
+        url_join(path, 160, path, "/InRelease");
+        url_join(url, 256, s->url, path);
+        int n = fetch_index(url, &status);
+        if (n < 0 || status == 404) {
+            url_join(path, 160, "/dists/", s->suite);
+            url_join(path, 160, path, "/Release");
+            url_join(url, 256, s->url, path);
+            n = fetch_index(url, &status);
+        }
+        if (n < 0 || status != 200) {
+            kputs("  "); kputs(s->name);
+            kputs(": BLAD pobierania Release (HTTP ");
+            putnum(status);
+            kputs(") "); kputs(url); kputs("\n");
+            s->last_status = status;
+            fail_sources++;
+            security_event("getit update: blad zrodla apt (Release)");
+            continue;
+        }
+        char suite_name[64], date[64];
+        release_field(idx_buf, "Codename:", suite_name, 64);
+        if (!suite_name[0])
+            release_field(idx_buf, "Suite:", suite_name, 64);
+        release_field(idx_buf, "Date:", date, 64);
+        kputs("  "); kputs(s->name); kputs(": Release OK");
+        if (suite_name[0]) { kputs(" ("); kputs(suite_name); kputs(")"); }
+        if (date[0]) { kputs(", "); kputs(date); }
+        kputs("\n");
+        /* Packages per komponent */
+        int src_pkgs = 0, src_bytes = 0, truncated = 0;
+        const char *comp = s->components;
+        while (*comp) {
+            char cname[32];
+            int m = 0;
+            while (comp[m] && comp[m] != ' ' && m < 31) {
+                cname[m] = comp[m]; m++;
+            }
+            cname[m] = 0;
+            comp += m;
+            while (*comp == ' ') comp++;
+            if (!cname[0]) continue;
+            url_join(path, 160, "/dists/", s->suite);
+            url_join(path, 160, path, "/");
+            url_join(path, 160, path, cname);
+            url_join(path, 160, path, "/binary-");
+            url_join(path, 160, path, deb_arch());
+            url_join(path, 160, path, "/Packages");
+            url_join(url, 256, s->url, path);
+            status = 0;
+            n = fetch_index(url, &status);
+            if (n < 0 || status != 200) {
+                kputs("    "); kputs(cname);
+                kputs(": BLAD Packages (HTTP ");
+                putnum(status); kputs(")\n");
+                continue;
+            }
+            if (n >= IDX_BUF_MAX - 1) truncated = 1;
+            src_bytes += n;
+            int before = remote_count;
+            parse_packages(idx_buf, s->name);
+            src_pkgs += remote_count - before;
+            s->last_status = status;
+        }
+        s->last_pkgs = src_pkgs;
+        s->last_bytes = src_bytes;
+        if (src_bytes > 0) ok_sources++;
+        else fail_sources++;
+        kputs("    pakietow w indeksie: ");
+        putnum(src_pkgs);
+        kputs(" ("); putnum(src_bytes); kputs(" B");
+        if (truncated)
+            kputs(", indeks wiekszy niz bufor - sparsowano poczatek");
+        kputs(")\n");
+    }
+    refresh_net_versions();
+    cache_save();
+    kputs("Czytanie list pakietow... Gotowe. Pakietow wbudowanych: ");
+    putnum(NPKG);
+    kputs(", w indeksie sieciowym: ");
+    putnum(remote_count);
+    kputs(" (zrodla apt OK: ");
+    putnum(ok_sources);
+    kputs(", bledy: ");
+    putnum(fail_sources);
+    kputs(")\n");
+    security_event("getit update: indeksy zrodel apt pobrane");
 }
 
 static void do_install(struct package *p, int depth) {
@@ -401,6 +885,7 @@ static void do_install(struct package *p, int depth) {
     kputs(p->version);
     kputs(")...\n");
     p->installed = 1; p->upgraded = 0;
+    src_copy(p->installed_version, p->version, 32);
     kputs("Gotowe. Nowa komenda w shellu: ");
     kputs(p->command);
     kputs("\n");
@@ -430,7 +915,7 @@ static void do_remove(struct package *p) {
             return;
         }
     }
-    p->installed = 0; p->upgraded = 0;
+    p->installed = 0; p->upgraded = 0; p->installed_version[0] = 0;
     kputs("Usunieto ");
     kputs(p->name);
     kputs(". Komenda ");
@@ -895,6 +1380,71 @@ int getit_handle(const char *line) {
 
     if (!*rest || streq(rest, "help")) { getit_help(); return 1; }
     if (streq(rest, "sources")) { getit_print_sources(); return 1; }
+    if (starts(rest, "sources add ")) {
+        /* sources add <nazwa> <url> [suite] [komponenty...] */
+        char name[24], url[128], suite[32], comps[64];
+        name[0] = url[0] = suite[0] = comps[0] = 0;
+        const char *p = rest + 12;
+        char *dsts[3] = { name, url, suite };
+        int maxs[3] = { 24, 128, 32 };
+        for (int f = 0; f < 3 && *p; f++) {
+            int o = 0;
+            while (*p && *p != ' ') {
+                if (o < maxs[f] - 1) dsts[f][o++] = *p;
+                p++;
+            }
+            dsts[f][o] = 0;
+            while (*p == ' ') p++;
+        }
+        src_copy(comps, p, 64);
+        if (!name[0] || !url[0]) {
+            kputs("uzycie: sudo getit sources add <nazwa> <url> "
+                  "[suite] [komponenty]\n");
+            return 1;
+        }
+        if (security_lockdown_active()) {
+            kputs("getit: tryb lockdown - zrodla zablokowane\n");
+            security_event("getit sources add: ODMOWA (lockdown)");
+            return 1;
+        }
+        if (add_source_full(name, url, suite, comps)) {
+            struct source *s = find_source(name);
+            kputs("Dodano zrodlo "); kputs(name); kputs(": ");
+            kputs(s->url);
+            if (s->kind == SRC_APT) {
+                kputs(" "); kputs(s->suite);
+                kputs(" "); kputs(s->components);
+                kputs(" (apt, pobierze je getit update)");
+            } else kputs(" (strona producenta)");
+            kputs("\n");
+            security_event("getit sources add: dodano zrodlo");
+        } else {
+            kputs("getit: zrodlo juz istnieje albo brak miejsca: ");
+            kputs(name); kputs("\n");
+        }
+        return 1;
+    }
+    if (starts(rest, "sources remove ")) {
+        const char *name = rest + 15;
+        struct source *s = find_source(name);
+        if (!s) {
+            kputs("getit: brak zrodla: "); kputs(name); kputs("\n");
+            return 1;
+        }
+        if (s->kind == SRC_BUILTIN) {
+            kputs("getit: zrodla wbudowanego nie da sie usunac\n");
+            return 1;
+        }
+        if (security_lockdown_active()) {
+            kputs("getit: tryb lockdown - zrodla zablokowane\n");
+            security_event("getit sources remove: ODMOWA (lockdown)");
+            return 1;
+        }
+        s->used = 0;
+        kputs("Usunieto zrodlo "); kputs(name); kputs("\n");
+        security_event("getit sources remove: usunieto zrodlo");
+        return 1;
+    }
     if (streq(rest, "drivers") || streq(rest, "drivers 3rdparty")) {
         kputs("Sterowniki 3rd party - producenci i zrodla instalacji:\n");
         for (int i = 0; i < getit_thirdparty_count(); i++) {
@@ -904,24 +1454,46 @@ int getit_handle(const char *line) {
             kputs("\n");
         }
         kputs("Wybor podczas instalacji: installer drivers; "
-              "pobieranie bez sieci = stub.\n");
+              "strony producentow nie sa repo APT, getit update "
+              "pobiera indeksy tylko ze zrodel apt.\n");
         return 1;
     }
     if (streq(rest, "update")) { do_update(); return 1; }
     if (streq(rest, "list")) {
+        cache_load();
         if (!index_updated)
             kputs("(indeks nie odswiezony - wpisz 'getit update')\n");
         for (int i = 0; i < NPKG; i++) print_pkg_line(&repo[i]);
+        int remote_only = 0;
+        for (int i = 0; i < remote_count; i++)
+            if (!find_pkg(remote_pkgs[i].name)) remote_only++;
+        if (remote_only) {
+            kputs("Pakiety z indeksu sieciowego (");
+            putnum(remote_only);
+            kputs(", bez wbudowanego odpowiednika):\n");
+            for (int i = 0; i < remote_count; i++)
+                if (!find_pkg(remote_pkgs[i].name))
+                    print_remote_line(&remote_pkgs[i]);
+        }
         kputs("Pakiety .deb zainstalowane:\n");
         deb_list_installed();
         return 1;
     }
     if (starts(rest, "search ")) {
+        cache_load();
         const char *q = rest + 7;
         int found = 0;
         for (int i = 0; i < NPKG; i++) {
             if (contains(repo[i].name, q) || contains(repo[i].desc, q)) {
                 print_pkg_line(&repo[i]);
+                found++;
+            }
+        }
+        for (int i = 0; i < remote_count; i++) {
+            if (find_pkg(remote_pkgs[i].name)) continue;
+            if (contains(remote_pkgs[i].name, q) ||
+                contains(remote_pkgs[i].desc, q)) {
+                print_remote_line(&remote_pkgs[i]);
                 found++;
             }
         }
@@ -938,10 +1510,29 @@ int getit_handle(const char *line) {
             kputs("Description: "); kputs(dp->desc); kputs("\n");
             return 1;
         }
+        cache_load();
         struct package *p = find_pkg(rest + 5);
-        if (!p) { kputs("E: Nie znaleziono pakietu: "); kputs(rest + 5); kputs("\n"); return 1; }
+        if (!p) {
+            struct remote_pkg *r = find_remote(rest + 5);
+            if (!r) { kputs("E: Nie znaleziono pakietu: "); kputs(rest + 5); kputs("\n"); return 1; }
+            kputs("Package: "); kputs(r->name); kputs("\n");
+            kputs("Version: "); kputs(r->version); kputs("\n");
+            kputs("Status: tylko indeks sieciowy (zrodlo ");
+            kputs(r->source); kputs("), niezainstalowany\n");
+            if (r->filename[0]) {
+                kputs("Filename: "); kputs(r->filename); kputs("\n");
+            }
+            kputs("Description: "); kputs(r->desc); kputs("\n");
+            kputs("Instalacja zawartosci .deb ze zdalnego repo "
+                  "niedostepna (skompresowana, obca architektura).\n");
+            return 1;
+        }
         kputs("Package: "); kputs(p->name); kputs("\n");
-        kputs("Version: "); kputs(p->version); kputs("\n");
+        kputs("Version: "); kputs(pkg_installed_version(p)); kputs("\n");
+        if (p->net_version[0]) {
+            kputs("Version (indeks sieciowy): ");
+            kputs(p->net_version); kputs("\n");
+        }
         kputs("Status: "); kputs(p->installed ? "zainstalowany (RAM)" : "niezainstalowany"); kputs("\n");
         kputs("Komenda: "); kputs(p->command); kputs("\n");
         if (p->depends) { kputs("Depends: "); kputs(p->depends); kputs("\n"); }
@@ -951,8 +1542,24 @@ int getit_handle(const char *line) {
     if (starts(rest, "install ")) {
         if (ends_with(rest + 8, ".deb"))
             return deb_install_file(rest + 8);
+        cache_load();
         struct package *p = find_pkg(rest + 8);
-        if (!p) { kputs("E: Nie znaleziono pakietu: "); kputs(rest + 8); kputs("\n"); return 1; }
+        if (!p) {
+            struct remote_pkg *r = find_remote(rest + 8);
+            if (r) {
+                kputs("E: "); kputs(r->name); kputs(" ");
+                kputs(r->version);
+                kputs(" jest tylko w indeksie sieciowym (zrodlo ");
+                kputs(r->source);
+                kputs("). Instalacja zawartosci .deb ze zdalnego "
+                      "repo niedostepna: pakiety sa skompresowane "
+                      "i na obca architekture.\n");
+                security_event("getit install: pakiet tylko "
+                               "z indeksu sieciowego, odmowa");
+                return 1;
+            }
+            kputs("E: Nie znaleziono pakietu: "); kputs(rest + 8); kputs("\n"); return 1;
+        }
         if (!index_updated)
             kputs("(indeks nie odswiezony - najpierw 'getit update')\n");
         do_install(p, 0);
@@ -978,16 +1585,23 @@ int getit_handle(const char *line) {
                 continue;
             }
             any = 1;
-            if (p->upgraded) {
-                kputs(p->name); kputs(" "); kputs(p->update_version);
+            if (!pkg_has_update(p)) {
+                kputs(p->name); kputs(" ");
+                kputs(pkg_installed_version(p));
                 kputs(" juz najnowszy (newest-wins, bez dublowania)\n");
             } else {
                 kputs("Aktualizowanie "); kputs(p->name);
-                kputs(" "); kputs(p->version);
-                kputs(" -> "); kputs(p->update_version); kputs("...\n");
+                kputs(" "); kputs(pkg_installed_version(p));
+                kputs(" -> "); kputs(pkg_effective_update(p));
+                if (p->net_version[0] &&
+                    streq(pkg_effective_update(p), p->net_version))
+                    kputs(" (indeks sieciowy)");
+                kputs("...\n");
+                src_copy(p->installed_version,
+                         pkg_effective_update(p), 32);
                 p->upgraded = 1;
                 kputs("Gotowe: "); kputs(p->name); kputs(" ");
-                kputs(p->update_version); kputs("\n");
+                kputs(pkg_installed_version(p)); kputs("\n");
                 security_event("getit upgrade: zaktualizowano pakiet");
             }
         }
@@ -1075,11 +1689,12 @@ int getit_pkg_count(void) { return NPKG; }
 const char *getit_pkg_name(int i) { return repo[i].name; }
 const char *getit_pkg_desc(int i) { return repo[i].desc; }
 const char *getit_pkg_installed_version(int i) {
-    return repo[i].installed && repo[i].upgraded
-           ? repo[i].update_version : repo[i].version;
+    return pkg_installed_version(&repo[i]);
 }
 const char *getit_pkg_update_version(int i) {
-    return repo[i].update_version;
+    return pkg_effective_update(&repo[i]);
 }
 int getit_pkg_installed(int i) { return repo[i].installed; }
-int getit_pkg_upgraded(int i) { return repo[i].upgraded; }
+int getit_pkg_upgraded(int i) {
+    return repo[i].installed && !pkg_has_update(&repo[i]);
+}

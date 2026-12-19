@@ -10,6 +10,7 @@
 #include "netstack.h"
 #include "tornet.h"
 #include "persist.h"
+#include "selinux.h"
 
 typedef unsigned int u32; typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -373,6 +374,7 @@ static int jrk_ls(const char *path){
     return 1;
 }
 static int jrk_cat(const char *path){
+    if(!selinux_file_check(path,"read"))return 1;
     if(!starts(path,"/mnt/jrk/"))return 0;
     if(crypto_locked()){kputs("cat: system zablokowany (crypto lock) - JRK niedostepny\n");return 1;}
     if(!jrk_mounted){kputs("cat: /mnt/jrk nie zamontowany\n");return 1;}
@@ -390,6 +392,7 @@ static int jrk_cat(const char *path){
     return 1;
 }
 static int jrk_write(const char *path,const char *text,int is_dir){
+    if(!selinux_file_check(path,"write"))return 1;
     if(crypto_locked()){kputs("jrk: system zablokowany (crypto lock)\n");return 1;}
     if(!jrk_mounted){kputs("jrk: nie zamontowany (sudo mount /dev/ram0 /mnt/jrk)\n");return 1;}
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
@@ -422,6 +425,7 @@ static int jrk_write(const char *path,const char *text,int is_dir){
 
 
 int fs_jrk_read(const char *path,char *buf,int max){
+    if(!selinux_file_check(path,"read"))return -1;
     if(crypto_locked())return -1;
     if(!jrk_mounted||!starts(path,"/mnt/jrk/"))return -1;
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
@@ -435,6 +439,7 @@ int fs_jrk_read(const char *path,char *buf,int max){
     buf[n]=0; return n;
 }
 int fs_jrk_write(const char *path,const char *text){
+    if(!selinux_file_check(path,"write"))return -1;
     if(crypto_locked())return -1;
     if(!jrk_mounted)return -1;
     /* cichy zapis dla Pythona (bez komunikatu zapisz:) */
@@ -460,6 +465,7 @@ int fs_jrk_write(const char *path,const char *text){
     inode_save(idx,&in); fs_jrk_sync(); return (int)size;
 }
 int fs_jrk_list(const char *path,char names[][32],int max){
+    if(!selinux_file_check(path,"search"))return -1;
     if(!jrk_mounted)return -1;
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
     if(parent==-2)return -1;
@@ -489,6 +495,7 @@ int fs_jrk_flags(const char *path){
     return in.flags;
 }
 int fs_jrk_set_exec(const char *path,int on){
+    if(!selinux_file_check(path,"setattr"))return -1;
     if(!jrk_mounted||!starts(path,"/mnt/jrk/"))return -1;
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
     int idx=parent>=0?find_inode(name,parent):-1;
@@ -499,6 +506,7 @@ int fs_jrk_set_exec(const char *path,int on){
     inode_save(idx,&in); fs_jrk_sync(); return in.flags;
 }
 int fs_jrk_write_bin(const char *path,const unsigned char *data,int len){
+    if(!selinux_file_check(path,"write"))return -1;
     if(crypto_locked()||!jrk_mounted||len<0)return -1;
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
     if(parent<0||!name[0])return -1;
@@ -523,6 +531,7 @@ int fs_jrk_write_bin(const char *path,const unsigned char *data,int len){
 }
 
 int fs_jrk_read_bin(const char *path,unsigned char *buf,int max){
+    if(!selinux_file_check(path,"read"))return -1;
     if(crypto_locked()||!jrk_mounted||!starts(path,"/mnt/jrk/"))return -1;
     char name[32];int parent=split_jrk_path(path,name,sizeof(name));
     int idx=parent>=0?find_inode(name,parent):-1;
@@ -1317,6 +1326,7 @@ int fs_handle(const char *line){
     if(starts(line,"touch /mnt/jrk/"))return jrk_write(line+6,"",0);
     if(starts(line,"mkdir /mnt/jrk/"))return jrk_write(line+6,"",1);
     if(starts(line,"rm /mnt/jrk/")){
+        if(!selinux_file_check(line+3,"unlink"))return 1;
         char name[32];int parent=split_jrk_path(line+3,name,sizeof(name));
         int idx=parent>=0?find_inode(name,parent):-1;
         if(idx<0){kputs("rm: brak pliku na JRK\n");return 1;}

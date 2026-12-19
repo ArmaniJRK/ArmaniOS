@@ -41,6 +41,8 @@
 #include "rufus.h"
 #include "amd.h"
 #include "persist.h"
+#include "cython.h"
+#include "selinux.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -126,6 +128,7 @@ static void print_help(void) {
     kputs("  ps/kill/taskmgr - menedzer zadan GUI z opcja [Kill proces]; devmgr - urzadzenia\n");
     kputs("  net transport http|https|tor - transport sieciowy\n");
     kputs("  sudo tor start|stop, tor status|catalog|circuit - daemon Tor (SOCKS5 127.0.0.1:9050)\n");
+    kputs("  cython plik.c [-o plik.py] - tlumaczenie C na Python (alias c2py; cython sample|test)\n");
     kputs("  python [-c kod|plik.py] - natywny Python (biblioteki math/os/sys/json/armanios)\n");
     kputs("  window close|minimize|maximize|restore - przyciski okien [X][_][[]]\n");
     kputs("  aircrack-ng/ettercap/wifite - audyt wlasnej sieci (obrona)\n");
@@ -149,12 +152,14 @@ static void print_help(void) {
     kputs("  remmina/putty - zdalny pulpit i SSH GUI; usb-modeswitch/macchanger/adb\n");
     kputs("  sound/alsamixer/aplay - dzwiek AC97/HDA/PC speaker; hardware - wykryty sprzet\n");
     kputs("  startup-sound on|off|play|status - glos Armaniego przy starcie (domyslnie wlaczony)\n");
+    kputs("  shutdown-sound on|off|play|status - glos sowy przy zamykaniu (domyslnie wlaczony)\n");
     kputs("  persist status|save|load - trwalosc po instalacji (konta/ustawienia/agenci na JRK)\n");
+    kputs("  sestatus/getenforce/setenforce/chcon/restorecon - SELinux MAC targeted (ls -Z, id -Z, ps -Z)\n");
     kputs("  useradd/userdel - konta (zainstalowany: zapisywane na JRK)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
-    kputs("  halt         - zatrzymaj CPU\n");
-    kputs("  reboot       - zresetuj maszyne\n");
+    kputs("  halt/shutdown - zatrzymaj CPU (przedtem sowa, shutdown-sound)\n");
+    kputs("  reboot       - zresetuj maszyne (przedtem sowa)\n");
 }
 
 #define LINE_MAX 128
@@ -171,9 +176,11 @@ int shell_execute_raw(const char *line) {
        w kontekscie agenta musza miescic sie w jego uprawnieniach */
     if (!agent_api_gate(line)) return 1;
     if (!users_authorize(line)) return 1;
+    if (!selinux_check_command(line)) return 1;
     /* kontrolki GUI przed handlerami programow: 'brave gui
        dropdown' to menu, nie adres; bramki powyzej obowiazuja */
     if (desktop_gui_handle(line)) return 1;
+    if (selinux_handle(line)) return 1;
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;
@@ -184,16 +191,19 @@ int shell_execute_raw(const char *line) {
     if (tornet_handle(line)) return 1;
     if (libs_handle(line)) return 1;
     if (vt_handle(line)) return 1;
+    if (cython_handle(line)) return 1;
     if (streq(line, "help")) { print_help(); return 1; }
     if (streq(line, "info")) { print_info(); return 1; }
     if (starts(line, "echo ")) { kputs(line + 5); kputs("\n"); return 1; }
     if (streq(line, "echo")) { kputs("\n"); return 1; }
-    if (streq(line, "halt")) {
+    if (streq(line, "halt") || streq(line, "shutdown")) {
+        drivers_shutdown_sound_before_power(line);
         kputs("Zatrzymuje CPU. Czesc!\n");
         arch_halt();
         return 1;
     }
     if (streq(line, "reboot")) {
+        drivers_shutdown_sound_before_power("reboot");
         kputs("Reset maszyny...\n");
         arch_reboot();
         return 1;
@@ -255,6 +265,7 @@ void kernel_main(void) {
     agents_init();
     security_init();
     users_init();
+    selinux_init();
     ssh_init();
     crypto_init();
     persist_boot();  /* zainstalowany JRK: konta/ustawienia/agenci */
@@ -273,6 +284,7 @@ void kernel_main(void) {
             if (c < 0) c = input_poll_char();
             if (c < 0) {
                 drivers_startup_sound_poll();
+                drivers_shutdown_sound_poll();
                 int mx, my;
                 if (input_mouse_click(&mx, &my))
                     desktop_mouse_click(mx, my);

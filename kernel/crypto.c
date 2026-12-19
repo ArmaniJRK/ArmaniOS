@@ -326,6 +326,9 @@ int crypto_handle(const char*line){
         sha256(sys_key,32,verifier);
         fs_jrk_set_crypto_verifier(verifier); /* trwaly weryfikator */
         wipe(old_key,32);wipe(new_key,32);
+        /* Klucze SSH agentow w agenci.cfg sa dodatkowo zawiniete
+           kluczem crypto: przepisz konfiguracje nowym kluczem. */
+        persist_save();
         kputs("crypto: haslo szyfrowania zmienione, dane JRK "
               "przeszyfrowane nowym kluczem\n");
         security_event("crypto: zmiana hasla szyfrowania");

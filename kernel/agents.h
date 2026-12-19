@@ -7,7 +7,8 @@
    - serial  : zewnetrzny agent AI przez konsole szeregowa
                (protokol tekstowy/JSON "@agent ..."), domyslnie
                wylaczony - czlowiek wlacza: agents enable serial,
-   - network : agent sieciowy (interfejs zarezerwowany, brak sieci),
+   - network : agent sieciowy (transport HTTP/HTTPS do dostawcy,
+               wlaczany przez czlowieka),
    - script  : skrypty administracyjne w RAM.
    Role: agent-admin / agent-operator / agent-obserwator, lista
    dozwolonych komend per rola, log audytu, czlowiek moze odwolac
@@ -81,6 +82,23 @@ void agents_gui_dropdown_option(int i, char *value, int vmax,
 int agents_chess_list(char names[][24], int max);
 int agents_chess_info(const char *name, int *enabled, int *can_read);
 void agents_chess_audit(const char *name, const char *result);
+/* Klucze SSH agentow (6.2): kazdy agent ma wlasna pare
+   Ed25519 (ssh-ed25519). Publiczny i odcisk SHA256 sa jawne
+   (agents ssh list|show), seed prywatny zyje tylko w RAM
+   albo zaszyfrowany w agenci.cfg na JRK (dodatkowe szyfrowanie
+   kluczem crypto; cat konfiguracji nie pokazuje seeda).
+   Regen tylko czlowiek/root (sudo agents ssh regen), audyt. */
+int agents_ssh_ensure_all(void);
+int agents_ssh_export_get(int i, char *name, int nmax,
+                          unsigned *generation, unsigned *created,
+                          unsigned char public_key[32],
+                          unsigned char wrapped_seed[32]);
+int agents_ssh_import(const char *name, unsigned generation,
+                      unsigned created,
+                      const unsigned char public_key[32],
+                      const unsigned char wrapped_seed[32]);
+void agents_ssh_mark_saved(void);
+
 /* Trwalosc agentow (5.4): eksport/import rejestru agentow
    i wybranego dostawcy/modelu (bez kluczy API) dla persist.c. */
 int agents_export_count(void);

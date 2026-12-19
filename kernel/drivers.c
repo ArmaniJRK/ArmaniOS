@@ -2295,10 +2295,12 @@ static void startup_sound_stop(void) {
     }
     startup_playing = 0;
 }
+static void shutdown_sound_stop(void);  /* wspolny BDL AC97 */
 static int startup_sound_play(void) {
     if (!STARTUP_VOICE_PRESENT || !STARTUP_VOICE_SAMPLES) return 0;
     if (g_sound.muted || g_sound.volume == 0) return 0;
     startup_sound_stop();
+    shutdown_sound_stop();
     if (!ac97_init_pcm()) return 0;
     voice_pred = 0; voice_index = 0;
     voice_decoded = 0; voice_s0 = 0; voice_s1 = 0;
@@ -2468,6 +2470,210 @@ static int startup_sound_handle(const char *line) {
     kputs("uzycie: startup-sound on|off|play|stop|status\n");
     return 1;
 }
+
+/* ---------- dzwiek zamykania: glos sowy (6.5) ----------
+   Syntezowane pohukiwanie (hu-hu): dwa tony 392 i 349 Hz
+   z obwiednia attack/release i lekka druga harmoniczna,
+   48 kHz stereo przez AC97 DMA (jak glos startowy, wspolny
+   BDL - odtwarzanie jednego zatrzymuje drugie). Domyslnie
+   wlaczony; shutdown-sound on|off|play|stop|status, mute
+   respektowany, ustawienie trwale na JRK (persist.c).
+   play/on graja w tle (poll z petli glownej, stop dziala),
+   a halt/shutdown/reboot czekaja na koniec DMA z timeoutem,
+   zeby sowa zdazyla pohukac przed zatrzymaniem/resetem.
+   Bez AC97 (ARM/ARM64) komenda dziala i uczciwie raportuje
+   brak urzadzenia - nic nie udaje dzwieku. */
+static int shutdown_enabled = 1;
+int drivers_shutdown_sound_enabled(void) { return shutdown_enabled; }
+void drivers_shutdown_sound_set_enabled(int on) {
+    shutdown_enabled = on ? 1 : 0;
+}
+static int shutdown_playing;
+static int shutdown_finished;
+#ifdef ARCH_X86_64
+#define OWL_FRAMES 43200            /* 0,9 s przy 48 kHz */
+static short owl_samples[OWL_FRAMES * 2]
+    __attribute__((aligned(16)));
+/* Sinus przyblizony parabola: x w -1000..1000 (faza trojkata),
+   wynik -1000..1000; miekki ton bez libm. */
+static int owl_wave(int t, int freq) {
+    int phase = (t * freq) % 48000;
+    int tri = phase < 24000 ? phase : 48000 - phase;
+    int x = (tri - 12000) * 1000 / 12000;
+    return x * (3000 - x * x / 1000) / 2000;
+}
+static void owl_render(void) {
+    int amp = g_sound.volume * 110; /* jak ton testowy AC97 */
+    for (int f = 0; f < OWL_FRAMES; f++) {
+        int t, len, freq;
+        if (f < 14400) {            /* pierwsze hu: 0,30 s */
+            t = f; len = 14400; freq = 392;
+        } else if (f < 21600) {     /* pauza 0,15 s */
+            owl_samples[f * 2] = 0;
+            owl_samples[f * 2 + 1] = 0;
+            continue;
+        } else {                    /* drugie hu: 0,45 s, nizej */
+            t = f - 21600; len = 21600; freq = 349;
+        }
+        int env = 1000;             /* obwiednia w promilach */
+        if (t < 2400) env = t * 1000 / 2400;
+        if (len - t < 4800) env = (len - t) * 1000 / 4800;
+        int y = (owl_wave(t, freq) * 4 +
+                 owl_wave(t, freq * 2)) / 5;
+        short v = (short)((amp * y / 1000) * env / 1000);
+        owl_samples[f * 2] = v;
+        owl_samples[f * 2 + 1] = v;
+    }
+}
+static void shutdown_sound_stop(void) {
+    if (shutdown_playing && (g_sound.bar1 & 1)) {
+        u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+        outb(nabm + 0x1B, 0x00);
+    }
+    shutdown_playing = 0;
+}
+static int shutdown_sound_play(void) {
+    if (g_sound.muted || g_sound.volume == 0) return 0;
+    startup_sound_stop();
+    shutdown_sound_stop();
+    if (!ac97_init_pcm()) return 0;
+    owl_render();
+    for (int i = 0; i < 32; i++) {
+        ac97_bdl[i].addr = 0; ac97_bdl[i].len = 0; ac97_bdl[i].flags = 0;
+    }
+    /* 3 bufory po 0,30 s: len wpisu BDL to probki 16-bit,
+       calosc (86400) nie zmiescilaby sie w u16. */
+    for (int bd = 0; bd < 3; bd++) {
+        ac97_bdl[bd].addr = (u32)(unsigned long)
+            &owl_samples[bd * 14400 * 2];
+        ac97_bdl[bd].len = 14400 * 2;
+        ac97_bdl[bd].flags = 0x8000;    /* IOC */
+    }
+    shutdown_finished = 0;
+    shutdown_playing = 1;
+    voice_dma_start(2);
+    return 1;
+}
+void drivers_shutdown_sound_poll(void) {
+    if (!shutdown_playing) return;
+    if (!shutdown_enabled || g_sound.muted || g_sound.volume == 0) {
+        shutdown_sound_stop();
+        return;
+    }
+    if (!(g_sound.bar1 & 1)) { shutdown_playing = 0; return; }
+    u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+    if (inw(nabm + 0x16) & 0x0001) {    /* DCH: koniec DMA */
+        shutdown_playing = 0;
+        shutdown_finished = 1;
+        outb(nabm + 0x1B, 0x00);
+    }
+}
+#else
+static void shutdown_sound_stop(void) { shutdown_playing = 0; }
+static int shutdown_sound_play(void) { return 0; }
+void drivers_shutdown_sound_poll(void) { }
+#endif
+void drivers_shutdown_sound_before_power(const char *what) {
+    if (!shutdown_enabled) {
+        kputs("shutdown-sound: wylaczony - sowa milczy przed ");
+        kputs(what); kputs(" (shutdown-sound on wlaczy)\n");
+        return;
+    }
+    if (g_sound.muted || g_sound.volume == 0) {
+        kputs("shutdown-sound: wyciszenie (mute) - sowa milczy "
+              "przed ");
+        kputs(what); kputs("\n");
+        return;
+    }
+    if (!shutdown_sound_play()) {
+        kputs("shutdown-sound: brak AC97 na tej architekturze - "
+              "sowa nie pohuka przed ");
+        kputs(what); kputs(" (uczciwie, nic nie gra)\n");
+        return;
+    }
+    kputs("shutdown-sound: sowa pohukuje przed ");
+    kputs(what);
+    kputs(" (AC97, 392+349 Hz)...\n");
+    /* Czekamy na koniec DMA (0,9 s), ale z timeoutem: zawieszona
+       karta nie moze zablokowac zamykania systemu. */
+    unsigned long long t0 = drivers_net_ms();
+    unsigned guard = 0;
+    while (shutdown_playing && guard++ < 200000000u &&
+           drivers_net_ms() - t0 < 3000)
+        drivers_shutdown_sound_poll();
+    if (shutdown_finished) {
+        kputs("shutdown-sound: pohukiwanie zakonczone "
+              "(DMA AC97), zamykam system\n");
+    } else {
+        shutdown_sound_stop();
+        kputs("shutdown-sound: DMA AC97 nie potwierdzilo konca "
+              "(timeout) - zamykam system mimo to\n");
+    }
+}
+static void shutdown_sound_status(void) {
+    kputs("shutdown-sound: ");
+    kputs(shutdown_enabled ? "wlaczony" : "wylaczony");
+    kputs(", domyslnie wlaczony przy zamykaniu\n");
+    kputs("  dzwiek: syntezowane pohukiwanie sowy (hu-hu), "
+          "392+349 Hz z obwiednia, 0,9 s, AC97 48 kHz\n");
+    kputs("  urzadzenie: ");
+    if (g_sound.present && streq(g_sound.kind, "AC97"))
+        kputs("AC97 obecne\n");
+    else
+        kputs("brak AC97 na tej architekturze - komenda dziala, "
+              "ale nic nie gra (uczciwie)\n");
+    kputs("  stan: ");
+    if (shutdown_playing) kputs("pohukiwanie przez AC97\n");
+    else if (shutdown_finished) kputs("zakonczone\n");
+    else kputs("nie gra\n");
+    kputs("  gra przed halt/shutdown/reboot; mute: sound mute\n");
+    kputs("  komendy: shutdown-sound on|off|play|stop|status\n");
+}
+static int shutdown_sound_handle(const char *line) {
+    if (!streq(line, "shutdown-sound") &&
+        !starts(line, "shutdown-sound ")) return 0;
+    const char *arg = line + 14;
+    while (*arg == ' ') arg++;
+    if (!*arg || streq(arg, "status")) {
+        shutdown_sound_status();
+        return 1;
+    }
+    if (streq(arg, "on")) {
+        shutdown_enabled = 1; persist_save();
+        if (!shutdown_playing && shutdown_sound_play())
+            kputs("shutdown-sound: wlaczony i sowa pohukuje\n");
+        else
+            kputs("shutdown-sound: wlaczony (przy zamykaniu; "
+                  "brak AC97/wyciszenie = cisza)\n");
+        return 1;
+    }
+    if (streq(arg, "off")) {
+        shutdown_enabled = 0; persist_save();
+        shutdown_sound_stop();
+        kputs("shutdown-sound: wylaczony i zatrzymany\n");
+        return 1;
+    }
+    if (streq(arg, "play")) {
+        shutdown_enabled = 1; persist_save();
+        if (shutdown_sound_play())
+            kputs("shutdown-sound: sowa pohukuje przez AC97 "
+                  "(392+349 Hz)\n");
+        else
+            kputs("shutdown-sound: nie gra (brak AC97 albo "
+                  "wyciszenie - uczciwie)\n");
+        return 1;
+    }
+    if (streq(arg, "stop")) {
+        shutdown_sound_stop();
+        kputs(shutdown_enabled ?
+              "shutdown-sound: zatrzymany (nadal wlaczony "
+              "przy zamykaniu)\n" :
+              "shutdown-sound: zatrzymany (i wylaczony)\n");
+        return 1;
+    }
+    kputs("uzycie: shutdown-sound on|off|play|stop|status\n");
+    return 1;
+}
 static void sound_status(void) {
     kputs("sound: ");
     if (g_sound.present) {
@@ -2516,6 +2722,7 @@ static int parse_small_int(const char *s) {
 }
 static int sound_handle(const char *line) {
     if (startup_sound_handle(line)) return 1;
+    if (shutdown_sound_handle(line)) return 1;
     if (streq(line, "sound") || streq(line, "sound status") ||
         streq(line, "aplay") || streq(line, "aplay -l") ||
         streq(line, "alsamixer")) {

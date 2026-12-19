@@ -927,7 +927,7 @@ int lib_ssl_https_get(const char *url, char *out, int max,
 }
 const char *lib_ssl_version(void) {
     return "TLS 1.3 (X25519+ChaCha20-Poly1305, certyfikat "
-           "niezweryfikowany - brak CA)";
+           "weryfikowany do roota CA - cacerts)";
 }
 int lib_usb_present(char *name, int max) {
     struct usb_info info;
@@ -1030,16 +1030,17 @@ static const struct sys_lib sys_libs[] = {
       "TLS 1.3 klient: HTTPS GET",
       "lib_ssl_https_get/lib_ssl_version; Python: ssl",
       "tylko TLS 1.3 X25519+ChaCha20-Poly1305, certyfikat "
-      "NIEZWERYFIKOWANY (brak CA), tylko GET bez naglowkow" },
+      "weryfikowany do roota CA (32 rooty, cacerts; bez CRL/OCSP), "
+      "tylko GET bez naglowkow" },
     { "libtor", "1.0",
       "daemon Tor + tornet: lokalny SOCKS5, katalog przekaznikow, obwod guard/middle/exit, .onion v3",
       "tordaemon_connect/tor_socks5_connect/tornet_http_get; komendy tor/tornet; Python: armanios.tornet",
       "kernel nie implementuje komorek Tor (ntor/CREATE2); prawdziwy obwod przez upstream SOCKS5, bez upstream CONNECT odrzucane" },
     { "libusb", "1.0",
-      "wykrywanie kontrolera USB (na sterownikach kernela)",
-      "lib_usb_present; komendy lsusb/usb-modeswitch/adb/pendrive",
-      "tylko wykrycie kontrolera; transfery mass-storage przez "
-      "pendrive, brak ogolnych transferow bulk/control" },
+      "USB: host UHCI z enumeracja i hubami, status portow EHCI/xHCI",
+      "lib_usb_present; komendy lsusb/usb/usb-modeswitch/adb/pendrive",
+      "enumeracja UHCI i klasy urzadzen; transfery EHCI/xHCI i "
+      "ogolne bulk/control: brak, mass-storage przez pendrive" },
     { "libaudio", "1.0",
       "dzwiek: karta AC97/HDA/PC speaker, glosnosc, wyciszenie",
       "lib_audio_info/lib_audio_set_volume; komendy sound/aplay",
@@ -1077,6 +1078,10 @@ static const struct sys_lib sys_libs[] = {
       "rejestr zgodnosci HIP/ROCm dla programow AMD",
       "libs show libhip; amd-gpu status",
       "tylko rejestr: runtime HIP/ROCm i obliczenia GPU niedostepne" },
+    { "libselinux", "3.12",
+      "SELinux MAC targeted: konteksty, polityka, AVC, booleany, etykiety plikow",
+      "selinux_current_context/selinux_path_context/selinux_file_check; komendy sestatus/getenforce/setenforce/chcon/restorecon/getsebool/setsebool/semanage/ausearch; Python: armanios.selinux",
+      "silnik natywny ArmaniOS zgodny z interfejsem userspace 3.12; bez binarnej polityki Linux i xattr JRK, etykiety w rejestrze+system.cfg" },
     { "libagent", "1.0",
       "biblioteki agentow AI: dziedziny zarzadzania + systemowe",
       "lib_agent_run/lib_agent_current; Python: armanios.* "

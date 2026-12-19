@@ -12,7 +12,13 @@
 #include "agentlib.h"
 #include "persist.h"
 #include "netstack.h"
+#include "libs.h"
+#include "drivers.h"
+#include "crypto.h"
+#include "fs.h"
+#include "ed25519.h"
 
+typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
@@ -142,7 +148,7 @@ static void cmd_sandbox(void) {
     cmd_vm();
     kputs("Tryb sandbox ArmaniOS:\n");
     kputs("  praca w RAM (live), bez instalacji\n");
-    kputs("  dysk: tylko identyfikacja (ATA/virtio), brak filesystemu\n");
+    kputs("  dysk: ATA/virtio, JRK i wykrywanie FS (live: RAM)\n");
     kputs("  siec: TCP/IP + TLS 1.3 (agent network wlaczany przez czlowieka)\n");
     kputs("  pakiety getit i skrypty agentow: RAM, znikaja po reboot\n");
     kputs("  agenci zewnetrzni: domyslnie wylaczeni, wlacza czlowiek\n");
@@ -174,7 +180,7 @@ enum perm {
     PERM_GETIT = 2,     /* getit install/remove/update + pakiety */
     PERM_NET = 4,       /* zarzadzanie siecia (net up/down) */
     PERM_DISKS = 8,     /* dyski: odczyt + Disk Director op/apply/undo/gui +/- */
-    PERM_POWER = 16,    /* halt/reboot */
+    PERM_POWER = 16,    /* halt/shutdown/reboot */
     PERM_SECURITY = 32, /* security/lockdown/update */
     PERM_AGENTS = 64,   /* zarzadzanie agentami: NIGDY dla agenta */
     PERM_CODE = 128,    /* edytowanie/poprawianie kodu (kod/code) */
@@ -199,7 +205,7 @@ static const struct perm_def perm_defs[] = {
     { "getit",    PERM_GETIT,    "getit install/remove" },
     { "siec",     PERM_NET,      "zarzadzanie siecia" },
     { "dyski",    PERM_DISKS,    "dyski: odczyt i operacje Disk Director (op/apply)" },
-    { "power",    PERM_POWER,    "halt/reboot" },
+    { "power",    PERM_POWER,    "halt/shutdown/reboot" },
     { "secur",    PERM_SECURITY, "security/lockdown" },
     { "kod",      PERM_CODE,     "edytowanie i poprawianie kodu" },
     { "biblioteki", PERM_LIBS,   "dodawanie nowych bibliotek" },
@@ -217,6 +223,16 @@ struct agent {
     unsigned perms;
     int used;
     int builtin;
+    /* Klucz SSH Ed25519 tego agenta (6.2). Seed prywatny:
+       tylko RAM albo zaszyfrowany w agenci.cfg na JRK;
+       nigdy nie wypisywany ani logowany. */
+    u8 ssh_seed[32];
+    u8 ssh_pub[32];
+    char ssh_fingerprint[56];   /* SHA256:<base64 bez paddingu> */
+    unsigned ssh_generation;
+    unsigned ssh_created;       /* epoch RTC/NTP albo uptime */
+    int ssh_ready;
+    int ssh_saved;              /* kopia zaszyfrowana na JRK */
 };
 /* Wbudowani agenci AI: wszystkich osiem na raz (wybor Armaniego).
    local=operator regulowy, biblioteczny, python, serial, dostawca,
@@ -225,25 +241,25 @@ struct agent {
    (audyt), zarzadzanie agentami tylko czlowiek/root. */
 static struct agent agents[MAX_AGENTS] = {
     { "local",   "local",   "wbudowany operator regulowy (w kernelu)",
-      1, ROLE_OPERATOR, 0, 1, 1 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "serial",  "serial",  "zewnetrzny AI przez konsole szeregowa",
-      0, ROLE_OPERATOR, 0, 1, 1 },
+      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "network", "network", "sieciowy: transport HTTP/HTTPS do dostawcy AI",
-      0, ROLE_OPERATOR, 0, 1, 1 },
+      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "script",  "script",  "skrypty administracyjne w RAM",
-      1, ROLE_OPERATOR, 0, 1, 1 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "biblioteczny", "library", "biblioteki armanios/agentlib",
-      1, ROLE_OPERATOR, 0, 1, 1 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "python",  "python",  "skryptowy Python (modul armanios)",
-      1, ROLE_OPERATOR, 0, 1, 1 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "dostawca", "provider", "dostawca AI (transport: agent network)",
-      1, ROLE_OBSERVER, 0, 1, 1 },
+      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "administrator", "admin", "administrator (pelne uprawnienia)",
-      1, ROLE_ADMIN, 0, 1, 1 },
+      1, ROLE_ADMIN, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "obserwator", "observer", "tylko odczyt statusu i logow",
-      1, ROLE_OBSERVER, 0, 1, 1 },
+      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
     { "instalacyjny", "installer", "pomoc instalatora (potwierdza czlowiek)",
-      1, ROLE_OPERATOR, 0, 1, 1 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
 };
 #define AG_LOCAL 0
 #define AG_SERIAL 1
@@ -277,6 +293,12 @@ static void audit(const char *agent, int role, const char *cmd,
     line[n] = 0;
     audit_count++;
 }
+
+/* Klucze SSH agentow: implementacja nizej (po agents_help). */
+static void agent_ssh_assign(struct agent *ag, unsigned generation);
+static int agent_ssh_ensure(struct agent *ag);
+static void agent_ssh_wipe(struct agent *ag);
+static const char *agent_ssh_storage(struct agent *ag);
 
 /* Klasyfikacja komendy: uprawnienie szczegolowe potrzebne do
    wykonania. 0 = tylko czlowiek (zarzadzanie agentami, su/sudo).
@@ -312,6 +334,15 @@ static unsigned cmd_perm(const char *line) {
             streq(d, "acronis") || starts(d, "acronis "))
             return PERM_DISKS;
     }
+    /* Klucze SSH agentow: regen tylko czlowiek/root (jak
+       zarzadzanie agentami), test podpisu wymaga security,
+       lista/pokaz klucza publicznego to odczyt. */
+    if (starts(line, "setenforce") || starts(line, "chcon") ||
+        starts(line, "restorecon") || starts(line, "setsebool") ||
+        starts(line, "selinux config") ||
+        starts(line, "selinux relabel")) return 0;
+    if (starts(line, "agents ssh regen")) return 0;
+    if (starts(line, "agents ssh test")) return PERM_SECURITY;
     if (starts(line, "agents enable") || starts(line, "agents disable") ||
         starts(line, "agents revoke") || starts(line, "agents add") ||
         starts(line, "agents remove") || starts(line, "agents delete") ||
@@ -361,9 +392,11 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "ustawienia jezyk ") ||
         starts(line, "settings language "))
         return 0;  /* zarzadzanie agentami, konta, gra: tylko czlowiek */
-    if (streq(line, "halt") || streq(line, "reboot"))
+    if (streq(line, "halt") || streq(line, "shutdown") ||
+        streq(line, "reboot"))
         return PERM_POWER;
-    if (starts(line, "security") || starts(line, "update") ||
+    if (starts(line, "ausearch") ||
+        starts(line, "security") || starts(line, "update") ||
         starts(line, "sshd") || starts(line, "ssh-keygen") ||
         starts(line, "hashcat") || starts(line, "john") ||
         streq(line, "vt") || starts(line, "vt ") ||
@@ -377,15 +410,21 @@ static unsigned cmd_perm(const char *line) {
     if (starts(line, "libs add") || starts(line, "libs remove") ||
         starts(line, "libs dodaj") || starts(line, "libs usun"))
         return PERM_LIBS;
-    if (starts(line, "kod ") || streq(line, "kod") ||
+    if (((starts(line, "cython ") || starts(line, "c2py ")) &&
+         (lib_strstr(line, " -o ") || lib_strstr(line, " --output "))) ||
+        starts(line, "kod ") || streq(line, "kod") ||
         starts(line, "code ") || streq(line, "code") ||
         starts(line, "zapisz ") || starts(line, "nano ") ||
         starts(line, "msedit ") || starts(line, "atom "))
         return PERM_CODE;
     if (starts(line, "getit install") || starts(line, "getit remove") ||
-        starts(line, "getit upgrade") ||
+        starts(line, "getit upgrade") || streq(line, "getit update") ||
+        starts(line, "getit sources add") ||
+        starts(line, "getit sources remove") ||
         starts(line, "apt install") || starts(line, "apt remove") ||
-        starts(line, "apt upgrade"))
+        starts(line, "apt upgrade") || streq(line, "apt update") ||
+        starts(line, "apt sources add") ||
+        starts(line, "apt sources remove"))
         return PERM_GETIT;
     /* daemon Tor: start/stop/upstream tylko czlowiek sudo
        (agent odrzucany takze w tordaemon.c) */
@@ -906,6 +945,11 @@ static void agents_list_filter(int f) {
         for (int n = slen(role_name(a->role)); n < 18; n++) kputs(" ");
         kputs(a->builtin ? "[wbudowany] " : "[dodany] ");
         kputs(perms); kputs("\n");
+        if (a->ssh_ready) {
+            kputs("   ssh-ed25519 "); kputs(a->ssh_fingerprint);
+            kputs(" gen="); kputnum(a->ssh_generation);
+            kputs(" "); kputs(agent_ssh_storage(a)); kputs("\n");
+        }
     }
     if (!shown) kputs("   (brak agentow dla tego filtra)\n");
     kputs("GUI: agents gui [filtr] | zaznacz: agents select <nazwa>\n");
@@ -943,6 +987,24 @@ int agents_gui_lines(char lines[][72], int max_lines) {
         scat(l, st.selected_role, 72);
         scat(l, st.selected_builtin ? " [wbudowany]" : " [dodany]",
              72);
+        i++;
+    }
+    if (i < max_lines) {
+        struct agent *sel = gui_selected_agent();
+        char *l = lines[i]; l[0] = 0;
+        scat(l, "SSH: ", 72);
+        if (sel && sel->ssh_ready) {
+            scat(l, sel->ssh_fingerprint, 72);
+            scat(l, " gen=", 72);
+            char nb[12]; int nn = 0;
+            unsigned gv = sel->ssh_generation;
+            char rev[12]; int rn = 0;
+            if (!gv) rev[rn++] = '0';
+            while (gv) { rev[rn++] = (char)('0' + gv % 10); gv /= 10; }
+            while (rn) nb[nn++] = rev[--rn];
+            nb[nn] = 0;
+            scat(l, nb, 72);
+        } else scat(l, "(brak klucza)", 72);
         i++;
     }
     if (i < max_lines) {
@@ -1101,6 +1163,459 @@ static void agents_help(void) {
     kputs("agents network status|probe <host> [port]|ask <tekst> - transport\n");
     kputs("agents endpoint <url>   - endpoint dostawcy (root/sudo)\n");
     kputs("agents learn status|raport|reset - samonauka agentow (szachy, wagi TD)\n");
+    kputs("agents ssh list         - klucze SSH Ed25519 wszystkich agentow\n");
+    kputs("agents ssh show [nazwa] - klucz publiczny i odcisk agenta\n");
+    kputs("agents ssh pubkey [nazwa] - sama linia klucza publicznego\n");
+    kputs("agents ssh authorized   - klucze publiczne (authorized_keys)\n");
+    kputs("agents ssh test [nazwa|all] - test podpisu Ed25519 (security)\n");
+    kputs("agents ssh regen <nazwa|all> - nowa para kluczy (sudo, czlowiek)\n");
+}
+
+/* ================= klucze SSH agentow (Ed25519) =================
+   Kazdy agent ma wlasna pare kluczy ssh-ed25519. Klucz
+   publiczny w formacie OpenSSH i odcisk SHA256 sa jawne;
+   seed prywatny nigdy nie jest wypisywany ani logowany -
+   zyje w RAM, a po persist_save takze zaszyfrowany w
+   agenci.cfg na JRK (szyfrowanie JRK + dodatkowe zawiniecie
+   kluczem crypto, wiec cat agenci.cfg seeda nie pokazuje). */
+static void ssh_wipe_bytes(u8 *p, int n) {
+    for (int i = 0; i < n; i++) p[i] = 0;
+}
+static int agent_ssh_blob(const u8 pub[32], u8 blob[51]) {
+    /* format OpenSSH: string "ssh-ed25519", string klucz */
+    blob[0] = 0; blob[1] = 0; blob[2] = 0; blob[3] = 11;
+    const char *type = "ssh-ed25519";
+    for (int i = 0; i < 11; i++) blob[4 + i] = (u8)type[i];
+    blob[15] = 0; blob[16] = 0; blob[17] = 0; blob[18] = 32;
+    for (int i = 0; i < 32; i++) blob[19 + i] = pub[i];
+    return 51;
+}
+static void agent_ssh_fingerprint_compute(struct agent *ag) {
+    u8 blob[51], digest[32];
+    int n = agent_ssh_blob(ag->ssh_pub, blob);
+    lib_sha256(blob, n, digest);
+    char b64[48];
+    lib_base64_encode(digest, 32, b64, sizeof(b64));
+    int len = slen(b64);
+    while (len > 0 && b64[len - 1] == '=') b64[--len] = 0;
+    ag->ssh_fingerprint[0] = 0;
+    scat(ag->ssh_fingerprint, "SHA256:", sizeof(ag->ssh_fingerprint));
+    scat(ag->ssh_fingerprint, b64, sizeof(ag->ssh_fingerprint));
+    ssh_wipe_bytes(digest, sizeof(digest));
+}
+static void agent_ssh_pubkey_line(struct agent *ag, char *dst, int max) {
+    u8 blob[51];
+    int n = agent_ssh_blob(ag->ssh_pub, blob);
+    char b64[80];
+    lib_base64_encode(blob, n, b64, sizeof(b64));
+    dst[0] = 0;
+    scat(dst, "ssh-ed25519 ", max);
+    scat(dst, b64, max);
+    scat(dst, " ", max);
+    scat(dst, ag->name, max);
+    scat(dst, "@armanios", max);
+}
+static const char *agent_ssh_storage(struct agent *ag) {
+    if (!ag->ssh_ready) return "brak klucza";
+    if (ag->ssh_saved && fs_jrk_persistent())
+        return "JRK dysk (szyfrowany)";
+    if (ag->ssh_saved && fs_jrk_mounted())
+        return "JRK RAM (szyfrowany)";
+    if (ag->ssh_saved)
+        return "JRK (szyfrowany, niezamontowany)";
+    return "RAM (live)";
+}
+static u64 ssh_entropy_counter;
+#ifdef ARCH_X86_64
+static int ssh_rdrand64(u64 *out) {
+    u32 a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    if (!((c >> 30) & 1)) return 0;      /* CPUID.1:ECX RDRAND */
+    for (int tries = 0; tries < 10; tries++) {
+        u64 v;
+        unsigned char ok;
+        __asm__ volatile("rdrand %0; setc %1"
+                         : "=r"(v), "=qm"(ok));
+        if (ok) { *out = v; return 1; }
+    }
+    return 0;
+}
+#endif
+static void agent_ssh_random_seed(struct agent *ag,
+                                  unsigned generation,
+                                  u8 seed[32]) {
+    /* Pula entropii: RDRAND (x86_64, gdy jest), RTC/NTP,
+       uptime/ms, MAC i liczniki sieci, nazwa/rodzaj agenta,
+       generacja, licznik i poprzedni seed przy regen.
+       Bez sprzetowego RNG seed jest tylko tak nieprzewidywalny,
+       jak te zrodla - raportujemy to w README/help. */
+    u8 pool[256];
+    int n = 0;
+    const char *domain = "ArmaniOS agent SSH Ed25519 v1";
+    for (int i = 0; domain[i] && n < 240; i++) pool[n++] = (u8)domain[i];
+    for (int i = 0; ag->name[i] && n < 240; i++)
+        pool[n++] = (u8)ag->name[i];
+    for (int i = 0; ag->kind[i] && n < 240; i++)
+        pool[n++] = (u8)ag->kind[i];
+    u64 vals[8];
+    unsigned epoch = 0;
+    drivers_utc_epoch(&epoch);
+    struct net_info ni;
+    drivers_net_info(&ni);
+    unsigned long long rx = 0, tx = 0;
+    drivers_net_stats(&rx, &tx);
+    vals[0] = generation;
+    vals[1] = ++ssh_entropy_counter;
+    vals[2] = drivers_uptime_seconds();
+    vals[3] = drivers_net_ms();
+    vals[4] = epoch;
+    vals[5] = rx;
+    vals[6] = tx;
+    vals[7] = (u64)audit_count;
+    for (int k = 0; k < 8; k++)
+        for (int i = 0; i < 8 && n < 248; i++)
+            pool[n++] = (u8)(vals[k] >> (8 * i));
+    if (ni.mac_valid)
+        for (int i = 0; i < 6 && n < 248; i++) pool[n++] = ni.mac[i];
+    const char *cpu = drivers_cpu_name();
+    if (cpu)
+        for (int i = 0; cpu[i] && n < 248; i++) pool[n++] = (u8)cpu[i];
+    if (ag->ssh_ready)
+        for (int i = 0; i < 32 && n < 256; i++)
+            pool[n++] = ag->ssh_seed[i];
+#ifdef ARCH_X86_64
+    for (int k = 0; k < 4; k++) {
+        u64 v;
+        if (!ssh_rdrand64(&v)) break;
+        for (int i = 0; i < 8; i++) {
+            if (n < 256) pool[n++] = (u8)(v >> (8 * i));
+            else pool[(k * 8 + i) % 256] ^= (u8)(v >> (8 * i));
+        }
+    }
+#endif
+    lib_sha256(pool, n, seed);
+    ssh_wipe_bytes(pool, sizeof(pool));
+    /* seed zerowy albo rowny poprzedniemu: domieszaj licznik */
+    int all_zero = 1, same_old = ag->ssh_ready;
+    for (int i = 0; i < 32; i++) {
+        if (seed[i]) all_zero = 0;
+        if (seed[i] != ag->ssh_seed[i]) same_old = 0;
+    }
+    if (all_zero || same_old) {
+        u8 again[40];
+        for (int i = 0; i < 32; i++) again[i] = seed[i];
+        u64 c = ++ssh_entropy_counter;
+        for (int i = 0; i < 8; i++) again[32 + i] = (u8)(c >> (8 * i));
+        lib_sha256(again, sizeof(again), seed);
+        ssh_wipe_bytes(again, sizeof(again));
+    }
+}
+static void agent_ssh_assign(struct agent *ag, unsigned generation) {
+    u8 seed[32];
+    agent_ssh_random_seed(ag, generation, seed);
+    ssh_wipe_bytes(ag->ssh_seed, 32);
+    for (int i = 0; i < 32; i++) ag->ssh_seed[i] = seed[i];
+    ssh_wipe_bytes(seed, sizeof(seed));
+    ed25519_public_key(ag->ssh_seed, ag->ssh_pub);
+    agent_ssh_fingerprint_compute(ag);
+    ag->ssh_generation = generation ? generation : 1;
+    unsigned epoch = 0;
+    if (drivers_utc_epoch(&epoch) && epoch > 1000000000u)
+        ag->ssh_created = epoch;
+    else
+        ag->ssh_created = (unsigned)drivers_uptime_seconds();
+    ag->ssh_ready = 1;
+    ag->ssh_saved = 0;
+}
+static int agent_ssh_ensure(struct agent *ag) {
+    if (!ag || !ag->used || ag->ssh_ready) return 0;
+    agent_ssh_assign(ag, ag->ssh_generation ? ag->ssh_generation + 1 : 1);
+    audit(ag->name, ag->role, "agents ssh assign", "OK (Ed25519)");
+    return 1;
+}
+static void agent_ssh_wipe(struct agent *ag) {
+    ssh_wipe_bytes(ag->ssh_seed, 32);
+    ssh_wipe_bytes(ag->ssh_pub, 32);
+    ag->ssh_fingerprint[0] = 0;
+    ag->ssh_generation = 0;
+    ag->ssh_created = 0;
+    ag->ssh_ready = 0;
+    ag->ssh_saved = 0;
+}
+int agents_ssh_ensure_all(void) {
+    int repaired = 0;
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used) repaired += agent_ssh_ensure(&agents[i]);
+    if (repaired)
+        security_event("agents ssh: przypisano brakujace klucze Ed25519");
+    return repaired;
+}
+static unsigned agent_ssh_wrap_nonce(struct agent *ag) {
+    unsigned h = 2166136261u;
+    for (int i = 0; ag->name[i]; i++) {
+        h ^= (u8)ag->name[i];
+        h *= 16777619u;
+    }
+    return h ^ (ag->ssh_generation * 2654435761u) ^ 0x53534831u;
+}
+int agents_ssh_export_get(int i, char *name, int nmax,
+                          unsigned *generation, unsigned *created,
+                          unsigned char public_key[32],
+                          unsigned char wrapped_seed[32]) {
+    int seen = 0;
+    for (int k = 0; k < MAX_AGENTS; k++) {
+        struct agent *ag = &agents[k];
+        if (!ag->used) continue;
+        if (seen++ != i) continue;
+        if (!ag->ssh_ready || crypto_locked()) return 0;
+        scpy(name, ag->name, nmax);
+        *generation = ag->ssh_generation;
+        *created = ag->ssh_created;
+        for (int j = 0; j < 32; j++) {
+            public_key[j] = ag->ssh_pub[j];
+            wrapped_seed[j] = ag->ssh_seed[j];
+        }
+        if (!crypto_crypt(wrapped_seed, 32,
+                          agent_ssh_wrap_nonce(ag))) {
+            ssh_wipe_bytes(wrapped_seed, 32);
+            return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+int agents_ssh_import(const char *name, unsigned generation,
+                      unsigned created,
+                      const unsigned char public_key[32],
+                      const unsigned char wrapped_seed[32]) {
+    struct agent *ag = find_agent(name);
+    if (!ag || crypto_locked()) return 0;
+    u8 seed[32], pub[32];
+    for (int i = 0; i < 32; i++) seed[i] = wrapped_seed[i];
+    unsigned saved_generation = ag->ssh_generation;
+    ag->ssh_generation = generation;
+    if (!crypto_crypt(seed, 32, agent_ssh_wrap_nonce(ag))) {
+        ag->ssh_generation = saved_generation;
+        ssh_wipe_bytes(seed, sizeof(seed));
+        return 0;
+    }
+    ed25519_public_key(seed, pub);
+    int ok = 1;
+    for (int i = 0; i < 32; i++)
+        if (pub[i] != public_key[i]) ok = 0;
+    if (!ok) {
+        ag->ssh_generation = generation;
+        agent_ssh_wipe(ag);
+        ag->ssh_generation = generation;
+        (void)saved_generation;
+        ssh_wipe_bytes(seed, sizeof(seed));
+        audit(ag->name, ag->role, "agents ssh import",
+              "ODMOWA (klucz prywatny nie pasuje do publicznego)");
+        security_event("agents ssh: odrzucono klucz z JRK "
+                       "(niezgodny seed/publiczny)");
+        return 0;
+    }
+    ssh_wipe_bytes(ag->ssh_seed, 32);
+    for (int i = 0; i < 32; i++) {
+        ag->ssh_seed[i] = seed[i];
+        ag->ssh_pub[i] = pub[i];
+    }
+    ssh_wipe_bytes(seed, sizeof(seed));
+    ag->ssh_generation = generation ? generation : 1;
+    ag->ssh_created = created;
+    agent_ssh_fingerprint_compute(ag);
+    ag->ssh_ready = 1;
+    ag->ssh_saved = 1;
+    audit(ag->name, ag->role, "agents ssh import", "OK (JRK)");
+    return 1;
+}
+void agents_ssh_mark_saved(void) {
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used && agents[i].ssh_ready)
+            agents[i].ssh_saved = 1;
+}
+static void agent_ssh_show(struct agent *ag) {
+    char line[160];
+    agent_ssh_pubkey_line(ag, line, sizeof(line));
+    kputs("agent "); kputs(ag->name);
+    kputs(ag->enabled ? " [ON] " : " [off] ");
+    kputs(role_name(ag->role));
+    kputs("\n  typ: ssh-ed25519, generacja: ");
+    kputnum(ag->ssh_generation);
+    kputs("\n  odcisk: "); kputs(ag->ssh_fingerprint);
+    kputs("\n  klucz publiczny: "); kputs(line);
+    kputs("\n  klucz prywatny: "); kputs(agent_ssh_storage(ag));
+    kputs(" (seed nigdy nie wypisywany)\n");
+    kputs("  utworzony: "); kputnum(ag->ssh_created);
+    kputs(" (epoch RTC/NTP albo uptime)\n");
+}
+static int agent_ssh_test_one(struct agent *ag) {
+    char msg[128];
+    msg[0] = 0;
+    scat(msg, "ArmaniOS agent SSH test ", sizeof(msg));
+    scat(msg, ag->name, sizeof(msg));
+    scat(msg, " ", sizeof(msg));
+    scat(msg, ag->ssh_fingerprint, sizeof(msg));
+    u8 sig[64];
+    ed25519_sign(ag->ssh_seed, (const u8 *)msg, slen(msg), sig);
+    int ok = ed25519_verify(ag->ssh_pub, (const u8 *)msg,
+                            slen(msg), sig);
+    ssh_wipe_bytes(sig, sizeof(sig));
+    audit(ag->name, ag->role, "agents ssh test",
+          ok ? "OK (podpis Ed25519)" : "BLAD podpisu");
+    if (!ok) security_event("agents ssh: test podpisu NIEUDANY");
+    return ok;
+}
+static int agents_ssh_handle(const char *arg) {
+    agents_ssh_ensure_all();
+    if (!arg[0] || streq(arg, "list")) {
+        kputs("Klucze SSH agentow (Ed25519, kazdy agent wlasna para):\n");
+        for (int i = 0; i < MAX_AGENTS; i++) {
+            struct agent *ag = &agents[i];
+            if (!ag->used) continue;
+            kputs("  "); kputs(ag->name);
+            for (int n = slen(ag->name); n < 16; n++) kputs(" ");
+            kputs(ag->enabled ? "[ON]  " : "[off] ");
+            kputs("gen="); kputnum(ag->ssh_generation);
+            kputs(" "); kputs(agent_ssh_storage(ag)); kputs("\n");
+            kputs("    "); kputs(ag->ssh_fingerprint); kputs("\n");
+        }
+        kputs("Pokaz: agents ssh show <nazwa>; nowa para: "
+              "sudo agents ssh regen <nazwa|all>\n");
+        return 1;
+    }
+    if (streq(arg, "authorized") || streq(arg, "authorized_keys")) {
+        for (int i = 0; i < MAX_AGENTS; i++) {
+            struct agent *ag = &agents[i];
+            if (!ag->used) continue;
+            char line[160];
+            agent_ssh_pubkey_line(ag, line, sizeof(line));
+            kputs(line); kputs("\n");
+        }
+        return 1;
+    }
+    if (streq(arg, "show") || starts(arg, "show ") ||
+        streq(arg, "pubkey") || starts(arg, "pubkey ")) {
+        char name[24];
+        const char *rest = arg + (starts(arg, "pubkey") ? 6 : 4);
+        next_word(rest, name, sizeof(name));
+        if (!name[0]) scpy(name, gui_selected, sizeof(name));
+        struct agent *ag = find_agent(name);
+        if (!ag) {
+            kputs("agents ssh: brak agenta '"); kputs(name);
+            kputs("' (agents list)\n");
+            return 1;
+        }
+        agent_ssh_show(ag);
+        return 1;
+    }
+    if (streq(arg, "test") || starts(arg, "test ")) {
+        char name[24];
+        next_word(arg + 4, name, sizeof(name));
+        if (!name[0]) scpy(name, gui_selected, sizeof(name));
+        if (streq(name, "all")) {
+            if (current_agent) {
+                kputs("agents ssh test: agent testuje tylko wlasny "
+                      "klucz (");
+                kputs(current_agent->name); kputs(")\n");
+                int ok = agent_ssh_test_one(current_agent);
+                kputs(ok ? "agents ssh test: OK\n"
+                         : "agents ssh test: BLAD\n");
+                return 1;
+            }
+            int ok = 0, total = 0;
+            for (int i = 0; i < MAX_AGENTS; i++) {
+                if (!agents[i].used) continue;
+                total++;
+                ok += agent_ssh_test_one(&agents[i]);
+            }
+            kputs("agents ssh test all: "); kputnum((u64)ok);
+            kputs("/"); kputnum((u64)total);
+            kputs(" podpisow Ed25519 OK\n");
+            return 1;
+        }
+        struct agent *ag = find_agent(name);
+        if (!ag) {
+            kputs("agents ssh: brak agenta '"); kputs(name);
+            kputs("' (agents list)\n");
+            return 1;
+        }
+        if (current_agent && current_agent != ag) {
+            audit(current_agent->name, current_agent->role,
+                  "agents ssh test", "ODMOWA (cudzy klucz)");
+            kputs("agents ssh test: agent testuje tylko wlasny klucz\n");
+            return 1;
+        }
+        int ok = agent_ssh_test_one(ag);
+        kputs("agents ssh test "); kputs(ag->name);
+        kputs(ok ? ": OK (podpis Ed25519 zweryfikowany)\n"
+                 : ": BLAD podpisu\n");
+        return 1;
+    }
+    if (starts(arg, "regen")) {
+        char name[24];
+        next_word(arg + 5, name, sizeof(name));
+        if (!name[0]) {
+            kputs("uzycie: sudo agents ssh regen <nazwa|all>\n");
+            return 1;
+        }
+        if (current_agent) {
+            audit(current_agent->name, current_agent->role,
+                  "agents ssh regen", "ODMOWA (tylko czlowiek)");
+            security_event("agents ssh regen: ODMOWA (agent)");
+            kputs("agents ssh regen: tylko czlowiek/root (sudo)\n");
+            return 1;
+        }
+        if (security_lockdown_active()) {
+            audit("czlowiek", ROLE_ADMIN, "agents ssh regen",
+                  "ODMOWA (lockdown)");
+            security_event("agents ssh regen: ODMOWA (lockdown)");
+            kputs("agents ssh regen: tryb lockdown - regeneracja "
+                  "kluczy zablokowana\n");
+            return 1;
+        }
+        if (streq(name, "all")) {
+            int total = 0;
+            for (int i = 0; i < MAX_AGENTS; i++) {
+                struct agent *ag = &agents[i];
+                if (!ag->used) continue;
+                agent_ssh_assign(ag, ag->ssh_generation + 1);
+                audit(ag->name, ag->role, "agents ssh regen",
+                      "OK (nowa para Ed25519)");
+                total++;
+            }
+            int saved = persist_save();
+            security_event("agents ssh: zregenerowano klucze "
+                           "wszystkich agentow");
+            kputs("agents ssh regen all: nowa para Ed25519 dla ");
+            kputnum((u64)total); kputs(" agentow, prywatne: ");
+            kputs(saved ? "JRK szyfrowany\n" : "RAM (live)\n");
+            kputs("odciski: agents ssh list\n");
+            return 1;
+        }
+        struct agent *ag = find_agent(name);
+        if (!ag) {
+            kputs("agents ssh: brak agenta '"); kputs(name);
+            kputs("' (agents list)\n");
+            return 1;
+        }
+        agent_ssh_assign(ag, ag->ssh_generation + 1);
+        audit(ag->name, ag->role, "agents ssh regen",
+              "OK (nowa para Ed25519)");
+        int saved = persist_save();
+        security_event("agents ssh: zregenerowano klucz agenta");
+        kputs("agents ssh regen "); kputs(ag->name);
+        kputs(": nowa para Ed25519, generacja ");
+        kputnum(ag->ssh_generation);
+        kputs("\n  odcisk: "); kputs(ag->ssh_fingerprint);
+        kputs("\n  klucz prywatny: ");
+        kputs(saved ? agent_ssh_storage(ag) : "RAM (live)");
+        kputs(" (seed nigdy nie wypisywany)\n");
+        return 1;
+    }
+    kputs("uzycie: agents ssh list|show [nazwa]|authorized|"
+          "test [nazwa|all]|regen <nazwa|all> (regen: sudo)\n");
+    return 1;
 }
 
 /* Walidacja komendy agenta: metaznaki shella i znaki sterujace
@@ -1161,6 +1676,10 @@ static void agents_builtin_list(void) {
         for (int n = slen(role_name(a->role)); n < 18; n++) kputs(" ");
         kputs(a->desc); kputs("\n");
         kputs("      uprawnienia: "); kputs(perms); kputs("\n");
+        if (a->ssh_ready) {
+            kputs("      ssh-ed25519 "); kputs(a->ssh_fingerprint);
+            kputs("\n");
+        }
     }
     kputs("Zadanie przykladowe: agents builtin <nazwa>\n");
     kputs("Zarzadzanie agentami tylko czlowiek/root; kazde zadanie "
@@ -1502,7 +2021,9 @@ int agents_handle(const char *line) {
             return 1;
         }
         audit("czlowiek", ROLE_ADMIN, line, "OK (usuniety)");
-        kputs("agent '"); kputs(ag->name); kputs("' usuniety\n");
+        kputs("agent '"); kputs(ag->name);
+        kputs("' usuniety (klucz SSH skasowany)\n");
+        agent_ssh_wipe(ag);
         ag->used = 0; ag->enabled = 0; ag->perms = 0;
         ag->name[0] = 0; ag->kind[0] = 0;
         persist_save();
@@ -1519,6 +2040,8 @@ int agents_handle(const char *line) {
     }
     if (streq(line, "agents log")) { agents_log(0); return 1; }
     if (starts(line, "agents log ")) { agents_log(line + 11); return 1; }
+    if (streq(line, "agents ssh")) return agents_ssh_handle("");
+    if (starts(line, "agents ssh ")) return agents_ssh_handle(line + 11);
     if (streq(line, "agents gui status")) {
         struct agents_gui_state st; agents_gui_get_state(&st);
         kputs("agents gui: filtr=["); kputs(st.filter);
@@ -1900,12 +2423,17 @@ int agents_handle(const char *line) {
                 agents[i].perms |= PERM_SECURITY;
             agents[i].used = 1;
             agents[i].builtin = 0;
+            agent_ssh_wipe(&agents[i]);
+            agent_ssh_assign(&agents[i], 1);
             scpy(gui_selected, name, sizeof(gui_selected));
             audit("czlowiek", ROLE_ADMIN, line, "OK (dodany, wylaczony)");
+            audit(name, role, "agents ssh assign", "OK (Ed25519)");
             kputs("agent '"); kputs(name); kputs("' dodany (");
             kputs(kind); kputs(", "); kputs(role_name(role));
             kputs("), domyslnie wylaczony - wlacz: agents enable ");
             kputs(name); kputs("\n");
+            kputs("  klucz SSH: "); kputs(agents[i].ssh_fingerprint);
+            kputs(" (prywatny RAM/JRK szyfrowany)\n");
             persist_save();
             return 1;
         }
@@ -2089,12 +2617,23 @@ void agents_init(void) {
         if (agents[i].used && (streq(agents[i].name, "biblioteczny") ||
                                streq(agents[i].name, "python")))
             agents[i].perms |= PERM_GETIT;
+    /* Kazdy agent dostaje wlasna pare kluczy SSH Ed25519;
+       po instalacji persist nadpisze je kluczami z JRK. */
+    int ssh_agents = 0;
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used) {
+            agent_ssh_assign(&agents[i], 1);
+            ssh_agents++;
+        }
     detect_env();
     kputs("vm: "); kputs(env_hypervisor);
     kputs(" ("); kputs(env_detail); kputs(")\n");
     kputs("agents: 8 wbudowanych AI (local/biblioteczny/python/serial/"
           "dostawca/administrator/obserwator/instalacyjny), serial "
           "wylaczony domyslnie; lista: agents builtin; GUI: agents gui\n");
+    kputs("agents ssh: klucze Ed25519 przypisane agentom (");
+    kputnum((u64)ssh_agents);
+    kputs("), prywatne RAM/JRK szyfrowany; lista: agents ssh list\n");
     audit("kernel", ROLE_ADMIN, "agents_init", "OK");
     (void)kputnum;
 }

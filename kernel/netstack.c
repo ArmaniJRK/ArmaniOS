@@ -782,10 +782,14 @@ static int io_recv_cb(void *ctx, u8 *data, int max, int timeout_ms) {
 }
 
 /* ---------- HTTP ---------- */
-static int netstack_http_request(const char *url, const char *method,
-                                 const char *body,
-                                 const char *auth_header,
-                                 char *out, int max, int *status) {
+int netstack_https_get(const char *url, char *out, int max,
+                       int *status);
+static int netstack_http_request_depth(const char *url,
+                                       const char *method,
+                                       const char *body,
+                                       const char *auth_header,
+                                       char *out, int max,
+                                       int *status, int depth) {
     if (status) *status = 0;
     if (!starts(url, "http://")) return -1;
     const char *p = url + 7;
@@ -850,6 +854,35 @@ static int netstack_http_request(const char *url, const char *method,
             s = s * 10 + (tcp_rx[i] - '0');
         *status = s;
     }
+    /* Przekierowania HTTP (np. http.kali.org -> mirror):
+       GET podazamy za Location, max 3 skoki, tez na HTTPS. */
+    if (status && depth < 3 && method[0] == 'G' &&
+        (*status == 301 || *status == 302 || *status == 303 ||
+         *status == 307 || *status == 308)) {
+        static char loc[256];
+        loc[0] = 0;
+        for (int i = 0; i + 9 < tcp_rx_len; i++) {
+            const char *h = (const char *)tcp_rx + i;
+            if ((i == 0 || h[-1] == '\n') &&
+                (starts(h, "Location:") || starts(h, "location:"))) {
+                const char *v = h + 9;
+                while (*v == ' ') v++;
+                int o = 0;
+                while (v[o] && v[o] != '\r' && v[o] != '\n' &&
+                       o < 255) {
+                    loc[o] = v[o]; o++;
+                }
+                loc[o] = 0;
+                break;
+            }
+        }
+        if (starts(loc, "https://"))
+            return netstack_https_get(loc, out, max, status);
+        if (starts(loc, "http://"))
+            return netstack_http_request_depth(loc, method, body,
+                                               auth_header, out, max,
+                                               status, depth + 1);
+    }
     int body_off = 0;
     for (int i = 0; i + 3 < tcp_rx_len; i++)
         if (tcp_rx[i] == '\r' && tcp_rx[i + 1] == '\n' &&
@@ -867,13 +900,14 @@ static int netstack_http_request(const char *url, const char *method,
 }
 
 int netstack_http_get(const char *url, char *out, int max, int *status) {
-    return netstack_http_request(url, "GET", 0, 0, out, max, status);
+    return netstack_http_request_depth(url, "GET", 0, 0, out, max,
+                                       status, 0);
 }
 int netstack_http_post(const char *url, const char *body,
                        const char *auth_header,
                        char *out, int max, int *status) {
-    return netstack_http_request(url, "POST", body, auth_header,
-                                 out, max, status);
+    return netstack_http_request_depth(url, "POST", body, auth_header,
+                                       out, max, status, 0);
 }
 
 /* ---------- HTTPS (TLS 1.3, tls.c) ---------- */

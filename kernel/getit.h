@@ -2,9 +2,11 @@
 #define GETIT_H
 
 /* getit - natywny menedzer pakietow ArmaniOS, wzorowany na APT.
-   Repozytorium jest wbudowane w kernel (brak sieci i dysku),
-   instalacja = aktywacja pakietu w RAM, baza zainstalowanych
-   znika po reboot. */
+   Zrodla sieciowe APT wpiete (6.3): update pobiera indeksy
+   InRelease/Packages przez HTTP/HTTPS, cache na JRK.
+   Pakiety wbudowane aktywuja sie w RAM, baza zainstalowanych
+   znika po reboot; zawartosci .deb ze zdalnego repo system
+   nie pobiera (skompresowane, obca architektura). */
 
 /* Wypisywanie na konsole, implementowane w kernel.c. */
 void kputs(const char *s);
@@ -31,8 +33,8 @@ int getit_each_installed_command(void (*cb)(const char *name));
 void getit_tick(void);
 
 /* Zrodla instalacji getit (jak /etc/apt/sources.list): wbudowane
-   repo + zrodla producentow sterownikow 3rd party dopisywane
-   przez instalator. Bez sieci pobieranie jest stubem uczciwym. */
+   repo, zrodla apt (Kali, dodawane sources add) pobierane przy
+   update oraz strony producentow sterownikow 3rd party. */
 int getit_add_source(const char *name, const char *url);
 void getit_print_sources(void);
 /* Katalog producentow sterownikow 3rd party (instalator). */

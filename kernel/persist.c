@@ -8,6 +8,8 @@
 #include "locale.h"
 #include "crypto.h"
 #include "security.h"
+#include "libs.h"
+#include "selinux.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -91,6 +93,7 @@ static int cfg_finish_write(const char *path) {
 int persist_save(void) {
     if (persist_loading) return 0;
     if (!fs_jrk_mounted() || crypto_locked()) return 0;
+    selinux_internal_set(1);
     /* system.cfg: konta, ustawienia */
     cfg_buf[0] = 0;
     cfg_line("format", "armanios-system-1");
@@ -118,6 +121,7 @@ int persist_save(void) {
         cfg_num("mute", (u64)si.muted);
     }
     cfg_num("startup_sound", (u64)drivers_startup_sound_enabled());
+    cfg_num("shutdown_sound", (u64)drivers_shutdown_sound_enabled());
     cfg_line("brave_homepage", brave_homepage_url());
     cfg_num("brave_shields", (u64)brave_shields_on());
     cfg_num("brave_rewards", (u64)brave_rewards_on());
@@ -128,8 +132,34 @@ int persist_save(void) {
     cfg_line("brave_search", brave_search_engine_name());
     for (int i = 0; i < brave_bookmark_count(); i++)
         cfg_line("brave_bookmark", brave_bookmark_at(i));
-    if (!cfg_finish_write("/mnt/jrk/system.cfg")) return 0;
-    /* agenci.cfg: rejestr agentow + dostawca/model (bez kluczy) */
+    cfg_line("selinux_mode", selinux_config_mode_name());
+    for (int i = 0; i < selinux_boolean_count(); i++) {
+        char name[40]; int on;
+        if (!selinux_boolean_get(i, name, sizeof(name), &on))
+            continue;
+        char line[64]; line[0] = 0;
+        scat(line, name, 64); scat(line, ":", 64);
+        scat(line, on ? "on" : "off", 64);
+        cfg_line("selinux_boolean", line);
+    }
+    for (int i = 0; i < selinux_label_count(); i++) {
+        char path[96], context[80]; int recursive;
+        if (!selinux_label_get(i, path, sizeof(path), context,
+                               sizeof(context), &recursive))
+            continue;
+        char line[192], nb[24]; line[0] = 0;
+        scat(line, path, 192); scat(line, "|", 192);
+        scat(line, context, 192); scat(line, "|", 192);
+        num_str(nb, (u64)recursive); scat(line, nb, 192);
+        cfg_line("selinux_file", line);
+    }
+    if (!cfg_finish_write("/mnt/jrk/system.cfg")) {
+        selinux_internal_set(0);
+        return 0;
+    }
+    /* agenci.cfg: rejestr agentow + klucze SSH Ed25519
+       (publiczny jawny, seed prywatny zawiniety kluczem crypto)
+       + dostawca/model (klucze API nigdy na dysk) */
     cfg_buf[0] = 0;
     cfg_line("format", "armanios-agenci-1");
     for (int i = 0; i < agents_export_count(); i++) {
@@ -149,6 +179,27 @@ int persist_save(void) {
         num_str(nb, (u64)builtin); scat(line, nb, 128);
         cfg_line("agent", line);
     }
+    for (int i = 0; i < agents_export_count(); i++) {
+        char name[24], pub_b64[48], wrapped_b64[48];
+        unsigned generation, created;
+        unsigned char pub[32], wrapped[32];
+        if (!agents_ssh_export_get(i, name, sizeof(name),
+                                   &generation, &created,
+                                   pub, wrapped))
+            continue;
+        lib_base64_encode(pub, 32, pub_b64, sizeof(pub_b64));
+        lib_base64_encode(wrapped, 32, wrapped_b64,
+                          sizeof(wrapped_b64));
+        for (int j = 0; j < 32; j++) wrapped[j] = 0;
+        char line[192], nb[24];
+        line[0] = 0;
+        scat(line, name, 192); scat(line, "|", 192);
+        num_str(nb, generation); scat(line, nb, 192); scat(line, "|", 192);
+        num_str(nb, created); scat(line, nb, 192); scat(line, "|", 192);
+        scat(line, pub_b64, 192); scat(line, "|", 192);
+        scat(line, wrapped_b64, 192);
+        cfg_line("agent_ssh", line);
+    }
     if (agents_provider_id_export()[0]) {
         cfg_line("provider", agents_provider_id_export());
         cfg_line("provider_model", agents_provider_model_export());
@@ -156,8 +207,14 @@ int persist_save(void) {
                  agents_provider_endpoint_export());
     }
     cfg_line("api_keys", "RAM-only-nigdy-na-dysk");
-    if (!cfg_finish_write("/mnt/jrk/agenci.cfg")) return 0;
+    cfg_line("agent_ssh_private", "seed-zawiniety-kluczem-crypto");
+    if (!cfg_finish_write("/mnt/jrk/agenci.cfg")) {
+        selinux_internal_set(0);
+        return 0;
+    }
+    agents_ssh_mark_saved();
     fs_jrk_sync();
+    selinux_internal_set(0);
     return 1;
 }
 
@@ -220,6 +277,7 @@ static int split_fields(char *line, char sep, char *fields[], int maxf) {
 
 int persist_load(void) {
     if (!fs_jrk_mounted() || crypto_locked()) return 0;
+    selinux_internal_set(1);
     static char buf[8192];
     int applied = 0;
     persist_loading = 1;
@@ -254,6 +312,8 @@ int persist_load(void) {
             drivers_sound_set_mute(streq(val, "1"));
         if (cfg_get(buf, "startup_sound", val, sizeof(val)))
             drivers_startup_sound_set_enabled(streq(val, "1"));
+        if (cfg_get(buf, "shutdown_sound", val, sizeof(val)))
+            drivers_shutdown_sound_set_enabled(streq(val, "1"));
         if (cfg_get(buf, "brave_homepage", val, sizeof(val)))
             brave_homepage_set(val);
         {
@@ -282,6 +342,27 @@ int persist_load(void) {
                                   sizeof(bline))) != 0)
                 brave_bookmark_import(bline);
         }
+        if (cfg_get(buf, "selinux_mode", val, sizeof(val)))
+            selinux_import_mode(val);
+        {
+            const char *sf = buf;
+            char sline[224];
+            while ((sf = cfg_next(buf, sf, "selinux_boolean",
+                                  sline, sizeof(sline))) != 0) {
+                char *f[2];
+                if (split_fields(sline, ':', f, 2) == 2)
+                    selinux_boolean_import(f[0],
+                                           streq(f[1], "on"));
+            }
+            sf = buf;
+            while ((sf = cfg_next(buf, sf, "selinux_file",
+                                  sline, sizeof(sline))) != 0) {
+                char *f[3];
+                if (split_fields(sline, '|', f, 3) == 3)
+                    selinux_label_import(f[0], f[1],
+                                         streq(f[2], "1"));
+            }
+        }
         if (cfg_get(buf, "current_user", val, sizeof(val)) &&
             users_exists(val))
             users_set_current(val);
@@ -292,11 +373,12 @@ int persist_load(void) {
               "ustawienia domyslne\n");
         security_event("persist: system.cfg zla suma kontrolna");
     }
+    int ssh_repaired = 0;
     len = fs_jrk_read("/mnt/jrk/agenci.cfg", buf, sizeof(buf));
     if (len > 0 && cfg_verify(buf, len)) {
-        char line[160];
+        char line[224];
         const char *from = buf;
-        int nag = 0;
+        int nag = 0, nssh = 0, ssh_failed = 0;
         while ((from = cfg_next(buf, from, "agent", line,
                                 sizeof(line))) != 0) {
             char *f[6];
@@ -308,6 +390,35 @@ int persist_load(void) {
                                   (unsigned)perms, (int)builtin))
                     nag++;
         }
+        from = buf;
+        while ((from = cfg_next(buf, from, "agent_ssh", line,
+                                sizeof(line))) != 0) {
+            char *f[5];
+            if (split_fields(line, '|', f, 5) != 5) {
+                ssh_failed++;
+                continue;
+            }
+            u64 generation, created;
+            unsigned char pub[32], wrapped[32];
+            if (!parse_u64(f[1], &generation) ||
+                !parse_u64(f[2], &created) ||
+                lib_base64_decode(f[3], pub, sizeof(pub)) != 32 ||
+                lib_base64_decode(f[4], wrapped,
+                                  sizeof(wrapped)) != 32) {
+                ssh_failed++;
+                continue;
+            }
+            if (agents_ssh_import(f[0], (unsigned)generation,
+                                  (unsigned)created, pub, wrapped))
+                nssh++;
+            else
+                ssh_failed++;
+            for (int j = 0; j < 32; j++) wrapped[j] = 0;
+        }
+        ssh_repaired = agents_ssh_ensure_all() + ssh_failed;
+        if (ssh_failed)
+            security_event("persist: czesc kluczy SSH agentow "
+                           "odrzucona/naprawiona");
         char prov[32], model[64];
         if (cfg_get(buf, "provider", prov, sizeof(prov))) {
             model[0] = 0;
@@ -319,14 +430,21 @@ int persist_load(void) {
         }
         char nb[24]; num_str(nb, (u64)nag);
         kputs("persist: agenci.cfg zastosowany (agentow: ");
-        kputs(nb); kputs(", klucze API tylko RAM)\n");
-        applied += nag;
+        kputs(nb); kputs(", klucze SSH: ");
+        num_str(nb, (u64)nssh); kputs(nb);
+        kputs(", klucze API tylko RAM)\n");
+        applied += nag + nssh;
     } else if (len > 0) {
         kputs("persist: agenci.cfg odrzucony (suma kontrolna)\n");
         security_event("persist: agenci.cfg zla suma kontrolna");
     }
     persist_loading = 0;
+    selinux_internal_set(0);
     if (applied) persist_loaded_once = 1;
+    /* Stara konfiguracja bez kluczy SSH albo odrzucony klucz:
+       zapisz naprawiony stan, zeby tozsamosc agentow byla trwala. */
+    if (ssh_repaired && fs_jrk_mounted() && !crypto_locked())
+        persist_save();
     return applied > 0;
 }
 
@@ -375,9 +493,9 @@ static void persist_status(void) {
               "ustawienia/agenci przezywaja reboot\n");
     }
     kputs("  pliki: /mnt/jrk/system.cfg (konta+hashe, jezyk, "
-          "klawiatura, strefa, tapeta, dzwiek),\n");
-    kputs("         /mnt/jrk/agenci.cfg (agenci+dostawca/model; "
-          "klucze API tylko RAM)\n");
+          "klawiatura, strefa, tapeta, dzwiek, SELinux),\n");
+    kputs("         /mnt/jrk/agenci.cfg (agenci+klucze SSH Ed25519 "
+          "szyfrowane+dostawca/model; klucze API tylko RAM)\n");
     kputs("  biezace: uzytkownik "); kputs(users_current_name());
     kputs(", jezyk "); kputs(locale_language_code());
     kputs(", klawiatura "); kputs(locale_keyboard_code());

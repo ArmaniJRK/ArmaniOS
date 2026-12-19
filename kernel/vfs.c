@@ -12,6 +12,7 @@
 #include "ssh.h"
 #include "help.h"
 #include "locale.h"
+#include "selinux.h"
 
 typedef unsigned long long u64;
 
@@ -56,6 +57,10 @@ static const char *dirs[] = {
     "/usr/share/man/man1", "/etc", "/home", "/home/armani",
     "/root", "/var", "/var/log", "/proc", "/dev", "/opt",
     "/mnt", "/mnt/jrk", "/etc/ssh", "/home/armani/.ssh", "/root/.ssh",
+    "/etc/selinux", "/etc/selinux/targeted",
+    "/etc/selinux/targeted/contexts",
+    "/etc/selinux/targeted/contexts/files",
+    "/sys", "/sys/fs", "/sys/fs/selinux",
 };
 #define NDIRS (int)(sizeof(dirs) / sizeof(dirs[0]))
 
@@ -65,6 +70,10 @@ static const char *files[] = {
     "/etc/sudoers", "/etc/ntp.conf", "/etc/localtime",
     "/etc/locale.conf", "/etc/vconsole.conf",
     "/etc/ssh/sshd_config", "/etc/ssh/ssh_host_key.pub",
+    "/etc/selinux/config",
+    "/etc/selinux/targeted/contexts/files/file_contexts",
+    "/sys/fs/selinux/enforce", "/sys/fs/selinux/policyvers",
+    "/sys/fs/selinux/mls",
     "/home/armani/.ssh/authorized_keys",
     "/home/armani/.ssh/id_armanios.pub",
     "/home/armani/.ssh/id_armanios", "/home/armani/.ssh/config",
@@ -93,6 +102,21 @@ static const char *files[] = {
     "/usr/share/applications/instalator.desktop",
     "/usr/share/applications/zegar.desktop",
     "/usr/share/applications/ustawienia.desktop",
+    "/usr/share/applications/programy.desktop",
+    "/usr/share/applications/nano.desktop",
+    "/usr/share/applications/msedit.desktop",
+    "/usr/share/applications/remmina.desktop",
+    "/usr/share/applications/putty.desktop",
+    "/usr/share/applications/dzwiek.desktop",
+    "/usr/share/applications/gemini.desktop",
+    "/usr/share/applications/grok.desktop",
+    "/usr/share/applications/claude.desktop",
+    "/usr/share/applications/chatgpt.desktop",
+    "/usr/share/applications/protonmail.desktop",
+    "/usr/share/applications/gimp.desktop",
+    "/usr/share/applications/vlc.desktop",
+    "/usr/share/applications/gom.desktop",
+    "/usr/share/applications/rufus.desktop",
 };
 #define NFILES (int)(sizeof(files) / sizeof(files[0]))
 
@@ -243,7 +267,7 @@ static int cmd_ls(const char *arg) {
     if (streq(path, "/home/armani"))
         kputs("  (pliki zyja w RAM, znikaja po reboot)\n");
     if (streq(path, "/root"))
-        kputs("  (pusto - brak filesystemu dyskowego)\n");
+        kputs("  (pusto - pliki root tylko w RAM/JRK)\n");
     if (streq(path, "/opt"))
         kputs("  (tu trafiaja programy dodatkowe)\n");
     return 1;
@@ -327,6 +351,7 @@ static int cmd_tree(const char *arg) {
 extern char _load_start, _bss_end;
 static void cat_file(const char *path) {
     char nb[24];
+    if (selinux_cat_file(path)) return;
     if (ssh_cat_file(path)) return;
     if (streq(path, "/etc/os-release")) {
         kputs("NAME=\"ArmaniOS\"\n");
@@ -486,6 +511,14 @@ static void cat_file(const char *path) {
         else if (streq(tmp, "brave")) kputs("brave");
         else if (streq(tmp, "atom")) kputs("atom");
         else if (streq(tmp, "instalator")) kputs("installer");
+        else if (streq(tmp, "zadania")) kputs("taskmgr");
+        else if (streq(tmp, "urzadzenia")) kputs("devmgr");
+        else if (streq(tmp, "mc")) kputs("mc gui");
+        else if (streq(tmp, "archiwa")) kputs("archiwum gui");
+        else if (streq(tmp, "zegar")) kputs("clock gui");
+        else if (streq(tmp, "ustawienia")) kputs("ustawienia");
+        else if (streq(tmp, "dzwiek")) kputs("mikser");
+        else if (streq(tmp, "gom")) kputs("gom");
         else kputs(tmp);
         kputs("\nIcon="); kputs(tmp); kputs("\n");
         return;

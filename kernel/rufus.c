@@ -63,8 +63,8 @@ static u32 crc32_update(u32 crc, const u8 *data, int len) {
 }
 
 /* Uklad obrazu live (tools/make_images.py, jak instalator). */
-#define LIVE_SECTORS 12288
-#define ESP_LBA 4096
+#define LIVE_SECTORS 16384
+#define ESP_LBA 8192
 #define ESP_SECTORS 8192
 #define JRK_IMAGE_MAX 65536
 

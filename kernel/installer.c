@@ -35,8 +35,9 @@ static void num_str(char *dst, unsigned v) {
 }
 
 /* Uklad obrazu live (tools/make_images.py): MBR+stage2+kernel+ESP
-   = 12288 sektorow (ESP od LBA 4096); za nim instalator doklada partycje JRK. */
-#define LIVE_SECTORS 12288
+   = 16384 sektory (ESP od LBA 8192, kernel >2 MiB); za nim
+   instalator doklada partycje JRK. */
+#define LIVE_SECTORS 16384
 #define JRK_LBA LIVE_SECTORS
 #define JRK_SECTORS 512
 
@@ -162,7 +163,7 @@ static void summary(void) {
                 kputs(" - zrodlo getit: ");
                 kputs(getit_thirdparty_url(i)); kputs("\n");
             }
-        kputs("    (pobieranie bez sieci: stub, zrodla wpisane do "
+        kputs("    (indeksy apt pobiera getit update, zrodla wpisane do "
               "getit sources)\n");
     }
     {
@@ -307,7 +308,7 @@ static int do_install(void) {
     }
     if (inst_drivers_3rd) {
         kputs("sterowniki 3rd party: zrodla producentow wpisane do "
-              "getit (getit sources); pobieranie bez sieci = stub, "
+              "getit (getit sources); indeksy apt pobiera getit update, "
               "nic nie pobrano\n");
     }
     kputs(inst_pendrive ? "Instalacja zakonczona pomyslnie na pendrive USB /dev/sdb "

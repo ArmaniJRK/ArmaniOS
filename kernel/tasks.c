@@ -355,7 +355,7 @@ static void transport_status(void){
   kputs("  HTTP: jawny, port 80 - nieszyfrowany (niezalecany)\n");
  else if(transport==1)
   kputs("  HTTPS: TLS 1.3, port 443 - szyfrowany (domyslny, "
-        "certyfikat niezweryfikowany: brak CA)\n");
+        "certyfikat weryfikowany: magazyn CA, cacerts)\n");
  else{
   kputs("  Tor: tryb prywatny przez biblioteke tornet (SOCKS5)\n");
   kputs("  obwod guard->middle->exit buduje demon Tor; "
