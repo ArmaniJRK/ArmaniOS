@@ -7,7 +7,7 @@ build:
   stage: build
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends clang lld llvm make python3
+    - apt-get install -y --no-install-recommends clang lld llvm make python3 gcc libc6-dev
   script:
     - python3 tools/check_help.py
     - make
