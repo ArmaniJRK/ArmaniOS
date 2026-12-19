@@ -1,0 +1,171 @@
+/* Biblioteki zarzadzania systemem dla agentow AI: rejestr
+   dziedzin + komendy agents lib / agentlib + przyklady
+   skryptow. Wykonanie zawsze przez uprawnienia per agent
+   i audyt (agents.c: agent_api_run / agent_api_gate);
+   zarzadzanie agentami tylko czlowiek/root. */
+#include "agentlib.h"
+
+static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+static int streq(const char *a, const char *b) {
+    int i = 0; while (a[i] && a[i] == b[i]) i++; return a[i] == b[i];
+}
+static int starts(const char *s, const char *p) {
+    int i = 0; while (p[i]) { if (s[i] != p[i]) return 0; i++; }
+    return 1;
+}
+
+static const struct agent_lib libs[] = {
+    { "system", "odczyt", "info",
+      "system: info, wersja kernela, uptime, srodowisko VM/sandbox",
+      "armanios.system()" },
+    { "getit", "getit (odczyt: list/search)",
+      "getit",
+      "pakiety getit/apt: list, search, install, remove, upgrade, sources",
+      "armanios.getit('list')" },
+    { "apt", "getit (odczyt: list/search)",
+      "apt",
+      "alias apt=getit, takze instalatory .deb (apt install ./plik.deb)",
+      "armanios.apt('list')" },
+    { "pip", "getit (odczyt: list/search)",
+      "pip",
+      "python-pip: moduly natywnego Pythona (list/install/upgrade)",
+      "armanios.pip('list')" },
+    { "disks", "dyski (operacje: security)",
+      "disks",
+      "dyski/partycje: Disk Director, testdisk, gparted, blkid, JRK",
+      "armanios.disks()" },
+    { "network", "siec (odczyt: status)",
+      "net",
+      "siec: net status/up/down/dhcp/transport http|https|tor, ntp",
+      "armanios.network('status')" },
+    { "security", "security (odczyt: status)",
+      "security",
+      "bezpieczenstwo: status, lockdown, auto-update, log audytu",
+      "armanios.security('status')" },
+    { "agents", "odczyt (zarzadzanie: tylko czlowiek)",
+      "agents",
+      "agenci: list, log, gui, providers (add/perm/enable: czlowiek)",
+      "armanios.agents('list')" },
+    { "tasks", "odczyt (kill: security)",
+      "ps",
+      "zadania/procesy: ps, taskmgr, kill, focus",
+      "armanios.tasks()" },
+    { "devices", "odczyt (wlacz/wylacz: security)",
+      "devmgr",
+      "urzadzenia i sterowniki: devmgr, lsmod, lscpu/lspci/lsusb",
+      "armanios.devices()" },
+    { "files", "odczyt (zapis JRK: dyski)",
+      "pliki",
+      "pliki: drzewo folderow, JRK, mc, archiwa, nano/msedit",
+      "armanios.files()" },
+    { "crypto", "security (odczyt: status)",
+      "crypto",
+      "szyfrowanie systemu: crypto status/lock/unlock/passwd",
+      "armanios.crypto('status')" },
+    { "ssh", "security (klient ssh: tylko czlowiek)",
+      "sshd",
+      "SSH: sshd status/start/stop, ssh-keygen (klient: czlowiek)",
+      "armanios.ssh('status')" },
+    { "installer", "odczyt (instalacja: tylko czlowiek)",
+      "installer",
+      "instalator live: kreator i podsumowanie (run: czlowiek+sudo)",
+      "armanios.installer('summary')" },
+    { "window", "odczyt", "window",
+      "okna pulpitu: list, close, minimize, maximize, restore",
+      "armanios.window('list')" },
+    { "desktop", "odczyt", "desktop",
+      "pulpit GUI: ikony aplikacji, monitor zasobow, pasek zadan",
+      "armanios.desktop()" },
+    { "logs", "odczyt", "security log",
+      "logi i audyt: security log, agents log, dmesg, /var/log",
+      "armanios.logs()" },
+    { "update", "security (odczyt: check)",
+      "update",
+      "aktualizacje newest-wins: update check/status/apply/auto",
+      "armanios.update('check')" },
+};
+#define NLIBS (int)(sizeof(libs) / sizeof(libs[0]))
+
+int agentlib_count(void) { return NLIBS; }
+const struct agent_lib *agentlib_get(int i) {
+    return (i >= 0 && i < NLIBS) ? &libs[i] : 0;
+}
+const struct agent_lib *agentlib_find(const char *name) {
+    for (int i = 0; i < NLIBS; i++)
+        if (streq(libs[i].name, name)) return &libs[i];
+    return 0;
+}
+
+static void lib_list(void) {
+    kputs("Biblioteki zarzadzania systemem dla agentow AI "
+          "(Python: import armanios; C: agent_api_run):\n");
+    for (int i = 0; i < NLIBS; i++) {
+        kputs("  armanios."); kputs(libs[i].name);
+        for (int n = slen(libs[i].name); n < 10; n++) kputs(" ");
+        kputs(" ["); kputs(libs[i].perm); kputs("] ");
+        kputs(libs[i].desc); kputs("\n");
+    }
+    kputs("Szczegoly: agents lib <nazwa>; przyklad skryptu: "
+          "agents lib example <nazwa>\n");
+    kputs("Kazde wywolanie: uprawnienia per agent + audyt; "
+          "zarzadzanie agentami tylko czlowiek/root.\n");
+}
+
+static void lib_show(const struct agent_lib *l) {
+    kputs("Biblioteka agenta: armanios."); kputs(l->name); kputs("\n");
+    kputs("  opis:         "); kputs(l->desc); kputs("\n");
+    kputs("  uprawnienie:  "); kputs(l->perm); kputs("\n");
+    kputs("  komenda:      "); kputs(l->base); kputs(" ...\n");
+    kputs("  Python:       "); kputs(l->example); kputs("\n");
+    kputs("  C:            agent_api_run(\"<agent>\", \"");
+    kputs(l->base); kputs(" ...\")\n");
+    kputs("  przyklad:     agents lib example ");
+    kputs(l->name); kputs("\n");
+}
+
+static void lib_example(const struct agent_lib *l) {
+    kputs("# przykladowy skrypt agenta AI: "); kputs(l->name);
+    kputs(" (uprawnienie: "); kputs(l->perm); kputs(")\n");
+    kputs("import armanios\n");
+    kputs("print('ArmaniOS', armanios.version())\n");
+    kputs(l->example); kputs("\n");
+    if (streq(l->name, "getit") || streq(l->name, "apt")) {
+        kputs("armanios.getit('search calc')\n");
+        kputs("# instalacja wymaga uprawnienia getit:\n");
+        kputs("# armanios.getit('install calc')\n");
+    } else if (streq(l->name, "system")) {
+        kputs("armanios.tasks()\n");
+        kputs("armanios.network('status')\n");
+        kputs("armanios.logs()\n");
+    } else if (streq(l->name, "security")) {
+        kputs("armanios.crypto('status')\n");
+        kputs("armanios.update('check')\n");
+    }
+    kputs("# bez uprawnienia wywolanie konczy sie odmowa "
+          "i wpisem w audycie (agents log)\n");
+}
+
+int agentlib_handle(const char *line) {
+    const char *arg = 0;
+    if (streq(line, "agents lib") || streq(line, "agents libs") ||
+        streq(line, "agentlib") || streq(line, "agentlib list")) {
+        lib_list(); return 1;
+    }
+    if (starts(line, "agents lib ")) arg = line + 11;
+    else if (starts(line, "agentlib ")) arg = line + 9;
+    else return 0;
+    while (*arg == ' ') arg++;
+    if (starts(arg, "example ")) {
+        const struct agent_lib *l = agentlib_find(arg + 8);
+        if (!l) { kputs("agents lib: nieznana biblioteka '");
+                  kputs(arg + 8); kputs("' (lista: agents lib)\n");
+                  return 1; }
+        lib_example(l); return 1;
+    }
+    const struct agent_lib *l = agentlib_find(arg);
+    if (!l) { kputs("agents lib: nieznana biblioteka '");
+              kputs(arg); kputs("' (lista: agents lib)\n");
+              return 1; }
+    lib_show(l);
+    return 1;
+}

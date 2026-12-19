@@ -1,0 +1,45 @@
+#ifndef FS_H
+#define FS_H
+/* Systemy plikow ArmaniOS (kernel 1.0):
+   - wykrywanie znanych FS po sygnaturach z prawdziwych sektorow
+     dysku (FAT12/16/32, exFAT, NTFS, ext2/3/4, ISO9660, UDF,
+     HFS+, APFS, btrfs, XFS, F2FS, squashfs, JRK, ramfs/tmpfs),
+   - JRK: nowy domyslny system plikow ArmaniOS, format on-disk
+     udokumentowany w README, ramdysk w RAM montowany /mnt/jrk,
+     kompatybilny z DOS (nazwy 8.3 jako aliasy, atrybuty DOS)
+     i Linux/Unix (uprawnienia, wlasciciel, dlugie nazwy),
+   - przegladarka GUI w stylu Brave (strony lokalne, brak sieci).
+   Pelny zapis tylko JRK; obce FS: wykrywanie + metadane, bez
+   udawania zapisu. */
+void kputs(const char *s);
+int fs_handle(const char *line);
+/* Wykryj FS partycji od LBA start; zwraca nazwe lub 0. */
+const char *fs_detect_at(unsigned lba);
+/* Linie okna Brave GUI. */
+int brave_gui_lines(char lines[][72], int max_lines);
+const char *brave_current_url(void);
+int brave_tab_count(void);
+/* Dla Pythona/os: odczyt/zapis/listowanie JRK. */
+int fs_jrk_read(const char *path, char *buf, int max);
+int fs_jrk_write(const char *path, const char *text);
+int fs_jrk_list(const char *path, char names[][32], int max);
+/* Flagi plikow JRK (bajt w inode): .deb dostaje domyslnie flage
+   instalacji przez getit/apt, .sh flage wykonywalnosci (armash),
+   .exe flage instalatora Windows (domyslna akcja: installer exe).
+   fs_jrk_flags zwraca flagi albo -1 (brak pliku/niezamontowany). */
+#define FS_JRK_FLAG_INSTALL 1   /* instalator .deb: getit/apt */
+#define FS_JRK_FLAG_EXEC    2   /* wykonywalny skrypt .sh */
+#define FS_JRK_FLAG_EXE     4   /* instalator .exe (PE/COFF) */
+int fs_jrk_flags(const char *path);
+int fs_jrk_set_exec(const char *path, int on);
+/* Zapis binarny na JRK (np. przykladowy pakiet .deb z getit). */
+int fs_jrk_write_bin(const char *path, const unsigned char *data,
+                     int len);
+/* Odczyt binarny z JRK (np. plik .exe PE/COFF); zwraca dlugosc. */
+int fs_jrk_read_bin(const char *path, unsigned char *buf, int max);
+/* Przeszyfruj dane wszystkich plikow JRK (zmiana hasla crypto). */
+void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed));
+/* Instalator: swiezy JRK + eksport sektorow na dysk docelowy. */
+int fs_jrk_prepare_install(const char *user, const char *lang);
+int fs_jrk_export_sector(unsigned idx, unsigned char buf[512]);
+#endif

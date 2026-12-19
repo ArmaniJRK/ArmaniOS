@@ -1,0 +1,558 @@
+/* ArmaniOS: uzytkownicy, su/sudo i sciezka programow /bin.
+   Patrz users.h. Uczciwy zakres: brak filesystemu dyskowego, wiec
+   /bin i /usr/bin to rejestr programow w RAM, konta i hashe hasel
+   tez zyja w RAM i znikaja po reboot (hasla domyslne wracaja). */
+#include "users.h"
+#include "arch.h"
+#include "getit.h"
+#include "security.h"
+#include "vfs.h"
+#include "input.h"
+
+typedef unsigned long long u64;
+
+/* ---------- drobne narzedzia ---------- */
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+static int starts(const char *s, const char *p) {
+    while (*p) {
+        if (*s++ != *p++) return 0;
+    }
+    return 1;
+}
+static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+static void scpy(char *d, const char *s, int max) {
+    int i = 0;
+    while (s[i] && i < max - 1) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+static void putnum(int v) {
+    char buf[16]; int i = 0;
+    if (v == 0) { kputs("0"); return; }
+    while (v > 0) { buf[i++] = (char)('0' + v % 10); v /= 10; }
+    while (i > 0) { char c[2] = { buf[--i], 0 }; kputs(c); }
+}
+/* Pierwsze slowo linii do buf, zwraca wskaznik za slowem. */
+static const char *first_word(const char *line, char *buf, int max) {
+    while (*line == ' ') line++;
+    int i = 0;
+    while (line[i] && line[i] != ' ' && i < max - 1) {
+        buf[i] = line[i]; i++;
+    }
+    buf[i] = 0;
+    const char *p = line;
+    while (*p && *p != ' ') p++;
+    while (*p == ' ') p++;
+    return p;
+}
+
+/* ---------- konta ---------- */
+#define NUSERS 2
+struct account {
+    const char *name;
+    int uid;
+    const char *home;
+    int in_sudoers;      /* moze sudo (lista sudoers w RAM) */
+    u64 pass_hash;       /* tylko hash, nigdy haslo jawne */
+};
+static struct account accounts[NUSERS] = {
+    { "root",   0,    "/root",        1, 0 },
+    { "armani", 1000, "/home/armani", 1, 0 },
+};
+static int current_user = 1;   /* shell startuje jako armani */
+static int sudo_elevated;      /* trwa wykonanie komendy przez sudo */
+static int agent_admin_ctx;    /* agent-admin wlaczony przez czlowieka */
+static int agent_ctx;          /* wykonanie w imieniu agenta AI */
+
+/* Hash hasla: FNV-1a 64 z sola = nazwa konta, 1000 iteracji.
+   To zalazek, nie bcrypt - mowimy to wprost w README. */
+static u64 pass_hash_of(const char *user, const char *pass) {
+    u64 h = 1469598103934665603ULL;
+    for (int iter = 0; iter < 1000; iter++) {
+        for (int i = 0; user[i]; i++) {
+            h ^= (unsigned char)user[i]; h *= 1099511628211ULL;
+        }
+        h ^= ':'; h *= 1099511628211ULL;
+        for (int i = 0; pass[i]; i++) {
+            h ^= (unsigned char)pass[i]; h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+static struct account *find_account(const char *name) {
+    for (int i = 0; i < NUSERS; i++)
+        if (streq(accounts[i].name, name)) return &accounts[i];
+    return 0;
+}
+
+void users_init(void) {
+    /* Hasla domyslne tymczasowe (README: zmien komenda passwd).
+       W repo nie ma zadnych prawdziwych sekretow - to hasla
+       startowe wersji live, jak "raspberry" w Raspberry Pi OS. */
+    accounts[0].pass_hash = pass_hash_of("root", "root");
+    accounts[1].pass_hash = pass_hash_of("armani", "armani");
+    current_user = 1;
+    sudo_elevated = 0;
+    agent_admin_ctx = 0;
+    agent_ctx = 0;
+    kputs("users: konta root(0), armani(1000); shell domyslny armash "
+          "(/bin/armash) jako armani, PATH=/bin:/usr/bin, su/sudo\n");
+}
+
+const char *users_current_name(void) { return accounts[current_user].name; }
+int users_is_root(void) {
+    return accounts[current_user].uid == 0 || sudo_elevated ||
+           agent_admin_ctx;
+}
+void users_prompt(void) {
+    /* prompt armash jak bash: armani@armanios:~$ */
+    kputs(accounts[current_user].name);
+    kputs("@armanios:");
+    const char *cwd = vfs_cwd();
+    const char *home = accounts[current_user].home;
+    if (streq(cwd, home)) kputs("~");
+    else if (starts(cwd, home) && cwd[slen(home)] == '/') {
+        kputs("~"); kputs(cwd + slen(home));
+    } else kputs(cwd);
+    kputs(accounts[current_user].uid == 0 ? "# " : "$ ");
+}
+void users_agent_context(int is_admin, int enabled) {
+    agent_ctx = enabled;
+    agent_admin_ctx = (is_admin && enabled) ? 1 : 0;
+}
+
+/* ---------- rejestr programow /bin i /usr/bin ---------- */
+static const char *bin_programs[] = {
+    "help", "man", "info", "echo", "ls", "cd", "pwd", "tree", "cat",
+    "which", "whoami", "id",
+    "su", "sudo", "passwd", "export",
+    "getit", "apt", "dpkg", "chmod", "hood", "lscpu", "lspci", "lsusb", "lsmod", "dmesg",
+    "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib",
+    "security", "update", "desktop", "gui", "monitor", "top",
+    "ifconfig", "iwconfig", "nmap", "net", "nmcli",
+    "testdisk", "gparted", "disks", "ntp", "taskbar", "logo", "menu", "start",
+    "pliki", "files", "snake", "terminal",
+    "blkid", "fs", "mkfs.jrk", "fsck.jrk", "mount", "umount",
+    "zapisz", "touch", "mkdir", "rm", "brave", "przegladarka",
+    "ps", "kill", "taskmgr", "devmgr", "urzadzenia", "menedzer-zadan",
+    "python", "python3", "py", "window",
+    "ssh", "sshd", "ssh-keygen", "ssh-copy-id",
+    "aircrack-ng", "ettercap", "wifite", "mc", "archiwum", "tar",
+    "hashcat", "john", "crypto",
+    "armash", "atom", "nano", "msedit", "bluetoothctl", "iw", "input",
+    "grep", "wc", "head", "tail", "alias", "unalias",
+    "history", "env", "printenv", "source", "exit",
+    "installer", "instalator", "zainstaluj",
+    "programy", "sklep", "store", "pip", "python-pip",
+    "diskdirector", "acronis", "exeinfo", "wine", "przyklad-exe",
+    "win32", "dos", "dosbox-stub", "przyklad-win32",
+    "remmina", "putty", "usb-modeswitch", "usbmodeswitch",
+    "macchanger", "adb",
+    "sound", "alsamixer", "aplay", "speaker-test",
+    "hardware", "sprzet", "lshw", "mikser", "dzwiek",
+    "busybox", "uname",
+    "halt", "reboot",
+};
+#define NBIN (int)(sizeof(bin_programs) / sizeof(bin_programs[0]))
+
+static char path_env[64] = "/bin:/usr/bin";
+
+static int in_bin(const char *name) {
+    for (int i = 0; i < NBIN; i++)
+        if (streq(bin_programs[i], name)) return 1;
+    return 0;
+}
+/* Katalog programu: "/bin", "/usr/bin" (pakiet getit) albo 0. */
+static const char *program_dir(const char *name) {
+    if (in_bin(name)) return "/bin";
+    if (getit_is_installed_command(name)) return "/usr/bin";
+    return 0;
+}
+static int path_contains(const char *dir) {
+    int dl = slen(dir);
+    const char *p = path_env;
+    while (*p) {
+        const char *colon = p;
+        while (*colon && *colon != ':') colon++;
+        if ((int)(colon - p) == dl) {
+            int same = 1;
+            for (int i = 0; i < dl; i++)
+                if (p[i] != dir[i]) same = 0;
+            if (same) return 1;
+        }
+        p = *colon ? colon + 1 : colon;
+    }
+    return 0;
+}
+
+static int contains(const char *s, const char *sub) {
+    int sl = slen(sub);
+    for (int i = 0; s[i]; i++) {
+        int same = 1;
+        for (int k = 0; k < sl; k++)
+            if (s[i + k] != sub[k]) same = 0;
+        if (same) return 1;
+    }
+    return 0;
+}
+/* Bezposrednie uruchomienie pliku .exe z potwierdzeniem. */
+static int ends_with_exe_install(const char *line) {
+    if (starts(line, "sudo ")) return 0;  /* sudo obsluguje bramka */
+    int n = slen(line);
+    const char *tok = ".exe INSTALUJ";
+    int tl = slen(tok);
+    if (n <= tl) return 0;
+    for (int i = 0; i < tl; i++) {
+        char a = line[n - tl + i];
+        if (a >= 'A' && a <= 'Z' && i < 4) a += 32;
+        if (a != tok[i]) return 0;
+    }
+    return 1;
+}
+
+/* ---------- bramka uprawnien (root/sudo/agent-admin) ---------- */
+static int is_admin_command(const char *line) {
+    if (streq(line, "halt") || streq(line, "reboot")) return 1;
+    if (starts(line, "security lockdown")) return 1;
+    if (starts(line, "security auto-update on") ||
+        starts(line, "security auto-update off")) return 1;
+    if (starts(line, "update apply") ||
+        starts(line, "update auto on") ||
+        starts(line, "update auto off")) return 1;
+    if (starts(line, "agents enable") ||
+        starts(line, "agents disable") ||
+        starts(line, "agents revoke") ||
+        starts(line, "agents add") ||
+        starts(line, "agents remove") ||
+        starts(line, "agents delete") ||
+        starts(line, "agents usun") ||
+        starts(line, "agents perm") ||
+        starts(line, "agents provider ") ||
+        starts(line, "agents apikey") ||
+        starts(line, "agents exec")) return 1;
+    if (starts(line, "mkfs.jrk") || starts(line, "mount ") ||
+        starts(line, "umount")) return 1;
+    if (starts(line, "kill ") || starts(line, "taskmgr kill") ||
+        starts(line, "busybox kill") ||
+        starts(line, "devmgr disable") || starts(line, "devmgr enable") ||
+        starts(line, "devmgr inf ") || starts(line, "devmgr rescan") ||
+        starts(line, "net transport http") || starts(line, "net transport https") ||
+        starts(line, "net transport tor")) return 1;
+    if (starts(line, "installer run") ||
+        starts(line, "instalator run")) return 1;
+    /* instalacja .exe: sudo + potwierdzenie INSTALUJ */
+    if (starts(line, "installer exe ") ||
+        starts(line, "instalator exe ")) return 1;
+    if (starts(line, "wine ") && contains(line, " INSTALUJ"))
+        return 1;
+    if (ends_with_exe_install(line)) return 1;
+    if (starts(line, "sshd start") || starts(line, "sshd stop"))
+        return 1;
+    /* macchanger: zmiana/przywrocenie MAC tylko root/sudo */
+    if (starts(line, "macchanger -r") ||
+        starts(line, "macchanger --random") ||
+        starts(line, "macchanger -m") ||
+        starts(line, "macchanger --mac") ||
+        starts(line, "macchanger -p") ||
+        starts(line, "macchanger --permanent"))
+        return 1;
+    if (starts(line, "usb-modeswitch switch") ||
+        starts(line, "usbmodeswitch switch"))
+        return 1;
+    if (starts(line, "crypto lock") || starts(line, "crypto unlock") ||
+        starts(line, "crypto passwd"))
+        return 1;
+    if (starts(line, "getit install") ||
+        starts(line, "getit remove") ||
+        starts(line, "getit upgrade")) return 1;
+    if (starts(line, "apt install") ||
+        starts(line, "apt remove") ||
+        starts(line, "apt upgrade")) return 1;
+    if (starts(line, "dpkg -i") || starts(line, "dpkg --install") ||
+        starts(line, "dpkg -r") || starts(line, "dpkg --remove"))
+        return 1;
+    if (starts(line, "disks op") || starts(line, "disks apply") ||
+        starts(line, "diskdirector op") ||
+        starts(line, "diskdirector apply") ||
+        starts(line, "acronis op") || starts(line, "acronis apply"))
+        return 1;
+    return 0;
+}
+
+int users_authorize(const char *line) {
+    /* Rozwiazywanie przez PATH: znany program spoza PATH nie dziala
+       (wbudowane help/echo dzialaja zawsze, jak builtin w bash). */
+    char word[32];
+    first_word(line, word, sizeof(word));
+    /* help/echo/export to builtiny shella (jak w bash) - dzialaja
+       zawsze, inaczej nie daloby sie przywrocic PATH. */
+    if (!streq(word, "help") && !streq(word, "echo") &&
+        !streq(word, "export") && !starts(line, "@agent")) {
+        const char *dir = program_dir(word);
+        if (dir && !path_contains(dir)) {
+            kputs(word);
+            kputs(": nie znaleziono w PATH (");
+            kputs(path_env);
+            kputs(") - przywroc: export PATH=/bin:/usr/bin\n");
+            return 0;
+        }
+    }
+    if (!is_admin_command(line)) return 1;
+    if (users_is_root()) return 1;
+    kputs("Odmowa: '");
+    kputs(line);
+    kputs("' wymaga root. Jestes ");
+    kputs(accounts[current_user].name);
+    kputs(" - uzyj: sudo ");
+    kputs(line);
+    kputs("\n");
+    security_event("uprawnienia: odmowa komendy admin dla armani "
+                   "(wymaga sudo/root)");
+    return 0;
+}
+
+/* ---------- czytanie hasla z serialu (bez echa) ---------- */
+static void read_password(const char *prompt, char *buf, int max) {
+    kputs(prompt);
+    int n = 0;
+    for (;;) {
+        int c = serial_poll();
+        if (c < 0) c = input_poll_char();
+        if (c < 0) continue;
+        if (c == '\r' || c == '\n') {
+            serial_putc('\r'); serial_putc('\n');
+            break;
+        }
+        if ((c == 0x7f || c == 0x08) && n > 0) { n--; continue; }
+        if (c >= 32 && c < 127 && n < max - 1) buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+}
+static int check_password(struct account *acc, const char *what) {
+    char pass[64];
+    char prompt[64];
+    scpy(prompt, "[sudo] haslo dla ", sizeof(prompt));
+    int n = slen(prompt);
+    scpy(prompt + n, acc->name, (int)sizeof(prompt) - n);
+    n = slen(prompt);
+    scpy(prompt + n, ": ", (int)sizeof(prompt) - n);
+    if (what) scpy(prompt, what, sizeof(prompt));
+    read_password(prompt, pass, sizeof(pass));
+    int ok = pass_hash_of(acc->name, pass) == acc->pass_hash;
+    for (int i = 0; pass[i]; i++) pass[i] = 0;
+    return ok;
+}
+
+/* ---------- komendy ---------- */
+int users_in_bin(const char *name) { return in_bin(name); }
+int users_each_bin(void (*cb)(const char *name)) {
+    for (int i = 0; i < NBIN; i++) cb(bin_programs[i]);
+    return NBIN;
+}
+
+static int cmd_which(const char *name) {
+    if (!*name) { kputs("uzycie: which <program>\n"); return 1; }
+    const char *dir = program_dir(name);
+    if (dir) {
+        kputs(dir); kputs("/"); kputs(name); kputs("\n");
+        if (!path_contains(dir)) {
+            kputs("(uwaga: "); kputs(dir);
+            kputs(" nie ma w PATH, program nie zadziala)\n");
+        }
+    } else {
+        kputs(name);
+        kputs(": nie znaleziono w PATH ("); kputs(path_env); kputs(")\n");
+        kputs("pakiet getit? sudo getit install "); kputs(name);
+        kputs(" (lista: getit list)\n");
+    }
+    return 1;
+}
+
+static int cmd_su(const char *arg) {
+    if (agent_ctx) {
+        kputs("su: tylko czlowiek w shellu (agent AI nie przejmuje konta)\n");
+        security_event("su: odmowa dla agenta AI");
+        return 1;
+    }
+    const char *target = *arg ? arg : "root";
+    if (streq(target, "-")) target = "root";
+    struct account *acc = find_account(target);
+    if (!acc) {
+        kputs("su: brak uzytkownika '"); kputs(target);
+        kputs("' (jest: root, armani)\n");
+        return 1;
+    }
+    if (acc == &accounts[current_user]) {
+        kputs("su: juz jestes "); kputs(acc->name); kputs("\n");
+        return 1;
+    }
+    /* root przechodzi bez hasla, jak w Unix */
+    if (accounts[current_user].uid != 0) {
+        char prompt[64];
+        scpy(prompt, "Haslo dla ", sizeof(prompt));
+        int n = slen(prompt);
+        scpy(prompt + n, acc->name, (int)sizeof(prompt) - n);
+        n = slen(prompt);
+        scpy(prompt + n, ": ", (int)sizeof(prompt) - n);
+        if (!check_password(acc, prompt)) {
+            kputs("su: bledne haslo (uwierzytelnienie nieudane)\n");
+            security_event("su: bledne haslo, odmowa");
+            return 1;
+        }
+    }
+    current_user = (int)(acc - accounts);
+    kputs("su: jestes teraz ");
+    kputs(acc->name);
+    kputs(acc->uid == 0 ? " (superuser)\n" : "\n");
+    security_event(acc->uid == 0 ? "su: przejscie na root"
+                                 : "su: przejscie na armani");
+    return 1;
+}
+
+static int cmd_sudo(const char *arg) {
+    if (agent_ctx) {
+        kputs("sudo: tylko czlowiek w shellu "
+              "(agent-admin dziala jak sudo po wlaczeniu przez root)\n");
+        security_event("sudo: odmowa dla agenta AI");
+        return 1;
+    }
+    if (!*arg) {
+        kputs("uzycie: sudo <komenda> | sudo -l\n");
+        return 1;
+    }
+    if (streq(arg, "-l")) {
+        kputs("sudoers (RAM): armani moze sudo, root moze wszystko;\n");
+        kputs("agent-obserwator/operator: bez sudo; agent-admin: "
+              "jak sudo po wlaczeniu przez czlowieka/root.\n");
+        kputs("Jestes "); kputs(accounts[current_user].name);
+        kputs(accounts[current_user].in_sudoers
+                  ? " - masz prawo sudo.\n" : " - brak prawa sudo.\n");
+        return 1;
+    }
+    if (!accounts[current_user].in_sudoers) {
+        kputs("sudo: "); kputs(accounts[current_user].name);
+        kputs(" nie ma prawa sudo (brak w sudoers)\n");
+        security_event("sudo: odmowa, brak w sudoers");
+        return 1;
+    }
+    if (accounts[current_user].uid != 0 && !check_password(
+            &accounts[current_user], 0)) {
+        kputs("sudo: bledne haslo (uwierzytelnienie nieudane)\n");
+        security_event("sudo: bledne haslo, odmowa");
+        return 1;
+    }
+    security_event("sudo: komenda wykonana jako root");
+    sudo_elevated = 1;
+    int ok = shell_execute(arg);
+    sudo_elevated = 0;
+    if (!ok) {
+        kputs("sudo: nieznana komenda: "); kputs(arg); kputs("\n");
+    }
+    return 1;
+}
+
+static int cmd_passwd(const char *arg) {
+    if (agent_ctx) {
+        kputs("passwd: tylko czlowiek w shellu\n");
+        security_event("passwd: odmowa dla agenta AI");
+        return 1;
+    }
+    struct account *acc = *arg ? find_account(arg)
+                               : &accounts[current_user];
+    if (!acc) {
+        kputs("passwd: brak uzytkownika '"); kputs(arg); kputs("'\n");
+        return 1;
+    }
+    if (acc != &accounts[current_user] &&
+        accounts[current_user].uid != 0) {
+        kputs("passwd: haslo innego konta zmienia tylko root\n");
+        security_event("passwd: odmowa zmiany cudzego hasla");
+        return 1;
+    }
+    if (accounts[current_user].uid != 0) {
+        char prompt[64];
+        scpy(prompt, "Obecne haslo dla ", sizeof(prompt));
+        int n = slen(prompt);
+        scpy(prompt + n, acc->name, (int)sizeof(prompt) - n);
+        n = slen(prompt);
+        scpy(prompt + n, ": ", (int)sizeof(prompt) - n);
+        if (!check_password(acc, prompt)) {
+            kputs("passwd: bledne obecne haslo\n");
+            security_event("passwd: bledne obecne haslo");
+            return 1;
+        }
+    }
+    char p1[64], p2[64];
+    read_password("Nowe haslo: ", p1, sizeof(p1));
+    read_password("Powtorz nowe haslo: ", p2, sizeof(p2));
+    if (!p1[0]) {
+        kputs("passwd: puste haslo odrzucone\n");
+        return 1;
+    }
+    if (!streq(p1, p2)) {
+        kputs("passwd: hasla sie roznia, nie zmieniono\n");
+        security_event("passwd: hasla sie roznia");
+        return 1;
+    }
+    acc->pass_hash = pass_hash_of(acc->name, p1);
+    for (int i = 0; p1[i]; i++) p1[i] = 0;
+    for (int i = 0; p2[i]; i++) p2[i] = 0;
+    kputs("passwd: haslo konta "); kputs(acc->name);
+    kputs(" zmienione (hash w RAM, po reboot wraca domyslne)\n");
+    security_event("passwd: haslo zmienione");
+    return 1;
+}
+
+int users_handle(const char *line) {
+    if (streq(line, "echo $PATH")) { kputs(path_env); kputs("\n"); return 1; }
+    if (streq(line, "echo $USER")) {
+        kputs(accounts[current_user].name); kputs("\n"); return 1;
+    }
+    if (streq(line, "echo $HOME")) {
+        kputs(accounts[current_user].home); kputs("\n"); return 1;
+    }
+    if (starts(line, "export PATH=")) {
+        scpy(path_env, line + 12, sizeof(path_env));
+        kputs("PATH="); kputs(path_env); kputs("\n");
+        return 1;
+    }
+    if (streq(line, "which")) return cmd_which("");
+    if (starts(line, "which ")) return cmd_which(line + 6);
+    if (streq(line, "whoami")) {
+        kputs(accounts[current_user].name);
+        if (sudo_elevated) kputs(" (sudo: root)");
+        kputs("\n");
+        return 1;
+    }
+    if (streq(line, "id")) {
+        struct account *a = &accounts[current_user];
+        kputs("uid="); putnum(a->uid);
+        kputs("("); kputs(a->name); kputs(") gid="); putnum(a->uid);
+        kputs("("); kputs(a->name); kputs(") home=");
+        kputs(a->home);
+        kputs(a->in_sudoers ? " sudoers=tak\n" : " sudoers=nie\n");
+        return 1;
+    }
+    if (streq(line, "su")) return cmd_su("");
+    if (starts(line, "su ")) return cmd_su(line + 3);
+    if (streq(line, "sudo")) return cmd_sudo("");
+    if (starts(line, "sudo ")) return cmd_sudo(line + 5);
+    if (streq(line, "passwd")) return cmd_passwd("");
+    if (starts(line, "passwd ")) return cmd_passwd(line + 7);
+    return 0;
+}
+
+/* ---------- API dla SSH (ssh.c) ---------- */
+int users_exists(const char *name) { return find_account(name) != 0; }
+int users_verify_password(const char *name, const char *pass) {
+    struct account *acc = find_account(name);
+    if (!acc) return 0;
+    return pass_hash_of(acc->name, pass) == acc->pass_hash;
+}
+void users_set_current(const char *name) {
+    struct account *acc = find_account(name);
+    if (acc) current_user = (int)(acc - accounts);
+}
+int users_agent_active(void) { return agent_ctx; }

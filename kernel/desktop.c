@@ -1,0 +1,1853 @@
+/* Pulpit ArmaniOS (kernel 0.9) - lekki interfejs graficzny
+   wzorowany na LXDE/Openbox: panel (pasek zadan) + okna, bez
+   compositora i bez ciezkich bibliotek - jak LXDE na slabym
+   sprzecie, tak tu wszystko rysuje sam kernel.
+   - monitor zasobow PO PRAWEJ stronie pulpitu (default),
+   - okno terminala jak panel terminala w Atomie (prompt,
+     historia komend, kolorowanie ANSI w trybie tekstowym),
+   - ikony aplikacji: Terminal, Dyski, Siec, Agenci,
+     Bezpieczenstwo, Pliki, Snake (programy w /bin),
+   - tryb tekstowy na serialu: wszystkie architektury,
+   - framebuffer Bochs VBE 1024x768x32: x86_64 (QEMU std VGA),
+     prawdziwe piksele + font 8x16.
+   Narzedzia sieciowe ifconfig/iwconfig/nmap/net: karta jest
+   wykrywana i MAC odczytywany (drivers.c), ale stacku TCP/IP
+   nie ma - narzedzia mowia to wprost, nic nie udaja. */
+#include "desktop.h"
+#include "tools.h"
+#include "arch.h"
+#include "drivers.h"
+#include "agents.h"
+#include "vfs.h"
+#include "snake.h"
+#include "security.h"
+#include "font8x16.h"
+#include "fs.h"
+#include "tasks.h"
+#include "installer.h"
+#include "input.h"
+#include "atom.h"
+#include "programs.h"
+#include "editor.h"
+#include "getit.h"
+#include "remote.h"
+#include "logo_bitmap.h"
+
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+typedef unsigned long long u64;
+
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+static int starts(const char *s, const char *p) {
+    while (*p) { if (*s++ != *p++) return 0; }
+    return 1;
+}
+static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+static void scpy(char *d, const char *s, int max) {
+    int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; i++; } d[i] = 0;
+}
+static void scat(char *d, const char *s, int max) {
+    int n = slen(d); scpy(d + n, s, max - n);
+}
+static void num_str(char *dst, u64 v, int base, int width) {
+    char tmp[24]; int n = 0;
+    if (!v) tmp[n++] = '0';
+    while (v) {
+        u64 q = 0; u32 rem = 0;
+        for (int i = 63; i >= 0; i--) {
+            rem = (rem << 1) | (u32)((v >> i) & 1);
+            if (rem >= (u32)base) { rem -= (u32)base; q |= (u64)1 << i; }
+        }
+        tmp[n++] = (char)(rem < 10 ? '0' + rem : 'a' + rem - 10);
+        v = q;
+    }
+    int i = 0;
+    while (width > n) { dst[i++] = base == 16 ? '0' : ' '; width--; }
+    while (n) dst[i++] = tmp[--n];
+    dst[i] = 0;
+}
+
+/* ---------- historia terminala (jak w Atomie: strzalki/historia) --- */
+#define HIST 8
+static char history[HIST][64];
+static int hist_count, cmd_count;
+void desktop_history_add(const char *line) {
+    cmd_count++;
+    scpy(history[hist_count % HIST], line, 64);
+    hist_count++;
+}
+int desktop_command_count(void) { return cmd_count; }
+
+/* ---------- stan sieci (interfejs zarzadzania polaczeniem) ------- */
+static int net_admin_up = 1;   /* eth0 administracyjnie wlaczony */
+static int taskbar_autohide = 1;  /* pasek samoukrywajacy (default) */
+static int taskbar_visible = 1;   /* pokazany po 'taskbar show'/desktop */
+static int start_menu_open;       /* menu aplikacji spod logo na pasku */
+static int app_open;  /* 0=brak 1=dyski 2=siec 3=agenci 4=pliki 5=snake 6=bezpieczenstwo 7=brave 8=zadania 9=urzadzenia */
+/* Stan okien (1.2): 0=zamkniete 1=otwarte 2=zminimalizowane do paska
+   3=zmaksymalizowane. Przyciski po prawej stronie paska tytulu:
+   [ _ ] MINIMALIZUJ  [ [] ] MAKSYMALIZUJ  [ X ] ZAMKNIJ. */
+static int win_state[20];
+static const char *app_title(int which);
+static const char *win_state_name(int st){
+    return st==1?"otwarte":st==2?"zminimalizowane do paska":
+           st==3?"zmaksymalizowane":"zamkniete";
+}
+static int app_by_name(const char *name){
+    struct {const char *n;int id;} map[]={
+        {"dyski",1},{"disks",1},{"siec",2},{"net",2},{"agenci",3},
+        {"agents",3},{"pliki",4},{"files",4},{"snake",5},
+        {"bezpieczenstwo",6},{"security",6},{"brave",7},
+        {"zadania",8},{"taskmgr",8},{"urzadzenia",9},{"devmgr",9},
+        {"instalator",10},{"installer",10},{"zainstaluj",10},
+        {"mc",11},{"archiwum",12},{"tar",12},{"atom",13},
+        {"programy",14},{"sklep",14},{"store",14},{"pip",14},
+        {"nano",15},{"msedit",16},{"remmina",17},{"putty",18},
+        {"dzwiek",19},{"mikser",19},{"sound",19},{"alsamixer",19},
+        {"terminal",0}};
+    for(unsigned i=0;i<sizeof(map)/sizeof(map[0]);i++)
+        if(streq(name,map[i].n))return map[i].id;
+    return -1;
+}
+
+/* Pasek zadan na dole pokazuje TYLKO aktualnie uruchomione
+   programy: aktywny (na wierzchu), zminimalizowane i zasloniete
+   innym oknem. Ikony aplikacji nieuruchomionych zostaja na
+   pulpicie, w pasku ich nie ma. */
+static const char *app_short(int which) {
+    switch (which) {
+    case 1: return "Dyski"; case 2: return "Siec";
+    case 3: return "Agenci"; case 4: return "Pliki";
+    case 5: return "Snake"; case 6: return "Ochrona";
+    case 7: return "Brave"; case 8: return "Zadania";
+    case 9: return "Urzadzenia"; case 10: return "Instalator";
+    case 11: return "MC"; case 12: return "Archiwa";
+    case 13: return "Atom";
+    case 14: return "Programy";
+    case 15: return "nano";
+    case 16: return "msedit";
+    case 17: return "Remmina";
+    case 18: return "PuTTY";
+    case 19: return "Dzwiek";
+    default: return "Aplikacja";
+    }
+}
+static int win_covered(int i) {  /* otwarte, ale zasloniete innym */
+    return i != app_open && (win_state[i] == 1 || win_state[i] == 3);
+}
+static void promote_window(void) {
+    /* po zamknieciu/minimalizacji aktywnego okna nastepne otwarte
+       (wczesniej zasloniete) wychodzi na wierzch */
+    if (app_open && win_state[app_open] != 2 && win_state[app_open])
+        return;
+    app_open = 0;
+    for (int i = 1; i <= 19; i++)
+        if (win_state[i] == 1 || win_state[i] == 3) app_open = i;
+}
+
+static void mac_str(char *dst, const struct net_info *n) {
+    dst[0] = 0;
+    for (int i = 0; i < 6; i++) {
+        char b[8]; num_str(b, n->mac[i], 16, 2);
+        scat(dst, b, 24);
+        if (i < 5) scat(dst, ":", 24);
+    }
+}
+
+
+/* ---------- NTP: serwer UMK w Toruniu (domyslny) ------------------
+   ntp.zegar.umk.pl - stratum 1, Polski Optyczny Zegar Atomowy,
+   Instytut Fizyki UMK / Krajowe Laboratorium FAMO (zrodlo:
+   pl.wikipedia.org/wiki/Serwer_czasu). Alias: zegar.umk.pl.
+   Synchronizacja wymaga stacku UDP/IP, ktorego kernel nie ma -
+   konfiguracja jest prawdziwa, sync uczciwie niedostepny. */
+#define NTP_SERVER "ntp.zegar.umk.pl"
+#define NTP_ALIAS  "zegar.umk.pl"
+static void cmd_ntp(const char *args) {
+    if (args && streq(args, "sync")) {
+        kputs("ntp sync: niedostepne - brak stacku UDP/IP, czasu "
+              "nie zsynchronizowano (stub uczciwy)\n");
+        return;
+    }
+    kputs("ntp: serwer domyslny " NTP_SERVER " (alias " NTP_ALIAS ")\n");
+    kputs("     Uniwersytet Mikolaja Kopernika w Toruniu, stratum 1,\n");
+    kputs("     Polski Optyczny Zegar Atomowy (Instytut Fizyki UMK / "
+          "KL FAMO)\n");
+    kputs("     port 123/udp; synchronizacja: niedostepna "
+          "(brak stacku UDP/IP)\n");
+    char dt[32];
+    if (drivers_datetime_str(dt, 32)) {
+        kputs("     czas lokalny z RTC: "); kputs(dt); kputs("\n");
+    }
+}
+
+/* ---------- pasek zadan: ikona sieci + godzina/data --------------- */
+static void taskbar_right(char *dst, int max) {
+    struct net_info net; drivers_net_info(&net);
+    struct sound_info snd; drivers_sound_info(&snd);
+    dst[0] = 0;
+    /* ikona sterowania dzwiekiem w pasku, obok polaczenia
+       internetowego oraz daty i godziny (3.1) */
+    scat(dst, snd.muted ? "[Dzwiek: mute] " : "[Dzwiek: ", max);
+    if (!snd.muted) {
+        char vb[12]; num_str(vb, (u64)snd.volume, 10, 0);
+        scat(dst, vb, max); scat(dst, "%] ", max);
+    }
+    scat(dst, "[Siec: ", max);
+    scat(dst, !net.present ? "brak" :
+              !net_admin_up ? "DOWN" :
+              net.link ? "UP" : "link DOWN", max);
+    scat(dst, "]  ", max);
+    char dt[32];
+    if (drivers_datetime_str(dt, 32)) scat(dst, dt, max);
+    else scat(dst, "RTC niedostepny", max);
+}
+static void print_taskbar_text(void) {
+    if (!taskbar_visible) {
+        kputs("\033[1;37;42m-- pasek ukryty (auto-hide) - "
+              "'taskbar show' pokazuje --\033[0m\n");
+        return;
+    }
+    char tb[96]; taskbar_right(tb, 96);
+    /* tylko uruchomione: aktywny wyrozniony, zminimalizowany :min,
+       zasloniety innym oknem :zasloniete; brak uruchomionych =
+       pasek pusty poza ikona sieci i zegarem po prawej */
+    if (start_menu_open) {
+        kputs("\033[1;37;40m Menu ArmaniOS (logo): [Terminal] [Dyski] "
+              "[Siec] [Agenci] [Ochrona] [Pliki] [Snake] [Brave] "
+              "[Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] "
+              "[Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] \033[0m\n");
+    }
+    /* logo ArmaniOS zamiast przycisku START (lewy koniec paska) */
+    kputs("\033[1;37;40m [logo ArmaniOS] \033[1;37;42m ");
+    for (int i = 1; i <= 19; i++) if (win_state[i]) {
+        if (i == app_open && win_state[i] != 2)
+            kputs("\033[1;30;47m[>");
+        else
+            kputs("[");
+        kputs(app_short(i));
+        if (win_state[i] == 2) kputs(":min");
+        else if (win_covered(i)) kputs(":zasloniete");
+        else if (win_state[i] == 3) kputs(":max");
+        if (i == app_open && win_state[i] != 2)
+            kputs("<]\033[1;37;42m ");
+        else
+            kputs("] ");
+    }
+    kputs(tb);
+    kputs(" \033[0m\n");
+    if (taskbar_autohide)
+        kputs("(pasek samoukrywajacy: po 'desktop' chowa sie; "
+              "'taskbar show|hide|auto on|auto off')\n");
+}
+
+/* ---------- dyski: testdisk / gparted (tylko odczyt) -------------- */
+static unsigned rd32(const unsigned char *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) |
+           ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+static const char *part_type_name(unsigned t) {
+    switch (t) {
+    case 0x83: return "Linux";
+    case 0x82: return "Linux swap";
+    case 0x0B: case 0x0C: return "FAT32";
+    case 0x0E: return "FAT16";
+    case 0x07: return "NTFS/exFAT";
+    case 0xEF: return "EFI System (ESP)";
+    case 0xEE: return "GPT protective";
+    case 0x05: case 0x0F: return "extended";
+    default: return "inny";
+    }
+}
+static void disk_lines(char lines[][72], int *count) {
+    int i = 0; char nb[24];
+    struct disk_info d; drivers_disk_info(&d);
+    if (!d.present) {
+        scpy(lines[i++], "Brak dysku (ATA/virtio-blk niewykryty)", 72);
+        *count = i; return;
+    }
+    scpy(lines[i], "Dysk: ", 72); scat(lines[i], d.model, 72); i++;
+    scpy(lines[i], "Typ: ", 72); scat(lines[i], d.kind, 72);
+    scat(lines[i], ", rozmiar: ", 72);
+    num_str(nb, d.sectors >> 11, 10, 0); scat(lines[i], nb, 72);
+    scat(lines[i], " MiB (", 72);
+    num_str(nb, d.sectors, 10, 0); scat(lines[i], nb, 72);
+    scat(lines[i], " sektorow)", 72); i++;
+    if (!d.readable) {
+        scpy(lines[i++], "Odczyt sektorow niedostepny (virtio-blk: "
+                         "brak kolejek) - partycji nie odczytano", 72);
+        *count = i; return;
+    }
+    static unsigned char sec[512];
+    if (!drivers_disk_read_sector(0, sec)) {
+        scpy(lines[i++], "Blad odczytu sektora 0 (ATA PIO)", 72);
+        *count = i; return;
+    }
+    scpy(lines[i], "Sektor 0: sygnatura 0x", 72);
+    num_str(nb, sec[511], 16, 2); scat(lines[i], nb, 72);
+    num_str(nb, sec[510], 16, 2); scat(lines[i], nb, 72);
+    scat(lines[i], sec[510] == 0x55 && sec[511] == 0xAA
+         ? " (MBR OK)" : " (brak sygnatury MBR)", 72); i++;
+    int gpt = 0;
+    for (int p = 0; p < 4; p++) {
+        const unsigned char *e = sec + 446 + p * 16;
+        unsigned type = e[4], start = rd32(e + 8), size = rd32(e + 12);
+        if (!type || !size) continue;
+        if (type == 0xEE) gpt = 1;
+        scpy(lines[i], "  p", 72);
+        num_str(nb, (u64)(p + 1), 10, 0); scat(lines[i], nb, 72);
+        scat(lines[i], ": 0x", 72);
+        num_str(nb, type, 16, 2); scat(lines[i], nb, 72);
+        scat(lines[i], " ", 72);
+        scat(lines[i], part_type_name(type), 72);
+        scat(lines[i], ", LBA ", 72);
+        num_str(nb, start, 10, 0); scat(lines[i], nb, 72);
+        scat(lines[i], ", ", 72);
+        num_str(nb, size >> 11, 10, 0); scat(lines[i], nb, 72);
+        scat(lines[i], " MiB", 72);
+        if (e[0] == 0x80) scat(lines[i], " [boot]", 72);
+        { const char *fs = type == 0xEE ? 0 : fs_detect_at(start);
+          scat(lines[i], " FS=", 72);
+          scat(lines[i], fs ? fs : "nieznany", 72); }
+        i++;
+    }
+    if (gpt && drivers_disk_read_sector(1, sec)) {
+        int sig = sec[0]=='E' && sec[1]=='F' && sec[2]=='I' &&
+                  sec[3]==' ' && sec[4]=='P' && sec[5]=='A' &&
+                  sec[6]=='R' && sec[7]=='T';
+        scpy(lines[i++], sig ? "GPT: naglowek 'EFI PART' OK (LBA1)"
+                             : "GPT: brak naglowka EFI PART", 72);
+        if (sig && drivers_disk_read_sector(2, sec)) {
+            for (int p = 0; p < 4; p++) {
+                const unsigned char *e = sec + p * 128;
+                int empty = 1;
+                for (int k = 0; k < 16; k++) if (e[k]) empty = 0;
+                if (empty) continue;
+                unsigned first = rd32(e + 32), last = rd32(e + 40);
+                scpy(lines[i], "  GPT partycja ", 72);
+                num_str(nb, (u64)(p + 1), 10, 0); scat(lines[i], nb, 72);
+                scat(lines[i], ": LBA ", 72);
+                num_str(nb, first, 10, 0); scat(lines[i], nb, 72);
+                scat(lines[i], "-", 72);
+                num_str(nb, last, 10, 0); scat(lines[i], nb, 72);
+                scat(lines[i], ", ", 72);
+                num_str(nb, (last >= first ? last - first + 1 : 0) >> 11,
+                        10, 0);
+                scat(lines[i], nb, 72); scat(lines[i], " MiB", 72);
+                i++;
+            }
+        }
+    }
+    *count = i;
+}
+static void print_lines(char lines[][72], int n) {
+    for (int i = 0; i < n; i++) { kputs(lines[i]); kputs("\n"); }
+}
+static void cmd_testdisk(void) {
+    kputs("testdisk (wbudowana biblioteka ArmaniOS, tylko odczyt)\n");
+    char lines[14][72]; int n;
+    disk_lines(lines, &n);
+    print_lines(lines, n);
+    struct disk_info d; drivers_disk_info(&d);
+    if (d.present && d.readable) {
+        static unsigned char sec[512];
+        kputs("Analiza sygnatur:\n");
+        if (drivers_disk_read_sector(0, sec))
+            kputs(sec[510] == 0x55 && sec[511] == 0xAA
+                  ? "  MBR/bootloader: wykryty (HOOD stage1)\n"
+                  : "  MBR: brak sygnatury\n");
+        /* FAT boot sector partycji ESP zwykle pod LBA partycji;
+           ISO9660: 'CD001' w sektorze 64 (2048*16/512) */
+        if (drivers_disk_read_sector(64, sec) &&
+            sec[1]=='C' && sec[2]=='D' && sec[3]=='0' &&
+            sec[4]=='0' && sec[5]=='1')
+            kputs("  ISO9660: wykryty (obraz CD)\n");
+        kputs("Odzyskiwanie: raport gotowy; zapis/naprawa tablicy "
+              "ZABLOKOWANE (tryb tylko-odczyt, obraz live chroniony)\n");
+    }
+}
+static void cmd_gparted(const char *args) {
+    if (args && (streq(args, "format") || streq(args, "delete") ||
+                 streq(args, "usun") || starts(args, "format ") ||
+                 starts(args, "delete "))) {
+        kputs("gparted: operacja destrukcyjna ZABLOKOWANA "
+              "(symulacja: nic nie zmieniono, obraz live chroniony)\n");
+        return;
+    }
+    kputs("gparted (tekstowy, tylko odczyt; GUI: 'disks')\n");
+    char lines[14][72]; int n;
+    disk_lines(lines, &n);
+    print_lines(lines, n);
+    kputs("Operacje format/usun: zablokowane (symulacja)\n");
+}
+
+/* ---------- aplikacja GUI: zarzadzanie polaczeniem ---------------- */
+static void net_lines(char lines[][72], int *count) {
+    int i = 0;
+    struct net_info net; drivers_net_info(&net);
+    scpy(lines[i++], "Polaczenie sieciowe", 72);
+    if (!net.present) {
+        scpy(lines[i++], "eth0: brak karty sieciowej", 72);
+    } else {
+        scpy(lines[i], "eth0: ", 72); scat(lines[i], net.name, 72); i++;
+        scpy(lines[i], "MAC: ", 72);
+        if (net.mac_valid) { char m[24]; mac_str(m, &net);
+                             scat(lines[i], m, 72); }
+        else scat(lines[i], "(nieodczytany)", 72);
+        i++;
+        scpy(lines[i], "Link: ", 72);
+        scat(lines[i], !net_admin_up ? "DOWN (admin, wlacz: net up)" :
+                       net.link ? "UP" : "DOWN", 72); i++;
+        scpy(lines[i++], "IP: brak (brak stacku TCP/IP/DHCP)", 72);
+    }
+    scpy(lines[i], "NTP: ", 72); scat(lines[i], NTP_SERVER, 72);
+    scat(lines[i], " (UMK Torun)", 72); i++;
+    scpy(lines[i], "Transport: ", 72); scat(lines[i], net_transport_name(), 72); scat(lines[i], " (net transport http|https|tor)", 72); i++;
+    scpy(lines[i++], "Przyciski: [net up] [net down] [net dhcp] "
+                     "[ntp sync]", 72);
+    *count = i;
+}
+static const char *app_title(int which) {
+    switch (which) {
+    case 1: return "Zarzadzanie dyskami (Acronis Disk Director)";
+    case 2: return "Zarzadzanie polaczeniem (GUI)";
+    case 3: return "Agenci AI (GUI)";
+    case 4: return "Pliki - menedzer plikow (GUI)";
+    case 5: return "Snake (gra)";
+    case 6: return "Bezpieczenstwo (GUI)";
+    case 7: return "Brave (przegladarka GUI)";
+    case 8: return "Menedzer zadan (procesow)";
+    case 9: return "Menedzer urzadzen";
+    case 10: return "Zainstaluj ArmaniOS (instalator GUI)";
+    case 11: return "Midnight Commander (GUI)";
+    case 12: return "Menedzer archiwow (GUI)";
+    case 13: return "Atom (edytor/terminal)";
+    case 14: return "Programy (getit + python-pip)";
+    case 15: return "nano (edytor tekstu)";
+    case 16: return "msedit (edytor tekstu)";
+    case 17: return "Remmina (zdalny pulpit GUI)";
+    case 18: return "PuTTY (SSH/telnet/serial)";
+    case 19: return "Sterowanie dzwiekiem (mikser)";
+    default: return "Aplikacja";
+    }
+}
+static int app_lines(int which, char lines[][72]) {
+    if (which == 1) return diskdirector_lines(lines, 24);
+    if (which == 14) return programs_gui_lines(lines, 24);
+    if (which == 15 || which == 16) return editor_gui_lines(which, lines, 24);
+    if (which == 17) return remmina_gui_lines(lines, 16);
+    if (which == 18) return putty_gui_lines(lines, 16);
+    if (which == 19) {
+        struct sound_info snd; drivers_sound_info(&snd);
+        int n = 0; char nb[12];
+        scpy(lines[n++], "Sterowanie dzwiekiem", 72);
+        scpy(lines[n], "Urzadzenie: ", 72);
+        scat(lines[n], snd.present ? snd.name :
+             snd.pc_speaker ? "PC speaker" : "brak karty", 72); n++;
+        scpy(lines[n], "Glosnosc Master: [", 72);
+        int bars = snd.muted ? 0 : snd.volume / 5;
+        for (int i = 0; i < 20; i++) scat(lines[n], i < bars ? "#" : "-", 72);
+        scat(lines[n], "] ", 72);
+        num_str(nb, (u64)snd.volume, 10, 0); scat(lines[n], nb, 72);
+        scat(lines[n], snd.muted ? "% [mute]" : "%", 72); n++;
+        scpy(lines[n++], "Komendy: sound volume 0-100 | sound mute | sound unmute", 72);
+        scpy(lines[n++], "alsamixer 50 | aplay test | ikona w pasku obok sieci i zegara", 72);
+        return n;
+    }
+    if (which == 3) return agents_gui_lines(lines, 24);
+    if (which == 4) return vfs_gui_lines(lines, 16);
+    if (which == 5) return snake_gui_lines(lines, 16);
+    if (which == 7) return brave_gui_lines(lines, 16);
+    if (which == 8) return tasks_gui_lines(lines, 16);
+    if (which == 9) return devices_gui_lines(lines, 16);
+    if (which == 10) return installer_gui_lines(lines, 16);
+    if (which == 11) return mc_gui_lines(lines, 16);
+    if (which == 12) return archive_gui_lines(lines, 16);
+    if (which == 13) return atom_gui_lines(lines, 24);
+    if (which == 6) {
+        int n = 0;
+        scpy(lines[n++], "Bezpieczenstwo ArmaniOS", 72);
+        scpy(lines[n], "Lockdown: ", 72);
+        scat(lines[n], security_lockdown_active() ? "WLACZONY" : "wylaczony", 72);
+        n++;
+        scpy(lines[n++], "Szczegoly: security status, audyt: security log", 72);
+        scpy(lines[n++], "Auto-update: security auto-update status", 72);
+        return n;
+    }
+    { int n; net_lines(lines, &n); return n; }
+}
+void desktop_open_app(int which) {
+    app_open = which;
+    if (which >= 1 && which <= 19 && win_state[which] != 3)
+        win_state[which] = 1;
+}
+static void cmd_app_window(int which) {
+    desktop_open_app(which);
+    char lines[24][72]; int n = app_lines(which, lines);
+    kputs("+-- "); kputs(app_title(which));
+    kputs("        [ _ ] [ [] ] [ X ] --+\n");
+    kputs("    MINIMALIZUJ  MAKSYMALIZUJ  ZAMKNIJ (window "
+          "minimize|maximize|close)\n");
+    print_lines(lines, n);
+    kputs("'desktop' rysuje okno na pulpicie/framebufferze\n");
+}
+
+/* ---------- monitor zasobow (dane prawdziwe z kernela) ------------ */
+extern char _load_start, _bss_end;
+static void monitor_lines(char lines[][48], int *count) {
+    int i = 0;
+    char nb[24];
+    scpy(lines[i++], "MONITOR ZASOBOW", 48);
+    scpy(lines[i], "CPU: ", 48);
+    scat(lines[i], drivers_cpu_name(), 48); i++;
+    scpy(lines[i], "arch: ", 48); scat(lines[i], arch_name(), 48);
+    scat(lines[i], "  kernel ", 48); scat(lines[i], KERNEL_NAME, 48);
+    scat(lines[i], " ", 48); scat(lines[i], KERNEL_VERSION, 48); i++;
+    num_str(nb, (u64)(&_bss_end - &_load_start) / 1024, 10, 0);
+    scpy(lines[i], "RAM kernela: ", 48); scat(lines[i], nb, 48);
+    scat(lines[i], " KiB", 48); i++;
+    num_str(nb, drivers_uptime_seconds(), 10, 0);
+    scpy(lines[i], "uptime: ", 48); scat(lines[i], nb, 48);
+    scat(lines[i], " s", 48); i++;
+    num_str(nb, (u64)cmd_count, 10, 0);
+    scpy(lines[i], "komend sesji: ", 48); scat(lines[i], nb, 48); i++;
+    int act, tot; drivers_counts(&act, &tot);
+    scpy(lines[i], "sterowniki: ", 48);
+    num_str(nb, (u64)act, 10, 0); scat(lines[i], nb, 48);
+    scat(lines[i], "/", 48);
+    num_str(nb, (u64)tot, 10, 0); scat(lines[i], nb, 48);
+    scat(lines[i], " aktywnych", 48); i++;
+    struct net_info net; drivers_net_info(&net);
+    scpy(lines[i], "siec: ", 48);
+    if (!net.present) scat(lines[i], "brak karty", 48);
+    else if (!net_admin_up) scat(lines[i], "eth0 DOWN (admin)", 48);
+    else scat(lines[i], net.link ? "eth0 link UP, brak IP"
+                                  : "eth0 link DOWN", 48);
+    i++;
+    { char nb2[24]; num_str(nb2, (u64)tasks_count_running(), 10, 0); scpy(lines[i], "zadania aktywne: ", 48); scat(lines[i], nb2, 48); i++; }
+    scpy(lines[i++], "agenci: agents list", 48);
+    *count = i;
+}
+static void cmd_monitor(void) {
+    char lines[12][48]; int n;
+    monitor_lines(lines, &n);
+    for (int i = 0; i < n; i++) { kputs(lines[i]); kputs("\n"); }
+}
+
+/* ---------- pulpit tekstowy (serial, wszystkie architektury) ------ */
+/* Szerokosc 100: terminal 66 + monitor 30 po prawej (default). */
+static void pad_to(const char *s, int width) {
+    int n = slen(s);
+    if (n > width) { /* przytnij, zeby ramka sie nie rozjechala */
+        char tmp[64]; scpy(tmp, s, width + 1); kputs(tmp); return;
+    }
+    kputs(s);
+    for (int i = n; i < width; i++) kputs(" ");
+}
+static void cmd_desktop_text(void) {
+    char mon[12][48]; int mn;
+    monitor_lines(mon, &mn);
+    kputs("\033[1;37;44m ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
+          " - pulpit (LXDE/Openbox style)   ikony aplikacji:\033[0m\n");
+    kputs(" [Terminal] [Dyski] [Siec] [Agenci] [Bezpieczenstwo] "
+          "[Pliki] [Snake] [Brave] [Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] [Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY]\n");
+    kputs("+------------------------------------------------------------------+"
+          "------------------------------+\n");
+    /* wiersze: lewa = terminal Atom, prawa = monitor */
+    const char *term_head = "| TERMINAL (jak panel w Atomie)";
+    pad_to(term_head, 67);
+    kputs("| ");
+    pad_to(mon[0], 28); kputs("|\n");
+    int rows = mn > 9 ? mn : 9;
+    for (int r = 0; r < rows; r++) {
+        char left[80]; left[0] = 0;
+        scat(left, "| ", 80);
+        if (r == rows - 1) {
+            scat(left, "\033[1;32marmani@armanios:~$\033[0m _", 80);
+        } else if (r < hist_count && r < HIST) {
+            int start = hist_count > HIST ? hist_count - HIST : 0;
+            int idx = (start + r) % HIST;
+            if (history[idx][0]) {
+                scat(left, "\033[36m$\033[0m ", 80);
+                scat(left, history[idx], 80);
+            }
+        }
+        /* pad liczony bez kodow ANSI: przyblizenie stalą szerokoscia */
+        kputs(left);
+        int vis = slen(left);
+        /* odejmij dlugosc sekwencji ANSI w left */
+        for (int k = 0; left[k]; k++)
+            if (left[k] == '\033') {
+                int j = k;
+                while (left[j] && left[j] != 'm') j++;
+                vis -= (j - k + 1);
+                k = j;
+            }
+        for (int k = vis; k < 67; k++) kputs(" ");
+        kputs("| ");
+        pad_to(r + 1 < mn ? mon[r + 1] : "", 28);
+        kputs("|\n");
+    }
+    kputs("+------------------------------------------------------------------+"
+          "------------------------------+\n");
+    if (app_open && win_state[app_open] == 2) {
+        kputs("[okno zminimalizowane do paska: ");
+        kputs(app_title(app_open));
+        kputs(" - 'window restore' przywraca]\n");
+    } else if (app_open) {
+        char lines[24][72]; int ln = app_lines(app_open, lines);
+        kputs("[okno: "); kputs(app_title(app_open));
+        kputs(win_state[app_open] == 3 ? " (zmaksymalizowane)" : "");
+        kputs("        [ _ ] [ [] ] [ X ]]\n");
+        kputs("    MINIMALIZUJ  MAKSYMALIZUJ  ZAMKNIJ\n");
+        print_lines(lines, ln);
+    }
+    print_taskbar_text();
+    kputs("Komendy dalej w shellu ponizej; 'desktop fb' rysuje pulpit "
+          "na framebufferze (x86_64).\n");
+}
+
+/* ---------- framebuffer Bochs VBE (x86_64, QEMU std VGA) ---------- */
+#ifdef ARCH_X86_64
+static inline void outw_(u16 port, u16 v) {
+    __asm__ volatile("outw %0, %1" :: "a"(v), "Nd"(port));
+}
+static inline u16 inw_(u16 port) {
+    u16 v; __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(port)); return v;
+}
+#define VBE_INDEX 0x01CE
+#define VBE_DATA  0x01CF
+static void vbe_write(u16 reg, u16 v) { outw_(VBE_INDEX, reg); outw_(VBE_DATA, v); }
+static u16 vbe_read(u16 reg) { outw_(VBE_INDEX, reg); return inw_(VBE_DATA); }
+
+#define FB_W 1024
+#define FB_H 768
+static volatile u32 *fb;
+static int fb_active;
+static void fb_rect(int x, int y, int w, int h, u32 color) {
+    for (int j = y; j < y + h && j < FB_H; j++)
+        for (int i = x; i < x + w && i < FB_W; i++)
+            if (i >= 0 && j >= 0) fb[j * FB_W + i] = color;
+}
+static void fb_text(int x, int y, const char *s, u32 color) {
+    for (int n = 0; s[n]; n++) {
+        unsigned char c = (unsigned char)s[n];
+        if (c < 32 || c > 126) c = '?';
+        for (int row = 0; row < 16; row++) {
+            u8 bits = font8x16[c - 32][row];
+            for (int col = 0; col < 8; col++)
+                if (bits & (0x80 >> col)) {
+                    int px = x + n * 8 + col, py = y + row;
+                    if (px < FB_W && py < FB_H) fb[py * FB_W + px] = color;
+                }
+        }
+    }
+}
+
+/* Tekst skalowany (font 8x16 x scale) - naglowki Brave. */
+static void fb_text_big(int x, int y, const char *s, u32 color, int scale) {
+    for (int n = 0; s[n]; n++) {
+        unsigned char c = (unsigned char)s[n];
+        if (c < 32 || c > 126) c = '?';
+        for (int row = 0; row < 16; row++) {
+            u8 bits = font8x16[c - 32][row];
+            for (int col = 0; col < 8; col++)
+                if (bits & (0x80 >> col))
+                    fb_rect(x + (n * 8 + col) * scale, y + row * scale,
+                            scale, scale, color);
+        }
+    }
+}
+static void fb_circle(int cx, int cy, int r, u32 color) {
+    for (int j = -r; j <= r; j++)
+        for (int i = -r; i <= r; i++)
+            if (i * i + j * j <= r * r) fb_rect(cx + i, cy + j, 1, 1, color);
+}
+
+/* ---------- logo ArmaniOS ----------------------------------------
+   Identyczne logo jak na wideo Armaniego: bialy gotycki monogram
+   w tarczy z kolcami na czarnym tle, odtworzone bitmapa 1-bit
+   rysowana przez kernel (kernel/logo_bitmap.h, proporcje 201x214
+   z klatki frontowej; bez wklejania klatki wideo do repo).
+   Faza animacji zweza obraz (obrot 3D jak na wideo). */
+static void fb_logo(int cx, int cy, int h, int phase) {
+    static const int width_pct[8] = {100, 82, 55, 30, 55, 82, 100, 92};
+    int w = h * LOGO_W / LOGO_H * width_pct[phase & 7] / 100;
+    if (w < 4) w = 4;
+    int x0 = cx - w / 2, y0 = cy - h / 2;
+    for (int y = 0; y < h; y++) {
+        int sy = y * LOGO_H / h;
+        for (int x = 0; x < w; x++) {
+            int sx = x * LOGO_W / w;
+            if (logo_bitmap[sy][sx / 8] & (0x80 >> (sx % 8)))
+                fb_rect(x0 + x, y0 + y, 1, 1, 0xFFFFFF);
+        }
+    }
+}
+static void fb_delay(int n) {
+    for (volatile int i = 0; i < n * 400000; i++) { }
+}
+static int fb_init(void) {
+    u32 bar = drivers_fb_bar();
+    if (!bar || vbe_read(0) < 0xB0C0) return 0;
+    vbe_write(4, 0); vbe_write(1, FB_W); vbe_write(2, FB_H);
+    vbe_write(3, 32); vbe_write(4, 0x41);
+    fb = (volatile u32 *)(unsigned long)bar;
+    fb_active = 1;
+    return 1;
+}
+/* Ekran ladowania: czarne tlo, animowane logo, nazwa i pasek
+   postepu. Klatki rysuje kernel; faza logo imituje obrot. */
+static void fb_boot_frame(int progress, int phase, const char *status) {
+    fb_rect(0, 0, FB_W, FB_H, 0x000000);
+    fb_logo(FB_W / 2, 300, 340, phase);
+    const char *name = "ArmaniOS";
+    fb_text_big(FB_W / 2 - slen(name) * 16, 512, name, 0xFFFFFF, 4);
+    const char *sub = "kernel " KERNEL_NAME " " KERNEL_VERSION " - ladowanie systemu";
+    fb_text(FB_W / 2 - slen(sub) * 4, 592, sub, 0xB0BEC5);
+    int bx = FB_W / 2 - 220, by = 640;
+    fb_rect(bx - 2, by - 2, 444, 16, 0x37474F);
+    fb_rect(bx, by, 440 * progress / 100, 12, 0xFFFFFF);
+    fb_text(FB_W / 2 - slen(status) * 4, by + 28, status, 0x90A4AE);
+}
+/* Glowa lwa Brave rysowana wlasnymi ksztaltami kernela:
+   pomaranczowa tarcza + biala twarz (bez zasobow Brave). */
+static void fb_lion(int cx, int cy, int s) {
+    /* tarcza: prostokat + trojkatny dol */
+    fb_rect(cx - 3 * s, cy - 4 * s, 6 * s, 6 * s, 0xFB542B);
+    for (int j = 0; j < 3 * s; j++)
+        fb_rect(cx - 3 * s + j / 2, cy + 2 * s + j, 6 * s - j, 1, 0xFB542B);
+    fb_rect(cx - 3 * s, cy - 4 * s, s, s, 0xE64A19);
+    fb_rect(cx + 2 * s, cy - 4 * s, s, s, 0xE64A19);
+    /* biala twarz lwa */
+    fb_rect(cx - 2 * s, cy - 3 * s, 4 * s, 3 * s, 0xFFFFFF);
+    fb_rect(cx - s, cy, 2 * s, 2 * s, 0xFFFFFF);
+    fb_rect(cx - 2 * s + s / 2, cy - 2 * s, s / 2 + 2, s / 2 + 2, 0xFB542B);
+    fb_rect(cx + s, cy - 2 * s, s / 2 + 2, s / 2 + 2, 0xFB542B);
+    fb_rect(cx - s / 2, cy - s / 2, s, s / 2, 0xFB542B); /* nos */
+    fb_rect(cx - s / 4, cy + s, s / 2, s, 0xFB542B);     /* broda */
+}
+/* Okno Brave jak na zrzucie prawdziwego Brave: pasek zakladek,
+   pasek adresu z ikonami, strona startowa z gradientem
+   fioletowo-rozowym, lwem i "Privacy. By Default." */
+static void fb_draw_brave(int wx, int wy, int ww, int wh) {
+    /* pasek zakladek */
+    fb_rect(wx, wy, ww, 34, 0xDEE1E6);
+    fb_rect(wx + 8, wy + 6, 230, 28, 0xFFFFFF);          /* zakladka */
+    fb_lion(wx + 26, wy + 20, 3);
+    fb_text(wx + 44, wy + 12, "Welcome to Brave", 0x202124);
+    fb_text(wx + 218, wy + 12, "x", 0x5F6368);
+    fb_text(wx + 252, wy + 12, "+", 0x5F6368);           /* nowa zakladka */
+    if (brave_tab_count() > 1) {
+        char tb[32]; tb[0] = 0; scat(tb, "zakladek: ", 32);
+        char nb[12]; num_str(nb, brave_tab_count(), 10, 0); scat(tb, nb, 32);
+        fb_text(wx + 276, wy + 12, tb, 0x5F6368);
+    }
+    /* przyciski okna po prawej: minimalizuj/maksymalizuj/zamknij */
+    { const char *btns[3] = { "_", "[]", "X" };
+      const u32 btn_bg[3] = { 0x9AA0A6, 0x9AA0A6, 0xC62828 };
+      for (int b = 0; b < 3; b++) {
+          int bx = wx + ww - 108 + b * 36;
+          fb_rect(bx, wy + 6, 32, 22, btn_bg[b]);
+          fb_text(bx + (b == 1 ? 8 : 12), wy + 9, btns[b], 0xFFFFFF);
+      } }
+    /* pasek adresu */
+    int ay = wy + 34;
+    fb_rect(wx, ay, ww, 40, 0xFFFFFF);
+    fb_text(wx + 14, ay + 12, "<", 0x5F6368);            /* wstecz */
+    fb_text(wx + 38, ay + 12, ">", 0xBDC1C6);            /* dalej */
+    fb_circle(wx + 72, ay + 20, 8, 0x5F6368);            /* odswiez */
+    fb_circle(wx + 72, ay + 20, 5, 0xFFFFFF);
+    fb_rect(wx + 92, ay + 6, ww - 330, 28, 0xF1F3F4);    /* pole adresu */
+    fb_rect(wx + 102, ay + 12, 14, 16, 0xFB542B);        /* tarcza Shields */
+    fb_rect(wx + 106, ay + 16, 6, 8, 0xFFFFFF);
+    fb_text(wx + 126, ay + 12, brave_current_url(), 0x202124);
+    /* ikony po prawej: Shields, Rewards, VPN, menu */
+    int ix = wx + ww - 220;
+    fb_rect(ix, ay + 10, 16, 20, 0x5F6368);              /* Shields */
+    fb_rect(ix + 4, ay + 14, 8, 10, 0xFFFFFF);
+    fb_lion(ix + 48, ay + 20, 3);                        /* Rewards */
+    fb_rect(ix + 78, ay + 8, 58, 24, 0xF1F3F4);          /* VPN */
+    fb_text(ix + 88, ay + 12, "VPN", 0x202124);
+    fb_text(ix + 152, ay + 12, "=", 0x5F6368);           /* menu */
+    fb_text(ix + 152, ay + 18, "=", 0x5F6368);
+    /* transport w pasku */
+    char tr[64]; tr[0] = 0; scat(tr, "transport: ", 64);
+    scat(tr, net_transport_name(), 64);
+    if (net_transport_is_tor()) scat(tr, " (Tor)", 64);
+    /* strona: gradient fioletowo-rozowy */
+    int py = ay + 40, ph = wy + wh - py;
+    for (int j = 0; j < ph; j++) {
+        int t = ph ? j * 255 / ph : 0;
+        u32 r = 0x6A + (0xE8 - 0x6A) * t / 255;
+        u32 g = 0x3D + (0x8A - 0x3D) * t / 255;
+        u32 b = 0x9E - (0x9E - 0x7A) * t / 255;
+        fb_rect(wx, py + j, ww, 1, (r << 16) | (g << 8) | b);
+    }
+    /* wzgorza na dole + dekoracje */
+    for (int i = 0; i < ww; i++) {
+        int hill = ph - 60 - (i * i) / (ww * 6);
+        if (hill < ph - 140) hill = ph - 140;
+        fb_rect(wx + i, py + hill, 1, ph - hill, 0x5E35B1);
+    }
+    fb_circle(wx + 90, py + 90, 6, 0xFFAB91);
+    fb_circle(wx + ww - 110, py + 70, 8, 0xCE93D8);
+    fb_text(wx + 150, py + 150, "+", 0xFF8A65);
+    fb_text(wx + ww - 180, py + 190, "+", 0xBA68C8);
+    fb_text(wx + 14, py + 8, tr, 0xFFFFFF);
+    int cx = wx + ww / 2;
+    if (streq(brave_current_url(), "brave://welcome") ||
+        streq(brave_current_url(), "about:armanios")) {
+        fb_lion(cx, py + 92, 11);                        /* duzy lew */
+        const char *h = "Privacy. By Default.";
+        fb_text_big(cx - slen(h) * 8, py + 168, h, 0xFFFFFF, 2);
+        const char *s1 = "Get Brave protection on every link you click. Just set";
+        const char *s2 = "Brave as default and browse. Privately.";
+        fb_text(cx - slen(s1) * 4, py + 216, s1, 0xF3E5F5);
+        fb_text(cx - slen(s2) * 4, py + 238, s2, 0xF3E5F5);
+        fb_rect(cx - 150, py + 272, 300, 40, 0x3D5AFE);  /* przycisk */
+        fb_rect(cx - 150, py + 272, 300, 6, 0x536DFE);
+        const char *btn = "Set Brave as default browser";
+        fb_text(cx - slen(btn) * 4, py + 284, btn, 0xFFFFFF);
+        fb_text(cx - 16, py + 330, "Skip", 0xFFFFFF);
+    } else {
+        char lines[16][72]; int ln = brave_gui_lines(lines, 16);
+        fb_rect(wx + 60, py + 50, ww - 120, 260, 0xFFFFFF);
+        for (int i = 3; i < ln && i < 14; i++)
+            fb_text(wx + 80, py + 70 + (i - 3) * 22, lines[i], 0x202124);
+    }
+}
+
+/* Okno Atom jak na zdjeciu: drzewo plikow po lewej, zakladki
+   edytora, menu kontekstowe "Open Terminal Here", panel
+   terminala (armash) na dole. */
+static void fb_draw_atom(int wx, int wy, int ww, int wh) {
+    fb_rect(wx, wy, ww, wh, 0x21252B);              /* tlo Atom dark */
+    fb_rect(wx, wy, ww, 28, 0x1B1E23);              /* pasek tytulu */
+    fb_text(wx + 10, wy + 6, "Atom - README.md - ArmaniOS", 0xD7DAE0);
+    { const char *btns[3] = { "_", "[]", "X" };
+      const u32 btn_bg[3] = { 0x3A3F4B, 0x3A3F4B, 0xC62828 };
+      for (int b = 0; b < 3; b++) {
+          int bx = wx + ww - 108 + b * 36;
+          fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
+          fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
+      } }
+    /* drzewo plikow po lewej */
+    int tw = 220;
+    fb_rect(wx, wy + 28, tw, wh - 28, 0x282C34);
+    fb_text(wx + 10, wy + 36, "Project", 0x9DA5B4);
+    const char *tree[] = { "v home/armani", "  README.md", "  hello.sh",
+        "  czytaj.txt", "  .ssh/", "v mnt/jrk (JRK)",
+        "  (pliki uzytkownika)", "> bin/", "> usr/bin (getit)",
+        "> etc/", "> opt/" };
+    for (int i = 0; i < 11; i++) {
+        int ty2 = wy + 62 + i * 22;
+        if (i == 1) fb_rect(wx + 4, ty2 - 3, tw - 8, 20, 0x3A3F4B);
+        fb_text(wx + 12, ty2, tree[i],
+                i == 1 ? 0xFFFFFF : 0xABB2BF);
+    }
+    /* zakladki edytora */
+    int ex = wx + tw;
+    fb_rect(ex, wy + 28, ww - tw, 32, 0x21252B);
+    fb_rect(ex + 6, wy + 32, 150, 28, 0x282C34);
+    fb_text(ex + 16, wy + 38, atom_current_file(), 0xFFFFFF);
+    fb_text(ex + 138, wy + 38, "x", 0x9DA5B4);
+    fb_rect(ex + 162, wy + 32, 120, 28, 0x1B1E23);
+    fb_text(ex + 172, wy + 38, "hello.sh", 0x9DA5B4);
+    fb_text(ex + 292, wy + 38, "+", 0x9DA5B4);
+    /* edytor: README.md z numerami linii */
+    fb_rect(ex, wy + 60, ww - tw, wh - 60 - 170, 0x282C34);
+    const char *code[] = { "# ArmaniOS", "",
+        "Kernel bare-metal w C, pulpit framebuffer,",
+        "shell armash (/bin/armash), agenci AI,",
+        "getit, JRK, instalator graficzny live.", "",
+        "Terminal na dole: armash - wpisz help.", "",
+        "## Dostawcy agentow", "agents providers",
+        "sudo agents provider openai", "", "## Sterowniki",
+        "bluetoothctl / iw / ifconfig / input status" };
+    for (int i = 0; i < 14; i++) {
+        char nb[8]; num_str(nb, (u64)(i + 1), 10, 2);
+        fb_text(ex + 10, wy + 74 + i * 22, nb, 0x636D83);
+        fb_text(ex + 42, wy + 74 + i * 22, code[i],
+                i == 0 || i == 8 || i == 12 ? 0xE06C75 : 0xABB2BF);
+    }
+    /* menu kontekstowe (jak na zdjeciu) */
+    int mx = wx + 250, my = wy + 270;
+    fb_rect(mx, my, 250, 128, 0x353B45);
+    fb_rect(mx, my, 250, 2, 0x528BFF);
+    const char *menu[] = { "Open Terminal Here", "New File",
+                           "New Folder", "Rename", "Delete" };
+    for (int i = 0; i < 5; i++) {
+        if (i == 0) fb_rect(mx + 4, my + 6, 242, 22, 0x528BFF);
+        fb_text(mx + 14, my + 10 + i * 24, menu[i],
+                i == 0 ? 0xFFFFFF : 0xD7DAE0);
+    }
+    /* panel terminala na dole */
+    int py = wy + wh - 170;
+    fb_rect(ex, py, ww - tw, 170, 0x1B1E23);
+    fb_rect(ex, py, ww - tw, 24, 0x21252B);
+    fb_text(ex + 10, py + 4, "Terminal (armash) - ", 0x9DA5B4);
+    fb_text(ex + 170, py + 4, atom_terminal_dir(), 0x7EE787);
+    int ty = py + 36;
+    int start = hist_count > 4 ? hist_count - 4 : 0;
+    for (int h = start; h < hist_count && ty < py + 130; h++) {
+        char line[80]; line[0] = 0;
+        scat(line, "armani@armanios:~$ ", 80);
+        scat(line, history[h % HIST], 80);
+        fb_text(ex + 10, ty, line, 0xABB2BF);
+        ty += 22;
+    }
+    fb_text(ex + 10, ty, "armani@armanios:~$ _", 0x7EE787);
+}
+
+/* Okno Disk Director w stylu Acronis: pasek operacji, lista
+   dyskow po lewej, graficzny pasek partycji z kolorami,
+   tabela partycji i wlasciwosci. */
+static void fb_draw_disks(int wx, int wy, int ww, int wh) {
+    fb_rect(wx, wy, ww, wh, 0xF0F0F0);
+    fb_rect(wx, wy, ww, 28, 0x1565C0);
+    fb_text(wx + 10, wy + 6, "Zarzadzanie dyskami - Acronis Disk Director (ArmaniOS)", 0xFFFFFF);
+    { const char *btns[3] = { "_", "[]", "X" };
+      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      for (int b = 0; b < 3; b++) {
+          int bx = wx + ww - 108 + b * 36;
+          fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
+          fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
+      } }
+    const char *ops[] = { "Utworz", "Usun", "Formatuj", "Rozmiar",
+                          "Przenies", "Konwertuj", "Zastosuj", "Cofnij" };
+    for (int i = 0; i < 8; i++) {
+        int ox = wx + 12 + i * 112;
+        fb_rect(ox, wy + 40, 104, 34, i == 6 ? 0x2E7D32 : 0xFFFFFF);
+        fb_rect(ox, wy + 40, 104, 3, 0x1565C0);
+        fb_text(ox + 10, wy + 50, ops[i], i == 6 ? 0xFFFFFF : 0x1565C0);
+    }
+    /* lista dyskow po lewej */
+    fb_rect(wx + 12, wy + 90, 210, wh - 110, 0xFFFFFF);
+    fb_text(wx + 22, wy + 100, "Dyski", 0x1565C0);
+    char lines[24][72]; int ln = diskdirector_lines(lines, 24);
+    for (int i = 2; i < 5 && i < ln; i++) {
+        char tmp[28]; scpy(tmp, lines[i], 28);
+        if (lines[i][0] == '>')
+            fb_rect(wx + 16, wy + 122 + (i - 2) * 44, 202, 40, 0xBBDEFB);
+        fb_text(wx + 22, wy + 132 + (i - 2) * 44, tmp, 0x10222E);
+    }
+    fb_text(wx + 22, wy + 270, "disks select sda|sdb|ram0", 0x546E7A);
+    fb_text(wx + 22, wy + 294, "sudo disks op format", 0x546E7A);
+    fb_text(wx + 22, wy + 318, "sudo disks apply", 0x546E7A);
+    /* graficzny pasek partycji */
+    int bx = wx + 238, bw = ww - 262;
+    fb_text(bx, wy + 100, "Pasek partycji (graficzny)", 0x1565C0);
+    struct dd_part parts[8]; unsigned total = 0;
+    int np = diskdirector_partitions(parts, 8, &total);
+    const u32 cols[] = { 0x42A5F5, 0x66BB6A, 0xFFA726, 0xAB47BC,
+                         0x26A69A, 0xEF5350, 0x5C6BC0, 0x8D6E63 };
+    fb_rect(bx, wy + 126, bw, 74, 0xCFD8DC);
+    if (!np || !total) {
+        fb_text(bx + 16, wy + 152, "Brak partycji / dysk niedostepny", 0x37474F);
+    } else {
+        int cx = bx;
+        for (int i = 0; i < np; i++) {
+            int seg = (int)((u64)bw * parts[i].sectors / total);
+            if (seg < 54) seg = 54;
+            if (cx + seg > bx + bw) seg = bx + bw - cx;
+            if (seg <= 0) break;
+            fb_rect(cx + 2, wy + 128, seg - 4, 70, cols[i % 8]);
+            char tmp[24]; scpy(tmp, parts[i].label, 24);
+            fb_text(cx + 8, wy + 138, tmp, 0xFFFFFF);
+            fb_text(cx + 8, wy + 160, parts[i].fs, 0xFFFFFF);
+            char nb[24]; num_str(nb, parts[i].sectors >> 11, 10, 0);
+            scat(nb, " MiB", 24);
+            fb_text(cx + 8, wy + 182, nb, 0xFFFFFF);
+            cx += seg;
+        }
+    }
+    /* tabela partycji + wlasciwosci/plan z linii tekstowych */
+    fb_rect(bx, wy + 220, bw, wh - 240, 0xFFFFFF);
+    fb_text(bx + 12, wy + 230, "Partycje, wlasciwosci i operacje oczekujace", 0x1565C0);
+    int ty = wy + 258;
+    for (int i = 5; i < ln && ty < wy + wh - 24; i++) {
+        char tmp[72]; scpy(tmp, lines[i], 72);
+        fb_text(bx + 12, ty, tmp, 0x10222E);
+        ty += 22;
+    }
+}
+/* Okno Programy: lista getit (lewa) i python-pip (prawa),
+   status kolorami: zielony aktualny, pomaranczowy aktualizacja,
+   szary dostepny. */
+static void fb_draw_programy(int wx, int wy, int ww, int wh) {
+    fb_rect(wx, wy, ww, wh, 0xF6F7EB);
+    fb_rect(wx, wy, ww, 28, 0x2E7D32);
+    fb_text(wx + 10, wy + 6, "Programy - instalacja/aktualizacja (getit + python-pip)", 0xFFFFFF);
+    { const char *btns[3] = { "_", "[]", "X" };
+      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      for (int b = 0; b < 3; b++) {
+          int bx = wx + ww - 108 + b * 36;
+          fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
+          fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
+      } }
+    int colw = (ww - 36) / 2;
+    fb_rect(wx + 12, wy + 42, colw, wh - 96, 0xFFFFFF);
+    fb_rect(wx + 24 + colw, wy + 42, colw, wh - 96, 0xFFFFFF);
+    fb_text(wx + 24, wy + 52, "GETIT (sudo getit install/upgrade)", 0x2E7D32);
+    int ty = wy + 84;
+    for (int i = 0; i < getit_pkg_count(); i++) {
+        u32 dot = !getit_pkg_installed(i) ? 0x9E9E9E :
+                  getit_pkg_upgraded(i) ? 0x43A047 : 0xFB8C00;
+        fb_circle(wx + 34, ty + 7, 6, dot);
+        char line[56]; line[0] = 0;
+        scat(line, getit_pkg_name(i), 56); scat(line, " ", 56);
+        scat(line, getit_pkg_installed_version(i), 56);
+        if (getit_pkg_installed(i) && !getit_pkg_upgraded(i)) {
+            scat(line, " -> ", 56);
+            scat(line, getit_pkg_update_version(i), 56);
+        }
+        fb_text(wx + 50, ty, line, 0x10222E);
+        char tmp[52]; scpy(tmp, getit_pkg_desc(i), 52);
+        fb_text(wx + 50, ty + 20, tmp, 0x546E7A);
+        ty += 52;
+    }
+    int rx = wx + 24 + colw;
+    fb_text(rx + 12, wy + 52, "PYTHON-PIP (pip install/--upgrade)", 0x1565C0);
+    ty = wy + 84;
+    for (int i = 0; i < pip_count(); i++) {
+        struct pip_info pi; pip_info_at(i, &pi);
+        u32 dot = !pi.installed ? 0x9E9E9E :
+                  pi.upgraded ? 0x43A047 : 0xFB8C00;
+        fb_circle(rx + 22, ty + 7, 6, dot);
+        char line[56]; line[0] = 0;
+        scat(line, pi.name, 56); scat(line, " ", 56);
+        scat(line, pi.installed && pi.upgraded
+             ? pi.update_version : pi.version, 56);
+        if (pi.installed && !pi.upgraded) {
+            scat(line, " -> ", 56); scat(line, pi.update_version, 56);
+        }
+        fb_text(rx + 38, ty, line, 0x10222E);
+        char tmp[52]; scpy(tmp, pi.desc, 52);
+        fb_text(rx + 38, ty + 20, tmp, 0x546E7A);
+        ty += 52;
+    }
+    fb_text(wx + 16, wy + wh - 40,
+            "Zielony=aktualny  Pomaranczowy=aktualizacja  Szary=dostepny",
+            0x37474F);
+    fb_text(wx + 16, wy + wh - 20,
+            "sudo getit install calc | sudo getit upgrade calc | pip install requests",
+            0x37474F);
+}
+static int draw_fb(int verbose) {
+
+    if (!fb_init()) {
+        kputs("desktop fb: brak framebuffera VGA/VBE na PCI\n");
+        return 1;
+    }
+
+    fb_rect(0, 0, FB_W, FB_H, 0x1B3A4B);              /* tlo pulpitu */
+    fb_rect(0, 0, FB_W, 28, 0x10222E);                /* gorny pasek */
+    fb_text(10, 6, "ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
+            " - pulpit (LXDE/Openbox style)", 0xFFFFFF);
+    /* Ikony w stylu Android AOSP Material (wlasne rysunki kernela,
+       proste ksztalty i kolory aplikacji, bez plikow AOSP):
+       zaokraglony kwadrat + bialy glif dopasowany do programu. */
+    const char *icons[] = { "Terminal", "Dyski", "Siec",
+                            "Agenci", "Ochrona", "Pliki",
+                            "Snake", "Brave", "Zadania", "Urzadz.", "Instaluj", "MC", "Archiwa", "Atom" };
+    const u32 icon_bg[] = { 0x263238, 0x455A64, 0x1565C0, 0x6A1B9A,
+                            0x2E7D32, 0xF9A825, 0x43A047, 0xFB542B, 0x00838F, 0x5D4037, 0x1565C0, 0x00695C, 0x6D4C41, 0x40C7A0 };
+    for (int i = 0; i < 14; i++) {
+        int y = 28 + i * 48, x = 16;
+        fb_rect(x + 4, y, 40, 40, icon_bg[i]);       /* Material tile */
+        fb_rect(x, y + 4, 48, 32, icon_bg[i]);
+        u32 w = 0xFFFFFF;
+        if (i == 0) {          /* terminal: >_ */
+            fb_text(x + 12, y + 16, ">_", w);
+        } else if (i == 1) {   /* dyski: talerz + glowica */
+            fb_rect(x + 10, y + 10, 28, 28, w);
+            fb_rect(x + 14, y + 14, 20, 20, icon_bg[i]);
+            fb_rect(x + 21, y + 21, 6, 6, w);
+        } else if (i == 2) {   /* siec: luki Wi-Fi + kropka */
+            fb_rect(x + 10, y + 14, 28, 4, w);
+            fb_rect(x + 15, y + 22, 18, 4, w);
+            fb_rect(x + 20, y + 30, 8, 4, w);
+            fb_rect(x + 22, y + 38, 4, 4, w);
+        } else if (i == 3) {   /* agenci: osoba */
+            fb_rect(x + 19, y + 9, 10, 10, w);
+            fb_rect(x + 12, y + 24, 24, 14, w);
+        } else if (i == 4) {   /* ochrona: tarcza */
+            fb_rect(x + 13, y + 8, 22, 24, w);
+            fb_rect(x + 18, y + 32, 12, 8, w);
+            fb_text(x + 20, y + 16, "v", icon_bg[i]);
+        } else if (i == 5) {   /* pliki: folder */
+            fb_rect(x + 8, y + 16, 32, 22, w);
+            fb_rect(x + 8, y + 11, 14, 6, w);
+        } else if (i == 6) {   /* snake: waz z jablkiem */
+            fb_rect(x + 9, y + 32, 24, 6, w);
+            fb_rect(x + 27, y + 18, 6, 20, w);
+            fb_rect(x + 12, y + 12, 6, 6, 0xE53935);
+        } else if (i == 8) {   /* zadania: wykres */
+            fb_rect(x + 10, y + 28, 7, 12, w); fb_rect(x + 20, y + 20, 7, 20, w); fb_rect(x + 30, y + 12, 7, 28, w);
+        } else if (i == 9) {   /* urzadzenia: chip */
+            fb_rect(x + 13, y + 13, 22, 22, w); fb_rect(x + 19, y + 19, 10, 10, icon_bg[i]);
+            fb_rect(x + 8, y + 20, 5, 3, w); fb_rect(x + 35, y + 20, 5, 3, w);
+            fb_rect(x + 20, y + 8, 3, 5, w); fb_rect(x + 20, y + 35, 3, 5, w);
+        } else if (i == 10) {  /* instalator: strzalka w dol na dysk */
+            fb_rect(x + 21, y + 8, 6, 18, w);
+            fb_rect(x + 14, y + 22, 20, 6, w);
+            fb_rect(x + 10, y + 34, 28, 6, w);
+        } else if (i == 11) {  /* MC: dwa panele */
+            fb_rect(x + 8, y + 10, 15, 24, w);
+            fb_rect(x + 25, y + 10, 15, 24, w);
+        } else if (i == 12) {  /* archiwa: pudelko */
+            fb_rect(x + 9, y + 14, 30, 24, w);
+            fb_rect(x + 9, y + 20, 30, 4, icon_bg[i]);
+        } else if (i == 13) {  /* Atom: jadrowy symbol */
+            fb_circle(x + 24, y + 20, 5, w);
+            fb_rect(x + 8, y + 18, 32, 3, w);
+            fb_rect(x + 22, y + 6, 3, 30, w);
+            fb_rect(x + 12, y + 10, 3, 22, w);
+            fb_rect(x + 33, y + 10, 3, 22, w);
+        } else {               /* Brave: pomaranczowy lew (glowa) */
+            fb_rect(x + 11, y + 8, 26, 30, w);
+            fb_rect(x + 16, y + 16, 5, 5, icon_bg[i]);
+            fb_rect(x + 27, y + 16, 5, 5, icon_bg[i]);
+            fb_rect(x + 18, y + 28, 12, 4, icon_bg[i]);
+        }
+        fb_text(8, y + 40, icons[i], 0xFFFFFF);
+    }
+    /* ikona Programy (druga kolumna, sklep getit/pip) */
+    { int x = 84, y = 28;
+      fb_rect(x + 4, y, 40, 40, 0x2E7D32);
+      fb_rect(x, y + 4, 48, 32, 0x2E7D32);
+      fb_rect(x + 12, y + 14, 24, 18, 0xFFFFFF);   /* torba sklepu */
+      fb_rect(x + 18, y + 8, 12, 8, 0xFFFFFF);
+      fb_rect(x + 20, y + 20, 8, 8, 0x2E7D32);
+      fb_text(x - 4, y + 40, "Programy", 0xFFFFFF); }
+    /* ikony edytorow nano/msedit (druga kolumna) */
+    { const char *ed[2] = { "nano", "msedit" };
+      const u32 edbg[2] = { 0x37474F, 0x1565C0 };
+      for (int i = 0; i < 2; i++) {
+        int x = 84, y = 84 + i * 56;
+        fb_rect(x + 4, y, 40, 40, edbg[i]);
+        fb_rect(x, y + 4, 48, 32, edbg[i]);
+        fb_rect(x + 14, y + 8, 20, 26, 0xFFFFFF);  /* kartka */
+        fb_rect(x + 17, y + 13, 14, 2, edbg[i]);
+        fb_rect(x + 17, y + 18, 14, 2, edbg[i]);
+        fb_rect(x + 17, y + 23, 10, 2, edbg[i]);
+        fb_text(x - 4, y + 40, ed[i], 0xFFFFFF);
+      } }
+    /* ikony Remmina/PuTTY (druga kolumna, pod edytorami) */
+    { const char *rp[2] = { "Remmina", "PuTTY" };
+      const u32 rpbg[2] = { 0x1565C0, 0x000000 };
+      for (int i = 0; i < 2; i++) {
+        int x = 84, y = 196 + i * 56;
+        fb_rect(x + 4, y, 40, 40, rpbg[i]);
+        fb_rect(x, y + 4, 48, 32, rpbg[i]);
+        if (i == 0) {          /* Remmina: monitor + strzalki */
+            fb_rect(x + 10, y + 10, 28, 20, 0xFFFFFF);
+            fb_rect(x + 14, y + 14, 20, 12, rpbg[i]);
+            fb_rect(x + 20, y + 32, 8, 4, 0xFFFFFF);
+        } else {               /* PuTTY: terminal >_ */
+            fb_text(x + 12, y + 14, ">_", 0xFFFFFF);
+            fb_rect(x + 10, y + 30, 28, 3, 0x7EE787);
+        }
+        fb_text(x - 4, y + 40, rp[i], 0xFFFFFF);
+      } }
+    /* okno terminala (Atom) */
+    fb_rect(120, 48, 600, 430, 0x111111);
+    fb_rect(120, 48, 600, 24, 0x333333);
+    fb_text(130, 52, "Terminal - armash (/bin/armash)", 0xFFFFFF);
+    { const char *btns[3] = { "_", "[]", "X" };
+      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      for (int b = 0; b < 3; b++) {
+          int bx = 120 + 600 - 108 + b * 36;
+          fb_rect(bx, 51, 32, 18, btn_bg[b]);
+          fb_text(bx + (b == 1 ? 8 : 12), 52, btns[b], 0xFFFFFF);
+      } }
+    int ty = 84;
+    int start = hist_count > 10 ? hist_count - 10 : 0;
+    for (int h = start; h < hist_count && ty < 440; h++) {
+        char line[80]; line[0] = 0;
+        scat(line, "$ ", 80);
+        scat(line, history[h % HIST], 80);
+        fb_text(130, ty, line, 0x7EE787);
+        ty += 20;
+    }
+    fb_text(130, ty, "armani@armanios:~$ _", 0x7EE787);
+    /* monitor zasobow PO PRAWEJ (default) */
+    fb_rect(740, 48, 268, 430, 0x10222E);
+    fb_rect(740, 48, 268, 24, 0x2E86AB);
+    char mon[12][48]; int mn;
+    monitor_lines(mon, &mn);
+    for (int i = 0; i < mn; i++) {
+        char tmp[34]; scpy(tmp, mon[i], 34); /* szerokosc okna */
+        fb_text(750, 56 + i * 22, tmp,
+                i == 0 ? 0xFFFFFF : 0xD9E6EC);
+    }
+    /* okno aplikacji GUI, jesli otwarte (nie zminimalizowane).
+       Przyciski po prawej stronie paska tytulu:
+       [ _ ] MINIMALIZUJ, [ [] ] MAKSYMALIZUJ, [ X ] ZAMKNIJ. */
+    if (app_open && win_state[app_open] != 2) {
+        int maxed = win_state[app_open] == 3;
+        int wx = maxed ? 84 : 140, wy = maxed ? 36 : 110;
+        int ww = maxed ? 920 : 590, wh = maxed ? 660 : 340;
+        if (app_open == 7) {
+            /* Brave: duze okno jak prawdziwa przegladarka */
+            fb_draw_brave(84, 36, 920, 660);
+        } else if (app_open == 13) {
+            /* Atom: duze okno edytora jak na zdjeciu */
+            fb_draw_atom(84, 36, 920, 660);
+        } else if (app_open == 1) {
+            /* Disk Director w stylu Acronis: duze okno */
+            fb_draw_disks(84, 36, 920, 660);
+        } else if (app_open == 14) {
+            /* Programy getit/pip: duze okno sklepu */
+            fb_draw_programy(84, 36, 920, 660);
+        } else {
+        fb_rect(wx, wy, ww, wh, 0xF6F7EB);
+        fb_rect(wx, wy, ww, 26, 0x2E86AB);
+        fb_text(wx + 10, wy + 5, app_title(app_open), 0xFFFFFF);
+        /* przyciski: minimalizuj / maksymalizuj / zamknij */
+        const char *btns[3] = { "_", "[]", "X" };
+        const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+        for (int b = 0; b < 3; b++) {
+            int bx = wx + ww - 108 + b * 36;
+            fb_rect(bx, wy + 3, 32, 20, btn_bg[b]);
+            fb_text(bx + (b == 1 ? 8 : 12), wy + 5, btns[b], 0xFFFFFF);
+        }
+        char lines[24][72]; int ln = app_lines(app_open, lines);
+        int maxrows = maxed ? 30 : 15;
+        for (int i = 0; i < ln && i < maxrows; i++) {
+            char tmp[72]; scpy(tmp, lines[i], 72);
+            fb_text(wx + 10, wy + 36 + i * 20, tmp, 0x10222E);
+        }
+        }
+    }
+    /* pasek zadan na dole (samoukrywajacy): ikona sieci + zegar */
+    if (taskbar_visible) {
+        fb_rect(0, FB_H - 36, FB_W, 36, 0x10222E);
+        /* logo ArmaniOS zamiast przycisku START (lewy koniec):
+           klik otwiera menu aplikacji (komenda: menu) */
+        fb_rect(0, FB_H - 36, 56, 36, start_menu_open ? 0x263238 : 0x000000);
+        fb_logo(28, FB_H - 18, 28, 0);
+        if (start_menu_open) {
+            const char *items[] = { "Terminal", "Dyski", "Siec",
+                "Agenci", "Ochrona", "Pliki", "Snake", "Brave",
+                "Zadania", "Urzadzenia", "Zainstaluj", "MC",
+                "Archiwa", "Atom", "Programy", "Remmina", "PuTTY" };
+            int mh = 17 * 26 + 44;
+            fb_rect(0, FB_H - 36 - mh, 230, mh, 0x10222E);
+            fb_rect(0, FB_H - 36 - mh, 230, 40, 0x000000);
+            fb_logo(30, FB_H - 36 - mh + 20, 32, 0);
+            fb_text(52, FB_H - 36 - mh + 6, "ArmaniOS", 0xFFFFFF);
+            fb_text(52, FB_H - 36 - mh + 22,
+                    "kernel " KERNEL_NAME " " KERNEL_VERSION, 0x90A4AE);
+            for (int i = 0; i < 17; i++)
+                fb_text(18, FB_H - 36 - mh + 48 + i * 26,
+                        items[i], 0xFFFFFF);
+        }
+        /* tylko uruchomione programy: aktywny jasny, zminimalizowany
+           szary, zasloniety ciemny; nieuruchomionych ikon tu nie ma */
+        int tx = 64;
+        for (int i = 1; i <= 19; i++) if (win_state[i]) {
+            char lbl[40]; lbl[0] = 0;
+            scat(lbl, app_short(i), 40);
+            if (win_state[i] == 2) scat(lbl, ":min", 40);
+            else if (win_covered(i)) scat(lbl, ":zasloniete", 40);
+            else if (win_state[i] == 3) scat(lbl, ":max", 40);
+            int tw = 8 * slen(lbl) + 16;
+            int active = i == app_open && win_state[i] != 2;
+            fb_rect(tx, FB_H - 32, tw, 28,
+                    active ? 0x2E86AB :
+                    win_state[i] == 2 ? 0x546E7A : 0x263238);
+            fb_text(tx + 8, FB_H - 26, lbl, 0xFFFFFF);
+            tx += tw + 6;
+        }
+        char tb[96]; taskbar_right(tb, 96);
+        int tbx = FB_W - 8 * slen(tb) - 10;
+        /* ikona glosnika w pasku, tuz przed [Dzwiek] [Siec] data/godzina;
+           klik otwiera mikser (komenda: mikser / sound gui) */
+        {
+            struct sound_info snd; drivers_sound_info(&snd);
+            int ix = tbx - 34, iy = FB_H - 29;
+            fb_rect(ix, iy + 7, 6, 8, 0xFFFFFF);
+            fb_rect(ix + 6, iy + 4, 5, 14, 0xFFFFFF);
+            fb_rect(ix + 11, iy + 2, 4, 18, 0xFFFFFF);
+            if (snd.muted) {
+                fb_rect(ix + 17, iy + 6, 10, 3, 0xFF5252);
+                fb_rect(ix + 20, iy + 3, 3, 16, 0xFF5252);
+            } else {
+                int bars = snd.volume / 34;
+                for (int b = 0; b <= bars && b < 3; b++)
+                    fb_rect(ix + 17 + b * 5, iy + 8 - b * 3, 3,
+                            6 + b * 6, 0x7EE787);
+            }
+        }
+        fb_text(tbx, FB_H - 26, tb, 0x7EE787);
+    } else {
+        fb_rect(0, FB_H - 4, FB_W, 4, 0x2E86AB); /* ukryty pasek */
+    }
+    /* kursor myszy PS/2 na wierzchu */
+    if (input_mouse_ready()) {
+        int cx, cy, btn;
+        input_mouse_state(&cx, &cy, &btn);
+        for (int j = 0; j < 16; j++) {
+            int wdt = j < 12 ? j / 2 + 2 : 14 - j;
+            fb_rect(cx, cy + j, wdt, 1, 0xFFFFFF);
+            fb_rect(cx, cy + j, 1, 1, 0x000000);
+        }
+        if (btn & 1) fb_circle(cx, cy, 4, 0xFF5252);
+    }
+    if (verbose)
+        kputs("desktop fb: pulpit narysowany na framebufferze "
+              "1024x768x32 (monitor po prawej, kursor myszy PS/2)\n");
+    return 1;
+}
+static int cmd_desktop_fb(void) { return draw_fb(1); }
+
+/* Mysz PS/2: klik ikon pulpitu i przyciskow okien [_][[]][X],
+   w Atomie takze "Open Terminal Here" z menu kontekstowego. */
+void desktop_mouse_moved(void) {
+    if (fb_active) draw_fb(0);
+}
+void desktop_mouse_click(int x, int y) {
+    static const int icon_app[14] = { 0, 1, 2, 3, 6, 4, 5, 7,
+                                      8, 9, 10, 11, 12, 13 };
+    static const char *icon_name[14] = { "Terminal", "Dyski", "Siec",
+        "Agenci", "Ochrona", "Pliki", "Snake", "Brave", "Zadania",
+        "Urzadzenia", "Instaluj", "MC", "Archiwa", "Atom" };
+    /* przyciski aktywnego okna */
+    if (app_open && win_state[app_open] != 2) {
+        int maxed = win_state[app_open] == 3 || app_open == 7 ||
+                    app_open == 13 || app_open == 1 ||
+                    app_open == 14;
+        int wx = maxed ? 84 : 140, wy = maxed ? 36 : 110;
+        int ww = maxed ? 920 : 590;
+        for (int b = 0; b < 3; b++) {
+            int bx = wx + ww - 108 + b * 36;
+            if (x >= bx && x < bx + 32 && y >= wy && y < wy + 30) {
+                int which = app_open;
+                if (b == 0) {
+                    win_state[which] = 2;
+                    promote_window();
+                    kputs("mysz: klik [_] MINIMALIZUJ - ");
+                } else if (b == 1) {
+                    win_state[which] =
+                        win_state[which] == 3 ? 1 : 3;
+                    kputs("mysz: klik [[]] MAKSYMALIZUJ - ");
+                } else {
+                    win_state[which] = 0;
+                    app_open = 0;
+                    promote_window();
+                    kputs("mysz: klik [X] ZAMKNIJ - ");
+                }
+                kputs(app_title(which)); kputs("\n");
+                draw_fb(0);
+                return;
+            }
+        }
+        /* Menedzer zadan: przycisk [ Kill proces ] w oknie GUI.
+           Wiersz przyciskow to linia 11 okna (tytul+naglowek+9 zadan),
+           rysowana od wy+36+11*20; klik zaznacza tez wiersz zadania. */
+        if (app_open == 8) {
+            int awx = maxed ? 84 : 140, awy = maxed ? 36 : 110;
+            int row = (y - (awy + 36)) / 20;
+            if (x >= awx + 10 && row >= 2 && row <= 10) {
+                char cmd[40]; cmd[0] = 0;
+                scat(cmd, "taskmgr select ", 40);
+                char nb[12]; num_str(nb, (u64)(row - 1), 10, 0);
+                scat(cmd, nb, 40);
+                shell_execute(cmd);
+                draw_fb(0);
+                return;
+            }
+            if (x >= awx + 10 && x < awx + 10 + 15 * 8 &&
+                y >= awy + 36 + 11 * 20 && y < awy + 36 + 12 * 20) {
+                kputs("mysz: klik [ Kill proces ] w menedzerze zadan\n");
+                /* kill wymaga sudo: bez root odmowa z podpowiedzia */
+                shell_execute("taskmgr kill");
+                draw_fb(0);
+                return;
+            }
+        }
+        /* Agenci AI: filtr (wiersz 1), zaznaczanie agenta
+           (wiersze 3..), przyciski Dodaj/Wlacz/Wylacz/Usun/
+           Uprawnienia w wierszu po liscie. Zmiany wymagaja sudo -
+           klik bez root daje odmowe z podpowiedzia, jak Kill. */
+        if (app_open == 3) {
+            int awx = maxed ? 84 : 140, awy = maxed ? 36 : 110;
+            int row = (y - (awy + 36)) / 20;
+            char lines[24][72];
+            int ln = agents_gui_lines(lines, 24);
+            if (row == 1 && x >= awx + 10) {
+                static const char *fn[5] = { "wszyscy", "wbudowani",
+                    "dodani", "wlaczeni", "wylaczeni" };
+                int col = (x - (awx + 10)) / 8 - 7; /* po "Filtr: " */
+                int acc = 0;
+                for (int f = 0; f < 5; f++) {
+                    int w = slen(fn[f]) + 3;
+                    if (col >= acc && col < acc + w) {
+                        char cmd[40]; cmd[0] = 0;
+                        scat(cmd, "agents gui ", 40); scat(cmd, fn[f], 40);
+                        kputs("mysz: klik filtra agentow\n");
+                        shell_execute(cmd);
+                        break;
+                    }
+                    acc += w;
+                }
+                draw_fb(0);
+                return;
+            }
+            if (row >= 3 && row < ln - 3 && x >= awx + 10) {
+                /* nazwa agenta: po "> [ON]  " / "  [off] " (8 znakow) */
+                char name[24]; int n = 0;
+                const char *l = lines[row] + 8;
+                while (l[n] && l[n] != ' ' && n < 23) {
+                    name[n] = l[n]; n++;
+                }
+                name[n] = 0;
+                if (name[0] && name[0] != '(') {
+                    char cmd[48]; cmd[0] = 0;
+                    scat(cmd, "agents select ", 48); scat(cmd, name, 48);
+                    kputs("mysz: klik agenta (zaznaczam)\n");
+                    shell_execute(cmd);
+                }
+                draw_fb(0);
+                return;
+            }
+            if (row == ln - 3 && x >= awx + 10) {
+                int col = (x - (awx + 10)) / 8;
+                const char *cmd = 0;
+                if (col < 9) cmd = "agents add";
+                else if (col < 18) cmd = "agents enable";
+                else if (col < 28) cmd = "agents disable";
+                else if (col < 36) cmd = "agents remove";
+                else cmd = "agents perm";
+                /* wybrany agent dokleja agents_handle przez select:
+                   tu komenda z nazwa zaznaczonego z wiersza 2 */
+                char full[64]; full[0] = 0;
+                scat(full, cmd, 64);
+                if (!streq(cmd, "agents add") &&
+                    !streq(cmd, "agents perm")) {
+                    const char *sel = lines[2];
+                    int k = 0;
+                    while (sel[k] && !(sel[k] == ':' &&
+                           sel[k + 1] == ' ' &&
+                           sel[k - 1] == 'y')) k++;
+                    /* "Zaznaczony: <nazwa>" na koncu wiersza 2 */
+                    const char *z = 0;
+                    for (int j = 0; sel[j]; j++)
+                        if (sel[j] == 'Z' && sel[j + 1] == 'a') z = sel + j;
+                    if (z) { scat(full, " ", 64); scat(full, z + 12, 64); }
+                    (void)k;
+                }
+                kputs("mysz: klik przycisku w aplikacji Agenci\n");
+                shell_execute(full);
+                draw_fb(0);
+                return;
+            }
+        }
+        /* Atom: Open Terminal Here w menu kontekstowym */
+        if (app_open == 13 && x >= 84 + 250 && x < 84 + 500 &&
+            y >= 36 + 270 && y < 36 + 270 + 32) {
+            kputs("mysz: klik Open Terminal Here (Atom)\n");
+            shell_execute("atom terminal-here");
+            draw_fb(0);
+            return;
+        }
+    }
+    /* ikona dzwieku w pasku obok sieci i zegara: klik = mikser */
+    if (y >= FB_H - 36) {
+        char tb[96]; taskbar_right(tb, 96);
+        int tbx = FB_W - 8 * slen(tb) - 10;
+        if (x >= tbx - 36 && x < tbx + 8 * 15) {
+            kputs("mysz: klik ikony dzwieku w pasku - mikser\n");
+            desktop_open_app(19);
+            draw_fb(0);
+            return;
+        }
+    }
+    /* logo na pasku zamiast START: klik otwiera/zamyka menu */
+    if (y >= FB_H - 36 && x < 56) {
+        start_menu_open = !start_menu_open;
+        taskbar_visible = 1;
+        kputs(start_menu_open ? "mysz: klik logo - menu aplikacji "
+                                "otwarte\n"
+                              : "mysz: klik logo - menu zamkniete\n");
+        draw_fb(0);
+        return;
+    }
+    if (start_menu_open && x < 230) {
+        static const int menu_app[17] = { 0, 1, 2, 3, 6, 4, 5, 7,
+                                          8, 9, 10, 11, 12, 13, 14, 17, 18 };
+        int mh = 17 * 26 + 44;
+        int top = FB_H - 36 - mh + 44;
+        if (y >= top && y < top + 17 * 26) {
+            int idx = (y - top) / 26;
+            start_menu_open = 0;
+            kputs("mysz: menu logo - otwieram aplikacje\n");
+            if (menu_app[idx] == 0) app_open = 0;
+            else desktop_open_app(menu_app[idx]);
+            draw_fb(0);
+            return;
+        }
+    }
+    /* ikona Programy (druga kolumna) */
+    if (x >= 80 && x < 140 && y >= 28 && y < 76) {
+        kputs("mysz: klik ikony Programy\n");
+        desktop_open_app(14);
+        draw_fb(0);
+        return;
+    }
+    /* ikony edytorow nano/msedit (druga kolumna) */
+    if (x >= 80 && x < 140 && y >= 84 && y < 196) {
+        int which = y < 140 ? 15 : 16;
+        kputs(which == 15 ? "mysz: klik ikony nano\n"
+                          : "mysz: klik ikony msedit\n");
+        desktop_open_app(which);
+        draw_fb(0);
+        return;
+    }
+    /* ikony Remmina/PuTTY (druga kolumna) */
+    if (x >= 80 && x < 140 && y >= 196 && y < 308) {
+        int which = y < 252 ? 17 : 18;
+        kputs(which == 17 ? "mysz: klik ikony Remmina\n"
+                          : "mysz: klik ikony PuTTY\n");
+        desktop_open_app(which);
+        draw_fb(0);
+        return;
+    }
+    /* ikony pulpitu po lewej */
+    if (x >= 8 && x < 72) {
+        for (int i = 0; i < 14; i++) {
+            int iy = 28 + i * 48;
+            if (y >= iy && y < iy + 44) {
+                kputs("mysz: klik ikony ");
+                kputs(icon_name[i]); kputs("\n");
+                if (icon_app[i] == 0) app_open = 0;
+                else desktop_open_app(icon_app[i]);
+                draw_fb(0);
+                return;
+            }
+        }
+    }
+    kputs("mysz: klik (");
+    { char nb[12]; num_str(nb, (u64)x, 10, 0); kputs(nb); }
+    kputs(",");
+    { char nb[12]; num_str(nb, (u64)y, 10, 0); kputs(nb); }
+    kputs(") - brak ikony/przycisku w tym miejscu\n");
+    if (fb_active) draw_fb(0);
+}
+#else
+void desktop_mouse_moved(void) { }
+void desktop_mouse_click(int x, int y) { (void)x; (void)y; }
+#endif /* ARCH_X86_64 */
+
+/* ---------- narzedzia sieciowe (uczciwie bez stacku TCP/IP) ------- */
+static void cmd_ifconfig(void) {
+    struct net_info net; drivers_net_info(&net);
+    kputs("lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n");
+    kputs("        inet 127.0.0.1  netmask 255.0.0.0 (petla kernela)\n");
+    if (!net.present) {
+        kputs("eth0: brak karty sieciowej (sprawdz lspci / virtio)\n");
+        return;
+    }
+    kputs("eth0: flags=");
+    kputs(net_admin_up ? "4163<UP,BROADCAST,RUNNING,MULTICAST>"
+                       : "4098<BROADCAST,MULTICAST>");
+    kputs("  mtu 1500\n");
+    kputs("        ether ");
+    if (net.mac_valid) { char m[24]; mac_str(m, &net); kputs(m); }
+    else kputs("(MAC nieodczytany)");
+    kputs("  ("); kputs(net.name); kputs(")\n");
+    kputs("        inet: brak adresu IP - kernel nie ma stacku "
+          "TCP/IP ani DHCP\n");
+    kputs("        link: ");
+    kputs(!net_admin_up ? "DOWN (wylaczony: net up)\n"
+                        : net.link ? "UP (fizycznie)\n" : "DOWN\n");
+    kputs("        RX/TX pakiety: 0 (brak sterownika TX/RX)\n");
+}
+static void cmd_iwconfig(void) {
+    struct radio_info wlan; drivers_wlan_info(&wlan);
+    kputs("lo        no wireless extensions.\n");
+    kputs("eth0      no wireless extensions. (Ethernet)\n");
+    if (!wlan.present) {
+        kputs("iwconfig: brak karty Wi-Fi/WLAN (wykrywanie PCI/USB: "
+              "lsmod wlan, iw); QEMU jej nie udostepnia\n");
+        return;
+    }
+    kputs("wlan0     "); kputs(wlan.name);
+    kputs("\n          ESSID:off/any (brak stacku 802.11)\n");
+}
+static void cmd_nmap(const char *args) {
+    struct net_info net; drivers_net_info(&net);
+    kputs("nmap (wbudowana biblioteka ArmaniOS, bez stacku TCP/IP)\n");
+    if (args && args[0]) {
+        kputs("Cel: "); kputs(args); kputs("\n");
+        kputs("Skan sieci niedostepny: brak stacku TCP/IP, adresu IP "
+              "i routingu - nie udaje skanu internetu.\n");
+    }
+    kputs("Skan uslug lokalnych kernela (localhost):\n");
+    kputs("PORT     STATE  SERVICE\n");
+    kputs("serial   open   konsola/shell ArmaniOS\n");
+    kputs("agent    "); 
+    kputs("closed agent serial (wlacza czlowiek: agents enable serial)\n");
+    kputs("getit    open   menedzer pakietow (repo wbudowane)\n");
+    kputs("hood     open   program startowy HOOD\n");
+    kputs("eth0     ");
+    kputs(net.present ? (net.link && net_admin_up
+          ? "link   karta obecna, brak IP\n" : "down   karta obecna\n")
+          : "absent brak karty sieciowej\n");
+}
+static void cmd_net(const char *args) {
+    struct net_info net; drivers_net_info(&net);
+    if (!args || !args[0] || streq(args, "status")) {
+        kputs("net (interfejs zarzadzania polaczeniem, jak nmcli):\n");
+        kputs("  eth0: ");
+        if (!net.present) kputs("brak karty\n");
+        else {
+            kputs(net.name);
+            kputs(net_admin_up ? ", admin UP" : ", admin DOWN");
+            kputs(net.link ? ", link UP" : ", link DOWN");
+            kputs(", IP: brak (brak stacku/DHCP)\n");
+        }
+        kputs("  lo: UP, 127.0.0.1\n");
+        kputs("  internet: niedostepny (brak stacku TCP/IP)\n");
+        kputs("  ntp: " NTP_SERVER " (UMK Torun)\n");
+        kputs("  transport: "); kputs(net_transport_name()); kputs(" (net transport http|https|tor)\n");
+        kputs("Komendy: net status|list|up|down|dhcp|ntp|gui|transport\n");
+        return;
+    }
+    if (streq(args, "list")) { cmd_ifconfig(); return; }
+    if (streq(args, "up")) {
+        net_admin_up = 1;
+        kputs("net: eth0 administracyjnie WLACZONY\n");
+        return;
+    }
+    if (streq(args, "down")) {
+        net_admin_up = 0;
+        kputs("net: eth0 administracyjnie WYLACZONY\n");
+        return;
+    }
+    if (streq(args, "dhcp")) {
+        kputs("net dhcp: niedostepne - brak stacku UDP/IP, adresu "
+              "nie przydzielono (stub uczciwy)\n");
+        return;
+    }
+    if (streq(args, "ntp")) { cmd_ntp(0); return; }
+    if (streq(args, "gui")) { cmd_app_window(2); return; }
+    if (streq(args, "transport")) { net_transport_handle(0); return; }
+    if (starts(args, "transport ")) { net_transport_handle(args + 10); return; }
+    kputs("net: nieznana opcja (status|list|up|down|dhcp|ntp|gui|transport)\n");
+}
+
+
+/* ---------- okna: ZAMKNIJ / MINIMALIZUJ / MAKSYMALIZUJ ---------- */
+static int cmd_window(const char *args) {
+    if (!args || !args[0] || streq(args, "list")) {
+        kputs("Okna aplikacji (przyciski: [ _ ] MINIMALIZUJ, "
+              "[ [] ] MAKSYMALIZUJ, [ X ] ZAMKNIJ):\n");
+        int any = 0;
+        for (int i = 1; i <= 19; i++) if (win_state[i]) {
+            any = 1;
+            kputs("  "); kputs(app_title(i)); kputs(": ");
+            kputs(win_state_name(win_state[i]));
+            if (i == app_open && win_state[i] != 2)
+                kputs(" (aktywne, na wierzchu, w pasku wyroznione)");
+            else if (win_covered(i))
+                kputs(" (zasloniete innym oknem, w pasku :zasloniete)");
+            kputs("\n");
+        }
+        if (!any) kputs("  (brak otwartych okien; otworz np. 'disks')\n");
+        kputs("Komendy: window close|minimize|maximize|restore "
+              "[aplikacja], window list\n");
+        return 1;
+    }
+    char action[24]; int n = 0;
+    const char *p = args;
+    while (*p && *p != ' ' && n < 23) action[n++] = *p++;
+    action[n] = 0;
+    while (*p == ' ') p++;
+    int which = *p ? app_by_name(p) : app_open;
+    if (which <= 0) {
+        kputs("window: brak aktywnego okna / nieznana aplikacja "
+              "(dyski|siec|agenci|pliki|snake|bezpieczenstwo|brave|"
+              "zadania|urzadzenia)\n");
+        return 1;
+    }
+    if (streq(action, "close") || streq(action, "zamknij")) {
+        win_state[which] = 0;
+        if (app_open == which) { app_open = 0; promote_window(); }
+        kputs("window: ZAMKNIJ [X] - zamknieto okno ");
+        kputs(app_title(which)); kputs("\n");
+    } else if (streq(action, "minimize") || streq(action, "minimalizuj")) {
+        win_state[which] = 2;
+        if (app_open == which) promote_window();
+        kputs("window: MINIMALIZUJ [ _ ] - okno ");
+        kputs(app_title(which));
+        kputs(" zminimalizowane do paska zadan\n");
+    } else if (streq(action, "maximize") || streq(action, "maksymalizuj")) {
+        win_state[which] = 3; app_open = which;
+        kputs("window: MAKSYMALIZUJ [ [] ] - okno ");
+        kputs(app_title(which)); kputs(" zmaksymalizowane\n");
+    } else if (streq(action, "restore") || streq(action, "przywroc") ||
+               streq(action, "focus")) {
+        win_state[which] = 1; app_open = which;
+        kputs("window: przywrocono/przelaczono na okno ");
+        kputs(app_title(which)); kputs("\n");
+    } else {
+        kputs("window: nieznana akcja (close|minimize|maximize|"
+              "restore|list)\n");
+        return 1;
+    }
+    return 1;
+}
+
+
+/* Ekran ladowania systemu z logo (start kernela i komenda
+   'logo'): framebuffer x86_64 z animacja, tekstowo na ARM. */
+void desktop_boot_splash(void) {
+#ifdef ARCH_X86_64
+    if (fb_init()) {
+        const char *steps[] = { "sterowniki", "agenci AI",
+            "zabezpieczenia", "konta i shell armash", "pulpit" };
+        for (int i = 0; i < 5; i++) {
+            fb_boot_frame((i + 1) * 20, i, steps[i]);
+            fb_delay(18);
+        }
+        fb_boot_frame(100, 0, "gotowe");
+        fb_delay(10);
+        kputs("logo: ekran ladowania ArmaniOS (framebuffer, "
+              "animowane logo + pasek postepu)\n");
+        return;
+    }
+#endif
+    kputs("        /\\  /\\\n"
+          "       /  \\/  \\   ArmaniOS " KERNEL_VERSION "\n"
+          "      |  [P]   |  ladowanie systemu\n"
+          "       \\      /\n"
+          "        \\____/\n"
+          "logo: ekran ladowania (tekstowo, brak framebuffera)\n"
+          "[####################] 100%\n");
+}
+static void cmd_logo(void) { desktop_boot_splash(); }
+static void cmd_start_menu(void) {
+    start_menu_open = !start_menu_open;
+    taskbar_visible = 1;
+    kputs(start_menu_open
+        ? "menu: otwarte spod logo ArmaniOS na pasku (zamiast START); "
+          "wybierz aplikacje ikona/komenda, 'menu' zamyka\n"
+        : "menu: zamkniete\n");
+    print_taskbar_text();
+#ifdef ARCH_X86_64
+    if (fb_active) draw_fb(0);
+#endif
+}
+
+int desktop_handle(const char *line) {
+    if (streq(line, "mikser") || streq(line, "dzwiek") ||
+        streq(line, "sound gui") || streq(line, "alsamixer gui")) {
+        cmd_app_window(19); return 1;
+    }
+    if (streq(line, "logo")) { cmd_logo(); return 1; }
+    if (streq(line, "menu") || streq(line, "start")) {
+        cmd_start_menu(); return 1;
+    }
+    if (streq(line, "window")) return cmd_window(0);
+    if (starts(line, "window ")) return cmd_window(line + 7);
+    if (streq(line, "agents gui") || starts(line, "agents gui ")) {
+        if (starts(line, "agents gui ") &&
+            !agents_gui_set_filter(line + 11)) {
+            kputs("uzycie: agents gui "
+                  "[wszyscy|wbudowani|dodani|wlaczeni|wylaczeni]\n");
+            return 1;
+        }
+        cmd_app_window(3); return 1;
+    }
+    if (streq(line, "pliki") || streq(line, "files")) {
+        cmd_app_window(4); return 1;
+    }
+    if (streq(line, "snake gui")) { cmd_app_window(5); return 1; }
+    if (streq(line, "bezpieczenstwo")) { cmd_app_window(6); return 1; }
+    if (streq(line, "terminal")) {
+        app_open = 0;
+        taskbar_visible = 1;
+        cmd_desktop_text();
+#ifdef ARCH_X86_64
+        cmd_desktop_fb();
+#endif
+        if (taskbar_autohide) taskbar_visible = 0;
+        return 1;
+    }
+    if (streq(line, "desktop") || streq(line, "gui")) {
+        taskbar_visible = 1;
+        cmd_desktop_text();
+#ifdef ARCH_X86_64
+        cmd_desktop_fb();
+#endif
+        if (taskbar_autohide) {
+            taskbar_visible = 0;
+            kputs("(pasek samoukryl sie - 'taskbar show' albo "
+                  "najazd na dolna krawedz)\n");
+        }
+        return 1;
+    }
+    if (streq(line, "testdisk") || starts(line, "testdisk ")) {
+        cmd_testdisk(); return 1;
+    }
+    if (streq(line, "gparted")) { cmd_gparted(0); return 1; }
+    if (starts(line, "gparted ")) { cmd_gparted(line + 8); return 1; }
+    if (streq(line, "disks") || streq(line, "dyski")) {
+        cmd_app_window(1); return 1;
+    }
+    if (streq(line, "ntp") || streq(line, "ntp status")) {
+        cmd_ntp(0); return 1;
+    }
+    if (starts(line, "ntp ")) { cmd_ntp(line + 4); return 1; }
+    if (streq(line, "taskbar") || streq(line, "taskbar show")) {
+        taskbar_visible = 1; print_taskbar_text(); return 1;
+    }
+    if (streq(line, "taskbar hide")) {
+        taskbar_visible = 0; print_taskbar_text(); return 1;
+    }
+    if (streq(line, "taskbar auto on")) {
+        taskbar_autohide = 1;
+        kputs("taskbar: samoukrywanie WLACZONE\n"); return 1;
+    }
+    if (streq(line, "taskbar auto off")) {
+        taskbar_autohide = 0; taskbar_visible = 1;
+        kputs("taskbar: samoukrywanie wylaczone, pasek widoczny\n");
+        print_taskbar_text(); return 1;
+    }
+    if (streq(line, "desktop fb") || streq(line, "gui fb")) {
+#ifdef ARCH_X86_64
+        return cmd_desktop_fb();
+#else
+        kputs("desktop fb: framebuffer tylko x86_64; pulpit "
+              "tekstowy:\n");
+        cmd_desktop_text();
+        return 1;
+#endif
+    }
+    if (streq(line, "monitor") || streq(line, "top")) {
+        cmd_monitor();
+        return 1;
+    }
+    if (streq(line, "ifconfig") || starts(line, "ifconfig ")) {
+        cmd_ifconfig();
+        return 1;
+    }
+    if (streq(line, "iwconfig") || starts(line, "iwconfig ")) {
+        cmd_iwconfig();
+        return 1;
+    }
+    if (streq(line, "nmap")) { cmd_nmap(0); return 1; }
+    if (starts(line, "nmap ")) { cmd_nmap(line + 5); return 1; }
+    if (streq(line, "net")) { cmd_net(0); return 1; }
+    if (starts(line, "net ")) { cmd_net(line + 4); return 1; }
+    if (streq(line, "nmcli")) { cmd_net(0); return 1; }
+    if (starts(line, "nmcli ")) { cmd_net(line + 6); return 1; }
+    return 0;
+}
