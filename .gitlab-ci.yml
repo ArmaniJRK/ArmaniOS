@@ -1,5 +1,5 @@
-# CI dla GitLaba: budowanie kernela ROBIN na trzy architektury
-# i kontrola -help/man. Bez tego pliku GitLab probuje Auto DevOps
+# CI dla GitLaba: budowanie kernela ROBIN na trzy architektury,
+# kontrola -help/man i test bootu w QEMU (make test-qemu). Bez tego pliku GitLab probuje Auto DevOps
 # i pipeline pada, jak przy komunikatorze.
 image: debian:bookworm-slim
 
@@ -7,10 +7,11 @@ build:
   stage: build
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends clang lld llvm make python3 gcc libc6-dev
+    - apt-get install -y --no-install-recommends clang lld llvm make python3 gcc libc6-dev qemu-system-x86 qemu-system-arm
   script:
     - python3 tools/check_help.py
     - make
+    - make test-qemu
   artifacts:
     paths:
       - build/kernel-x86_64.bin

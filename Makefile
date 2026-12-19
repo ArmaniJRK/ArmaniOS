@@ -45,10 +45,16 @@ run-arm: $(BUILD)/kernel-arm.elf
 run-arm64: $(BUILD)/kernel-arm64.elf
 	qemu-system-aarch64 -machine virt -cpu cortex-a57 -kernel $< -nographic -serial mon:stdio
 
+# Test bootu w QEMU: x86_64/ARM/ARM64 sekwencyjnie, prompt armash
+# i `uname -m` na kazdej architekturze (tools/test_qemu.py).
+QEMU_TIMEOUT ?= 30
+test-qemu: all
+	python3 tools/test_qemu.py --timeout $(QEMU_TIMEOUT)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all run-x86_64 run-arm run-arm64 clean
+.PHONY: all run-x86_64 run-arm run-arm64 test-qemu clean
 
 # --- HOOD BIOS (stage1 MBR + stage2 menu) ---
 $(BUILD)/hood-stage1.bin: boot/hood_bios_stage1.S boot/stage1.ld | $(BUILD)

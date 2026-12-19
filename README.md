@@ -34,8 +34,9 @@ są trwałe na partycji JRK dysku i wracają po reboot.
   dla każdego commita, od początku repo.
 - **`README.md` zawsze od nowa jako całość** — tematycznie,
   bez dopisywania sekcji co commit.
-- Testy w QEMU na trzech architekturach przed commitem; commity
-  lokalne, push wykonuje Armani z Termuxa.
+- Testy w QEMU na trzech architekturach przed commitem
+  (`make test-qemu`); commity lokalne, push wykonuje Armani
+  z Termuxa.
 
 ## Architektury, budowanie i uruchamianie
 
@@ -52,6 +53,7 @@ bo clang woła go jako linker):
 ```sh
 make            # kernel x86_64 + ARM + ARM64
 make images     # obrazy live: armanios-live.img i .iso (mtools, xorriso)
+make test-qemu  # boot w QEMU x86_64/ARM/ARM64 + uname -m (timeout 30 s/arch)
 python3 tools/check_help.py   # każdy program ma -help i man
 ```
 
@@ -95,13 +97,23 @@ poza repo). Obrazy zbudowane z tym assetem zawierają głos —
 z samego kodu z repo. Kod w repo jest bezpieczny do push:
 `private/` i obrazy ignoruje git.
 
-CI GitLaba (`.gitlab-ci.yml`) buduje kernel na trzy architektury
-i uruchamia `check_help` w obrazie `debian:bookworm-slim`
-z pakietami `clang lld llvm make python3 gcc libc6-dev`.
+CI GitLaba (`.gitlab-ci.yml`) buduje kernel na trzy architektury,
+uruchamia `check_help` i `make test-qemu` w obrazie
+`debian:bookworm-slim` z pakietami `clang lld llvm make python3
+gcc libc6-dev qemu-system-x86 qemu-system-arm`.
 Starszy clang z Debiana emituje dla ARM32 wywołania runtime
 `__aeabi_*` (dzielenie 64-bit, kopiowanie pamięci); kernel ma
 własne implementacje w `arch/arm/aeabi.c`, linkowane tylko
 w build ARM32, więc nie trzeba compiler-rt ani libgcc.
+`__aeabi_*divmod` to funkcje RTABI zwracające iloraz i resztę
+w rejestrach (nie strukturę przez ukryty wskaźnik sret, jak
+zwykła funkcja C) — implementacja to rdzenie dzielenia w C
+plus naked wrappery asemblerowe; wersja ze strukturą wieszała
+ARM przy boot w CI (zapis pod adres równy dzielnej), choć
+lokalnie nowszy clang rozwijał dzielenie inline i boot działał.
+`tools/test_qemu.py` bootuje architektury sekwencyjnie, czeka
+na prompt armash i dopiero wtedy wysyła `uname -m`; przy
+timeout wypisuje ostatnie linie seriala.
 
 ## Start systemu: HOOD, logo i głos
 
@@ -702,16 +714,16 @@ w QEMU), Intel HDA i virtio-sound wykrywanie, PC speaker,
 arch/        boot i linker x86_64, ARM, ARM64
 boot/        HOOD BIOS (stage1/stage2) i HOOD UEFI
 kernel/      kernel ROBIN i podsystemy w C
-tools/       check_help.py, make_images.py, make_font.py,
-             make_startup_voice.py, make_ca_store.py,
-             make_wallpaper.py
+tools/       check_help.py, test_qemu.py, make_images.py,
+             make_font.py, make_startup_voice.py,
+             make_ca_store.py, make_wallpaper.py
 docs/        screenshoty systemu
 private/     prywatny głos startowy (poza git)
 AGENTS.md    zasady pracy nad projektem
 CHANGELOG.md wszystkie zmiany, wpis po każdym commicie
 README.md    ten plik, zawsze od nowa jako całość
-.gitlab-ci.yml  CI: build 3 architektur + check_help
-Makefile     make / make images / make run-*
+.gitlab-ci.yml  CI: build 3 architektur + check_help + test-qemu
+Makefile     make / make images / make test-qemu / make run-*
 LICENSE      MIT
 ```
 

@@ -8,9 +8,16 @@
  * ale implementacje ponizej dzialaja niezaleznie od wersji.
  *
  * Uwaga na sygnatury AEABI: __aeabi_memset ma kolejnosc
- * (dest, n, c) - odwrotnie niz standardowe memset(dest, c, n),
- * a funkcje *_divmod zwracaja strukture {quot, rem}, co w AAPCS
- * daje iloraz w r0-r1 i reszte w r2-r3 (dla 64-bit).
+ * (dest, n, c) - odwrotnie niz standardowe memset(dest, c, n).
+ * Funkcje *_divmod NIE sa zwyklymi funkcjami C zwracajacymi
+ * strukture {quot, rem}: RTABI zwraca iloraz i reszte
+ * w rejestrach (32-bit: r0/r1, 64-bit: r0-r1/r2-r3), a definicja
+ * w C dostalaby ukryty wskaznik sret w r0 i przesuniete
+ * argumenty - wywolanie z libcall starszego clanga pisaloby
+ * wtedy pod adres rowny dzielnej i ARM wisial przy boot
+ * (CI: ostatnia linia "agents: 8 wbudowanych...", potem audit()
+ * robi u64 % 10). Dlatego nizej: rdzenie w C z wskaznikami
+ * na wynik + naked wrappery RTABI w asemblerze.
  */
 
 typedef unsigned int u32;
@@ -67,27 +74,16 @@ void __aeabi_memclr(void *dest, u32 n) { aeabi_fill(dest, n, 0); }
 void __aeabi_memclr4(void *dest, u32 n) { aeabi_fill(dest, n, 0); }
 void __aeabi_memclr8(void *dest, u32 n) { aeabi_fill(dest, n, 0); }
 
-/* --- dzielenie 32-bit: przesuwanie i odejmowanie, bez operatorow
- * / i % na szerokich typach, zeby nie wygenerowac wywolan zwrotnych --- */
+/* --- dzielenie: rdzenie w C (wynik przez wskazniki) --- */
 
-typedef struct {
-    u32 quot;
-    u32 rem;
-} uidiv_t;
-
-typedef struct {
-    int quot;
-    int rem;
-} idiv_t;
-
-uidiv_t __aeabi_uidivmod(u32 num, u32 den) {
-    uidiv_t r;
-    r.quot = 0;
-    r.rem = num;
-    if (den == 0)
-        return r;
+void aeabi_uidivmod_core(u32 num, u32 den, u32 *quot, u32 *rem_out) {
     u32 q = 0;
     u32 rem = 0;
+    if (den == 0) {
+        *quot = 0;
+        *rem_out = num;
+        return;
+    }
     for (int i = 31; i >= 0; i--) {
         rem = (rem << 1) | ((num >> i) & 1u);
         if (rem >= den) {
@@ -95,59 +91,39 @@ uidiv_t __aeabi_uidivmod(u32 num, u32 den) {
             q |= (1u << i);
         }
     }
-    r.quot = q;
-    r.rem = rem;
-    return r;
+    *quot = q;
+    *rem_out = rem;
 }
 
-u32 __aeabi_uidiv(u32 num, u32 den) {
-    return __aeabi_uidivmod(num, den).quot;
-}
-
-idiv_t __aeabi_idivmod(int num, int den) {
-    idiv_t r;
-    r.quot = 0;
-    r.rem = num;
-    if (den == 0)
-        return r;
+void aeabi_idivmod_core(int num, int den, int *quot, int *rem_out) {
+    if (den == 0) {
+        *quot = 0;
+        *rem_out = num;
+        return;
+    }
     u32 un = num < 0 ? (u32)(-(num + 1)) + 1u : (u32)num;
     u32 ud = den < 0 ? (u32)(-(den + 1)) + 1u : (u32)den;
-    uidiv_t u = __aeabi_uidivmod(un, ud);
-    r.quot = (int)u.quot;
+    u32 q, r;
+    aeabi_uidivmod_core(un, ud, &q, &r);
+    *quot = (int)q;
     if ((num < 0) != (den < 0))
-        r.quot = -r.quot;
-    r.rem = (int)u.rem;
+        *quot = -*quot;
+    *rem_out = (int)r;
     if (num < 0)
-        r.rem = -r.rem;
-    return r;
+        *rem_out = -*rem_out;
 }
-
-int __aeabi_idiv(int num, int den) {
-    return __aeabi_idivmod(num, den).quot;
-}
-
-/* --- dzielenie 64-bit na polowkach 32-bit --- */
-
-typedef struct {
-    u64 quot;
-    u64 rem;
-} uldiv_t;
-
-typedef struct {
-    i64 quot;
-    i64 rem;
-} ldiv_t;
 
 static u64 u64_from(u32 hi, u32 lo) {
     return ((u64)hi << 32) | (u64)lo;
 }
 
-uldiv_t __aeabi_uldivmod(u64 num, u64 den) {
-    uldiv_t r;
-    r.quot = 0;
-    r.rem = num;
-    if (den == 0)
-        return r;
+/* Dzielenie 64-bit na polowkach 32-bit. */
+void aeabi_uldivmod_core(u64 num, u64 den, u64 *quot, u64 *rem_out) {
+    if (den == 0) {
+        *quot = 0;
+        *rem_out = num;
+        return;
+    }
     u32 n_hi = (u32)(num >> 32);
     u32 n_lo = (u32)num;
     u32 d_hi = (u32)(den >> 32);
@@ -169,27 +145,105 @@ uldiv_t __aeabi_uldivmod(u64 num, u64 den) {
                 q_lo |= (1u << i);
         }
     }
-    r.quot = u64_from(q_hi, q_lo);
-    r.rem = u64_from(rem_hi, rem_lo);
-    return r;
+    *quot = u64_from(q_hi, q_lo);
+    *rem_out = u64_from(rem_hi, rem_lo);
 }
 
-ldiv_t __aeabi_ldivmod(i64 num, i64 den) {
-    ldiv_t r;
-    r.quot = 0;
-    r.rem = num;
-    if (den == 0)
-        return r;
+void aeabi_ldivmod_core(i64 num, i64 den, i64 *quot, i64 *rem_out) {
+    if (den == 0) {
+        *quot = 0;
+        *rem_out = num;
+        return;
+    }
     u64 un = num < 0 ? (u64)(-(num + 1)) + 1u : (u64)num;
     u64 ud = den < 0 ? (u64)(-(den + 1)) + 1u : (u64)den;
-    uldiv_t u = __aeabi_uldivmod(un, ud);
-    r.quot = (i64)u.quot;
+    u64 q, r;
+    aeabi_uldivmod_core(un, ud, &q, &r);
+    *quot = (i64)q;
     if ((num < 0) != (den < 0))
-        r.quot = -r.quot;
-    r.rem = (i64)u.rem;
+        *quot = -*quot;
+    *rem_out = (i64)r;
     if (num < 0)
-        r.rem = -r.rem;
-    return r;
+        *rem_out = -*rem_out;
+}
+
+/* --- wrappery RTABI: wynik w rejestrach, nie przez sret ---
+ * 32-bit: r0 = dzielna, r1 = dzielnik -> r0 = iloraz, r1 = reszta.
+ * 64-bit: r0-r1 = dzielna, r2-r3 = dzielnik
+ *         -> r0-r1 = iloraz, r2-r3 = reszta.
+ * Rdzen C dostaje wskazniki na sloty na stosie wrappera;
+ * stos trzymany 8-bajtowo wyrownany (AAPCS). */
+
+__attribute__((naked)) void __aeabi_uidivmod(void) {
+    __asm__ volatile(
+        "push {r4, lr}\n"
+        "sub sp, sp, #8\n"
+        "add r2, sp, #0\n"
+        "add r3, sp, #4\n"
+        "bl aeabi_uidivmod_core\n"
+        "ldr r0, [sp, #0]\n"
+        "ldr r1, [sp, #4]\n"
+        "add sp, sp, #8\n"
+        "pop {r4, pc}\n");
+}
+
+__attribute__((naked)) void __aeabi_idivmod(void) {
+    __asm__ volatile(
+        "push {r4, lr}\n"
+        "sub sp, sp, #8\n"
+        "add r2, sp, #0\n"
+        "add r3, sp, #4\n"
+        "bl aeabi_idivmod_core\n"
+        "ldr r0, [sp, #0]\n"
+        "ldr r1, [sp, #4]\n"
+        "add sp, sp, #8\n"
+        "pop {r4, pc}\n");
+}
+
+__attribute__((naked)) void __aeabi_uldivmod(void) {
+    __asm__ volatile(
+        "push {r4, lr}\n"
+        "sub sp, sp, #24\n"
+        "add r4, sp, #8\n"
+        "str r4, [sp, #0]\n"
+        "add r4, sp, #16\n"
+        "str r4, [sp, #4]\n"
+        "bl aeabi_uldivmod_core\n"
+        "ldr r0, [sp, #8]\n"
+        "ldr r1, [sp, #12]\n"
+        "ldr r2, [sp, #16]\n"
+        "ldr r3, [sp, #20]\n"
+        "add sp, sp, #24\n"
+        "pop {r4, pc}\n");
+}
+
+__attribute__((naked)) void __aeabi_ldivmod(void) {
+    __asm__ volatile(
+        "push {r4, lr}\n"
+        "sub sp, sp, #24\n"
+        "add r4, sp, #8\n"
+        "str r4, [sp, #0]\n"
+        "add r4, sp, #16\n"
+        "str r4, [sp, #4]\n"
+        "bl aeabi_ldivmod_core\n"
+        "ldr r0, [sp, #8]\n"
+        "ldr r1, [sp, #12]\n"
+        "ldr r2, [sp, #16]\n"
+        "ldr r3, [sp, #20]\n"
+        "add sp, sp, #24\n"
+        "pop {r4, pc}\n");
+}
+
+u32 __aeabi_uidiv(u32 num, u32 den) {
+    u32 q, r;
+    aeabi_uidivmod_core(num, den, &q, &r);
+    return q;
+}
+
+int __aeabi_idiv(int num, int den) {
+    int q, r;
+    aeabi_idivmod_core(num, den, &q, &r);
+    return q;
 }
 
 /* --- przesuniecia i mnozenie 64-bit (na wszelki wypadek, gdyby
