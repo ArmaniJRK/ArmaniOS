@@ -12,6 +12,8 @@
 #include "vfs.h"
 #include "armash.h"
 #include "desktop.h"
+#include "security.h"
+#include "agentlib.h"
 
 void kputs(const char *s);
 
@@ -243,7 +245,113 @@ static void resolve_path(const char *arg,char *out,int max){
     if(!streq(out,"/"))scat(out,"/",max);
     scat(out,arg,max);
 }
+/* ===== kod/code: nieinteraktywna edycja kodu (ROBIN 5.0) =====
+   Agenci z uprawnieniem kod edytuja i poprawiaja pliki kodu
+   na JRK (/mnt/jrk) bez edytora interaktywnego; czlowiek tez.
+   Lockdown blokuje edycje w kontekscie agenta (bramka w
+   agents.c + tu), kazda zmiana idzie do audytu security. */
+static void kod_path(const char *arg,char *out,int max){
+    if(starts(arg,"/mnt/jrk/")){scpy(out,arg,max);return;}
+    if(arg[0]=='/'){scpy(out,"/mnt/jrk",max);scat(out,arg,max);return;}
+    scpy(out,"/mnt/jrk/",max);scat(out,arg,max);
+}
+static int kod_word(const char **pp,char *dst,int max){
+    const char *p=*pp;while(*p==' ')p++;
+    int i=0;while(p[i]&&p[i]!=' '&&i<max-1){dst[i]=p[i];i++;}
+    dst[i]=0;*pp=p+i;while(**pp==' ')(*pp)++;
+    return i>0;
+}
+static int kod_handle(const char *line){
+    const char *arg;
+    if(streq(line,"kod")||starts(line,"kod "))arg=line+3;
+    else if(streq(line,"code")||starts(line,"code "))arg=line+4;
+    else return 0;
+    while(*arg==' ')arg++;
+    char sub[24];const char *rest=arg;
+    if(!kod_word(&rest,sub,sizeof(sub))||streq(sub,"status")){
+        kputs("kod: edycja kodu na JRK (agent: uprawnienie kod)\n");
+        kputs("  kod list | kod show <plik>\n");
+        kputs("  kod write <plik> <tekst> | kod append <plik> <tekst>\n");
+        kputs("  kod fix <plik> <stary> <nowy>\n");
+        kputs("  aliasy: pokaz/edytuj/dopisz/popraw, code = kod\n");
+        kputs("  lockdown: ");kputs(security_lockdown_active()?
+            "WLACZONY (edycja agentow zablokowana)\n":"wylaczony\n");
+        return 1;
+    }
+    int write=streq(sub,"write")||streq(sub,"edytuj")||streq(sub,"edit");
+    int append=streq(sub,"append")||streq(sub,"dopisz");
+    int fix=streq(sub,"fix")||streq(sub,"popraw");
+    if(streq(sub,"list")||streq(sub,"lista")){
+        char names[32][32];int n=fs_jrk_list("/mnt/jrk",names,32);
+        if(n<0){kputs("kod: JRK niezamontowany (sudo mount /dev/ram0 /mnt/jrk)\n");return 1;}
+        kputs("kod: pliki na /mnt/jrk:\n");
+        for(int i=0;i<n;i++){kputs("  ");kputs(names[i]);kputs("\n");}
+        if(!n)kputs("  (brak)\n");
+        return 1;
+    }
+    char name[64];
+    if(!kod_word(&rest,name,sizeof(name))){
+        kputs("kod: uzycie: kod show|write|append|fix <plik> ...\n");return 1;
+    }
+    char path[96];kod_path(name,path,sizeof(path));
+    static char text[6144];
+    if(streq(sub,"show")||streq(sub,"pokaz")){
+        int n=fs_jrk_read(path,text,sizeof(text));
+        if(n<0){kputs("kod: brak pliku ");kputs(path);kputs("\n");return 1;}
+        kputs(text);if(n&&text[n-1]!='\n')kputs("\n");
+        return 1;
+    }
+    if(!write&&!append&&!fix){
+        kputs("kod: nieznana podkomenda '");kputs(sub);
+        kputs("' (kod status)\n");return 1;
+    }
+    if(agent_api_current()[0]&&security_lockdown_active()){
+        security_event("kod edit: ODMOWA (lockdown)");
+        kputs("kod: tryb lockdown - edycja kodu przez agenta zablokowana\n");
+        return 1;
+    }
+    if(write){
+        scpy(text,rest,sizeof(text));scat(text,"\n",sizeof(text));
+    }else if(append){
+        int n=fs_jrk_read(path,text,sizeof(text));
+        if(n<0)text[0]=0;
+        scat(text,rest,sizeof(text));scat(text,"\n",sizeof(text));
+    }else{ /* fix: zamien pierwsze wystapienie */
+        char oldw[64];const char *r2=rest;
+        if(!kod_word(&r2,oldw,sizeof(oldw))||!*r2){
+            kputs("kod fix: uzycie: kod fix <plik> <stary> <nowy>\n");
+            return 1;
+        }
+        const char *neww=starts(r2,"=> ")?r2+3:r2;
+        int n=fs_jrk_read(path,text,sizeof(text));
+        if(n<0){kputs("kod: brak pliku ");kputs(path);kputs("\n");return 1;}
+        int ol=slen(oldw),pos=-1;
+        for(int i=0;text[i];i++){
+            int ok=1;for(int k=0;k<ol;k++)if(text[i+k]!=oldw[k])ok=0;
+            if(ok){pos=i;break;}
+        }
+        if(pos<0){kputs("kod fix: nie znaleziono '");kputs(oldw);
+            kputs("' w ");kputs(path);kputs("\n");return 1;}
+        static char out[6144];out[0]=0;
+        char head[6144];scpy(head,text,sizeof(head));head[pos]=0;
+        scat(out,head,sizeof(out));scat(out,neww,sizeof(out));
+        scat(out,text+pos+ol,sizeof(out));
+        scpy(text,out,sizeof(text));
+    }
+    if(fs_jrk_write(path,text)<0){
+        kputs("kod: blad zapisu ");kputs(path);
+        kputs(" (JRK zamontowany? crypto lock?)\n");return 1;
+    }
+    char ev[112];scpy(ev,"kod ",sizeof(ev));scat(ev,sub,sizeof(ev));
+    scat(ev," ",sizeof(ev));scat(ev,path,sizeof(ev));
+    if(agent_api_current()[0]){scat(ev," agent=",sizeof(ev));
+        scat(ev,agent_api_current(),sizeof(ev));}
+    security_event(ev);
+    kputs("kod: zapisano ");kputs(path);kputs("\n");
+    return 1;
+}
 int editor_handle(const char *line){
+    if(kod_handle(line))return 1;
     int msedit;
     const char *arg;
     if(streq(line,"nano")||starts(line,"nano ")){msedit=0;arg=line+4;}

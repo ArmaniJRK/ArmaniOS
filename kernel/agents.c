@@ -175,14 +175,17 @@ enum perm {
     PERM_POWER = 16,    /* halt/reboot */
     PERM_SECURITY = 32, /* security/lockdown/update */
     PERM_AGENTS = 64,   /* zarzadzanie agentami: NIGDY dla agenta */
+    PERM_CODE = 128,    /* edytowanie/poprawianie kodu (kod/code) */
+    PERM_LIBS = 256,    /* dodawanie bibliotek (libs add/remove) */
 };
 static unsigned role_default_perms(int r) {
     switch (r) {
     case ROLE_ADMIN:
         return PERM_READ | PERM_GETIT | PERM_NET | PERM_DISKS |
-               PERM_POWER | PERM_SECURITY;
+               PERM_POWER | PERM_SECURITY | PERM_CODE | PERM_LIBS;
     case ROLE_OPERATOR:
-        return PERM_READ | PERM_NET | PERM_DISKS;
+        return PERM_READ | PERM_NET | PERM_DISKS |
+               PERM_CODE | PERM_LIBS;
     case ROLE_OBSERVER:
         return PERM_READ | PERM_DISKS;
     default: return 0;
@@ -196,6 +199,8 @@ static const struct perm_def perm_defs[] = {
     { "dyski",    PERM_DISKS,    "dyski tylko odczyt" },
     { "power",    PERM_POWER,    "halt/reboot" },
     { "secur",    PERM_SECURITY, "security/lockdown" },
+    { "kod",      PERM_CODE,     "edytowanie i poprawianie kodu" },
+    { "biblioteki", PERM_LIBS,   "dodawanie nowych bibliotek" },
     { "agenci",   PERM_AGENTS,   "zarzadzanie agentami (tylko czlowiek)" },
 };
 #define NPERMS (int)(sizeof(perm_defs) / sizeof(perm_defs[0]))
@@ -348,6 +353,14 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "crypto") ||
         starts(line, "ssh-copy-id"))
         return PERM_SECURITY;
+    if (starts(line, "libs add") || starts(line, "libs remove") ||
+        starts(line, "libs dodaj") || starts(line, "libs usun"))
+        return PERM_LIBS;
+    if (starts(line, "kod ") || streq(line, "kod") ||
+        starts(line, "code ") || streq(line, "code") ||
+        starts(line, "zapisz ") || starts(line, "nano ") ||
+        starts(line, "msedit ") || starts(line, "atom "))
+        return PERM_CODE;
     if (starts(line, "getit install") || starts(line, "getit remove") ||
         starts(line, "getit upgrade") ||
         starts(line, "apt install") || starts(line, "apt remove") ||
@@ -437,6 +450,14 @@ const char *agent_api_current(void) {
 int agent_api_gate(const char *cmd) {
     if (!current_agent) return 1;
     unsigned need = cmd_perm(cmd);
+    if ((need == PERM_CODE || need == PERM_LIBS) &&
+        security_lockdown_active()) {
+        audit(current_agent->name, current_agent->role, cmd,
+              "ODMOWA (biblioteka, lockdown)");
+        kputs("agent "); kputs(current_agent->name);
+        kputs(": tryb lockdown - kod/biblioteki zablokowane\n");
+        return 0;
+    }
     if (need == 0 || !(current_agent->perms & need)) {
         audit(current_agent->name, current_agent->role, cmd,
               "ODMOWA (biblioteka, brak uprawnienia)");
@@ -475,6 +496,15 @@ static int agent_exec(struct agent *ag, const char *cmd) {
         kputs(perm_label(need));
         kputs(" (czlowiek: agents perm "); kputs(ag->name);
         kputs(" ... on)\n");
+        return 0;
+    }
+    if ((need == PERM_CODE || need == PERM_LIBS) &&
+        security_lockdown_active()) {
+        audit(ag->name, ag->role, cmd, "ODMOWA (lockdown)");
+        security_event("agent kod/biblioteki: ODMOWA (lockdown)");
+        kputs("agent "); kputs(ag->name);
+        kputs(": tryb lockdown - edycja kodu i dodawanie "
+              "bibliotek zablokowane\n");
         return 0;
     }
     audit(ag->name, ag->role, cmd, "OK");
@@ -704,7 +734,7 @@ static void agents_list_filter(int f) {
         struct agent *a = &agents[i];
         if (!agent_matches(a, f)) continue;
         shown++;
-        char perms[96]; perms_str(a, perms, sizeof(perms));
+        char perms[160]; perms_str(a, perms, sizeof(perms));
         kputs(streq(a->name, gui_selected) ? ">  " : "   ");
         kputs(a->name);
         for (int n = slen(a->name); n < 11; n++) kputs(" ");
@@ -913,7 +943,7 @@ static void agents_builtin_list(void) {
     for (int i = 0; i < NBUILTIN; i++) {
         struct agent *a = find_agent(builtin_names[i]);
         if (!a) continue;
-        char perms[96]; perms_str(a, perms, sizeof(perms));
+        char perms[160]; perms_str(a, perms, sizeof(perms));
         kputs("  "); kputs(a->name);
         for (int n = slen(a->name); n < 15; n++) kputs(" ");
         kputs(a->enabled ? "wlaczony   " : "wylaczony  ");
@@ -1329,7 +1359,12 @@ int agents_handle(const char *line) {
         for (int i = 0; i < NPERMS; i++)
             if (streq(perm_defs[i].name, permname) ||
                 (perm_defs[i].bit == PERM_SECURITY &&
-                 streq(permname, "security"))) pd = &perm_defs[i];
+                 streq(permname, "security")) ||
+                (perm_defs[i].bit == PERM_CODE &&
+                 streq(permname, "code")) ||
+                (perm_defs[i].bit == PERM_LIBS &&
+                 (streq(permname, "libs") ||
+                  streq(permname, "libraries")))) pd = &perm_defs[i];
         if (!pd || !(streq(onoff, "on") || streq(onoff, "off"))) {
             kputs("uzycie: agents perm <nazwa> "
                   "<odczyt|getit|siec|dyski|power|security> on|off\n");

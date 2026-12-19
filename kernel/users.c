@@ -162,7 +162,7 @@ static const char *bin_programs[] = {
     "busybox", "uname", "gemini", "grok", "Muse", "chatgpt", "pendrive",
     "protonmail", "proton",
     "gimp", "vlc", "gom", "gom-audio", "gomaudio", "codecs", "kodeki",
-    "rufus", "armanirufus",
+    "rufus", "armanirufus", "kod", "code",
     "halt", "reboot",
 };
 #define NBIN (int)(sizeof(bin_programs) / sizeof(bin_programs[0]))

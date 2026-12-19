@@ -207,6 +207,419 @@ static void promote_window(void) {
         if (win_state[i] == 1 || win_state[i] == 3) app_open = i;
 }
 
+
+/* ---------- autorozmieszczanie ikon pulpitu (ROBIN 5.1) ----------
+   Rejestr ikon aplikacji GUI (tylko aplikacje, bez narzedzi
+   terminalowych): kolejnosc ikon w siatce slotow pulpitu,
+   sortowanie wg nazwy/kategorii, uklad reczny (move), menu
+   pulpitu i zapis ukladu na JRK (/mnt/jrk/desktop-icons.txt).
+   Siatka: kolumna 1: 14 slotow co 48 px, kolumna 2: 11 slotow
+   co 56 px, kolumna 3/dol: 6 slotow (GIMP..Rufus) - sloty nie
+   wchodza pod okno terminala/monitora ani pasek zadan. */
+#define DESK_ICONS 31
+struct desk_icon { const char *name; int app; const char *cat; u32 bg; };
+static const struct desk_icon desk_icons[DESK_ICONS] = {
+    { "Terminal", 0, "System", 0x263238 },
+    { "Dyski", 1, "System", 0x455A64 },
+    { "Siec", 2, "Siec", 0x1565C0 },
+    { "Agenci", 3, "Agenci", 0x6A1B9A },
+    { "Ochrona", 6, "Bezpieczenstwo", 0x2E7D32 },
+    { "Pliki", 4, "Pliki", 0xF9A825 },
+    { "Snake", 5, "Gry", 0x43A047 },
+    { "Brave", 7, "Internet", 0xFB542B },
+    { "Zadania", 8, "System", 0x00838F },
+    { "Urzadz.", 9, "System", 0x5D4037 },
+    { "Instaluj", 10, "System", 0x1565C0 },
+    { "MC", 11, "Pliki", 0x00695C },
+    { "Archiwa", 12, "Pliki", 0x6D4C41 },
+    { "Atom", 13, "Edytory", 0x40C7A0 },
+    { "Programy", 14, "Programy", 0x2E7D32 },
+    { "nano", 15, "Edytory", 0x37474F },
+    { "msedit", 16, "Edytory", 0x1565C0 },
+    { "Remmina", 17, "Siec", 0x1565C0 },
+    { "PuTTY", 18, "Siec", 0x000000 },
+    { "Szachy", 20, "Gry", 0x5D4037 },
+    { "Gemini", 21, "AI", 0x4285F4 },
+    { "Grok", 22, "AI", 0x111111 },
+    { "Muse", 23, "AI", 0xD97757 },
+    { "ChatGPT", 24, "AI", 0x10A37F },
+    { "Proton Mail", 25, "Poczta", 0x6D4AFF },
+    { "GIMP", 26, "Multimedia", 0x5D4037 },
+    { "VLC", 27, "Multimedia", 0xF57C00 },
+    { "GOM Audio", 28, "Multimedia", 0x1565C0 },
+    { "Zegar", 29, "Ustawienia", 0x37474F },
+    { "Ustawienia", 30, "Ustawienia", 0x455A64 },
+    { "Rufus", 31, "Narzedzia", 0x00838F },
+};
+static int icon_order[DESK_ICONS];      /* slot -> ikona */
+static int icon_manual_x[DESK_ICONS], icon_manual_y[DESK_ICONS];
+static int icon_auto_arrange = 1;       /* autorozmieszczanie ON */
+static int icon_sort_mode;              /* 0 domyslna 1 nazwa 2 kategoria */
+static int icon_layout_saved;           /* 1 RAM, 2 JRK */
+static int icon_saved_order[DESK_ICONS];
+static int icon_saved_x[DESK_ICONS], icon_saved_y[DESK_ICONS];
+static int icon_saved_auto, icon_saved_sort, icon_saved_valid;
+static int icon_state_ready;
+static int desktop_menu_open, desktop_menu_x, desktop_menu_y;
+#ifdef ARCH_X86_64
+static int draw_fb(int verbose);
+static int fb_active;
+#endif
+static void icon_slot_pos(int slot, int *x, int *y) {
+    if (slot < 14) { *x = 16; *y = 28 + slot * 48; }
+    else if (slot < 25) { *x = 84; *y = 28 + (slot - 14) * 56; }
+    else if (slot < 29) { *x = 152; *y = 492 + (slot - 25) * 56; }
+    else if (slot == 29) { *x = 224; *y = 660; }
+    else { *x = 296; *y = 660; }
+}
+static void icons_ensure(void) {
+    if (icon_state_ready) return;
+    for (int i = 0; i < DESK_ICONS; i++) {
+        icon_order[i] = i;
+        icon_slot_pos(i, &icon_manual_x[i], &icon_manual_y[i]);
+    }
+    icon_state_ready = 1;
+}
+static int icon_slot_of(int icon) {
+    icons_ensure();
+    for (int s = 0; s < DESK_ICONS; s++)
+        if (icon_order[s] == icon) return s;
+    return icon;
+}
+static void icon_pos(int icon, int *x, int *y) {
+    icons_ensure();
+    if (icon_auto_arrange) icon_slot_pos(icon_slot_of(icon), x, y);
+    else { *x = icon_manual_x[icon]; *y = icon_manual_y[icon]; }
+}
+static const char *icon_sort_name(void) {
+    return icon_sort_mode == 1 ? "nazwa" :
+           icon_sort_mode == 2 ? "kategoria" : "domyslna";
+}
+static void icons_snap_manual(void) {
+    icons_ensure();
+    for (int s = 0; s < DESK_ICONS; s++)
+        icon_slot_pos(s, &icon_manual_x[icon_order[s]],
+                      &icon_manual_y[icon_order[s]]);
+}
+static void icons_arrange(void) {
+    icons_ensure();
+    icon_auto_arrange = 1;
+    icons_snap_manual();
+}
+static int icon_str_cmp(const char *a, const char *b) {
+    for (;;) {
+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return ca - cb;
+        if (!ca) return 0;
+        a++; b++;
+    }
+}
+static void icons_sort(int mode) {
+    icons_ensure();
+    icon_sort_mode = mode;
+    if (mode == 0) {
+        for (int i = 0; i < DESK_ICONS; i++) icon_order[i] = i;
+    } else {
+        for (int i = 0; i < DESK_ICONS; i++)
+            for (int j = i + 1; j < DESK_ICONS; j++) {
+                const struct desk_icon *a = &desk_icons[icon_order[i]];
+                const struct desk_icon *b = &desk_icons[icon_order[j]];
+                int c = mode == 2 ? icon_str_cmp(a->cat, b->cat) : 0;
+                if (!c) c = icon_str_cmp(a->name, b->name);
+                if (c > 0) {
+                    int t = icon_order[i];
+                    icon_order[i] = icon_order[j]; icon_order[j] = t;
+                }
+            }
+    }
+    icons_arrange();   /* sortowanie = nowa kolejnosc w siatce */
+}
+static void icons_reset(void) {
+    icons_ensure();
+    icon_sort_mode = 0;
+    for (int i = 0; i < DESK_ICONS; i++) icon_order[i] = i;
+    icons_arrange();
+}
+static int icons_save(void) {
+    icons_ensure();
+    char buf[1024]; buf[0] = 0;
+    scat(buf, "ArmaniOS desktop icons v1\n", 1024);
+    scat(buf, icon_auto_arrange ? "auto=1\n" : "auto=0\n", 1024);
+    scat(buf, "sort=", 1024); scat(buf, icon_sort_name(), 1024);
+    scat(buf, "\norder=", 1024);
+    for (int s = 0; s < DESK_ICONS; s++) {
+        char nb[12]; num_str(nb, (u64)icon_order[s], 10, 0);
+        scat(buf, nb, 1024);
+        if (s + 1 < DESK_ICONS) scat(buf, ",", 1024);
+    }
+    scat(buf, "\n", 1024);
+    for (int i = 0; i < DESK_ICONS; i++) {
+        char nb[12];
+        scat(buf, "pos", 1024);
+        num_str(nb, (u64)i, 10, 0); scat(buf, nb, 1024);
+        scat(buf, "=", 1024);
+        num_str(nb, (u64)icon_manual_x[i], 10, 0); scat(buf, nb, 1024);
+        scat(buf, ",", 1024);
+        num_str(nb, (u64)icon_manual_y[i], 10, 0); scat(buf, nb, 1024);
+        scat(buf, "\n", 1024);
+    }
+    for (int i = 0; i < DESK_ICONS; i++) {
+        icon_saved_order[i] = icon_order[i];
+        icon_saved_x[i] = icon_manual_x[i];
+        icon_saved_y[i] = icon_manual_y[i];
+    }
+    icon_saved_auto = icon_auto_arrange;
+    icon_saved_sort = icon_sort_mode;
+    icon_saved_valid = 1;
+    int ok = fs_jrk_write("/mnt/jrk/desktop-icons.txt", buf) >= 0;
+    icon_layout_saved = ok ? 2 : 1;
+    return ok ? 2 : 1;
+}
+static const char *icon_find(const char *buf, const char *key) {
+    int kl = slen(key);
+    for (int i = 0; buf[i]; i++) {
+        int j = 0;
+        while (j < kl && buf[i + j] == key[j]) j++;
+        if (j == kl) return buf + i + kl;
+    }
+    return 0;
+}
+static int icon_parse_int(const char **pp) {
+    const char *p = *pp; int v = 0, any = 0;
+    while (*p == ' ' || *p == '=') p++;
+    while (*p >= '0' && *p <= '9') { v = v * 10 + (*p++ - '0'); any = 1; }
+    *pp = p;
+    return any ? v : -1;
+}
+static int icons_load(void) {
+    icons_ensure();
+    char buf[1024];
+    if (fs_jrk_read("/mnt/jrk/desktop-icons.txt", buf, 1024) < 0) {
+        if (!icon_saved_valid) return 0;
+        for (int i = 0; i < DESK_ICONS; i++) {
+            icon_order[i] = icon_saved_order[i];
+            icon_manual_x[i] = icon_saved_x[i];
+            icon_manual_y[i] = icon_saved_y[i];
+        }
+        icon_auto_arrange = icon_saved_auto;
+        icon_sort_mode = icon_saved_sort;
+        icon_layout_saved = 1;
+        return 1;
+    }
+    const char *p = icon_find(buf, "order=");
+    if (!p) return 0;
+    int order[DESK_ICONS]; int seen[DESK_ICONS];
+    for (int i = 0; i < DESK_ICONS; i++) seen[i] = 0;
+    for (int s = 0; s < DESK_ICONS; s++) {
+        int v = icon_parse_int(&p);
+        if (v < 0 || v >= DESK_ICONS || seen[v]) return 0;
+        seen[v] = 1; order[s] = v;
+        if (*p == ',') p++;
+    }
+    for (int s = 0; s < DESK_ICONS; s++) icon_order[s] = order[s];
+    p = icon_find(buf, "auto=");
+    icon_auto_arrange = !(p && p[0] == '0');
+    p = icon_find(buf, "sort=");
+    icon_sort_mode = p && starts(p, "nazwa") ? 1 :
+                     p && starts(p, "kategoria") ? 2 : 0;
+    for (int i = 0; i < DESK_ICONS; i++) {
+        char key[12]; key[0] = 0;
+        scat(key, "pos", 12);
+        { char nb[12]; num_str(nb, (u64)i, 10, 0); scat(key, nb, 12); }
+        scat(key, "=", 12);
+        p = icon_find(buf, key);
+        if (p) {
+            int x = icon_parse_int(&p);
+            if (*p == ',') p++;
+            int y = icon_parse_int(&p);
+            if (x >= 0 && x < 980 && y >= 28 && y < 700) {
+                icon_manual_x[i] = x; icon_manual_y[i] = y;
+            }
+        }
+    }
+    if (icon_auto_arrange) icons_snap_manual();
+    icon_layout_saved = 2;
+    return 2;
+}
+static void icons_status(int list) {
+    icons_ensure();
+    kputs("Ikony pulpitu: autorozmieszczanie ");
+    kputs(icon_auto_arrange ? "WLACZONE (siatka slotow)\n"
+                            : "wylaczone (uklad reczny, move)\n");
+    kputs("  sortowanie: "); kputs(icon_sort_name());
+    kputs(", ikon: 31, siatka: kol.1 14x48px, kol.2 11x56px, "
+          "kol.3/dol 6 slotow\n");
+    kputs("  zapis ukladu: ");
+    kputs(icon_layout_saved == 2 ? "/mnt/jrk/desktop-icons.txt (JRK)\n" :
+          icon_layout_saved == 1 ? "migawka RAM (JRK niezamontowany; "
+              "sudo mkfs.jrk + sudo mount /dev/ram0 /mnt/jrk)\n"
+          : "jeszcze niezapisany (desktop icons save)\n");
+    if (list) {
+        for (int s = 0; s < DESK_ICONS; s++) {
+            int icon = icon_order[s], x, y;
+            icon_pos(icon, &x, &y);
+            char nb[12];
+            kputs("  slot "); num_str(nb, (u64)s, 10, 0); kputs(nb);
+            kputs(": "); kputs(desk_icons[icon].name);
+            kputs(" ["); kputs(desk_icons[icon].cat); kputs("] (");
+            num_str(nb, (u64)x, 10, 0); kputs(nb); kputs(",");
+            num_str(nb, (u64)y, 10, 0); kputs(nb); kputs(")\n");
+        }
+    }
+    kputs("Komendy: desktop icons arrange [on|off]|sort "
+          "nazwa|kategoria|domyslna|status|list|save|load|reset|"
+          "move <aplikacja> <x> <y>; menu pulpitu: desktop menu\n");
+}
+static void icons_redraw(void) {
+#ifdef ARCH_X86_64
+    if (fb_active) draw_fb(0);
+#endif
+}
+static int cmd_desktop_icons(const char *args) {
+    icons_ensure();
+    if (!args || !args[0] || streq(args, "status")) {
+        icons_status(0); return 1;
+    }
+    if (streq(args, "list")) { icons_status(1); return 1; }
+    if (streq(args, "arrange") || streq(args, "arrange on") ||
+        streq(args, "auto") || streq(args, "auto on")) {
+        icons_arrange();
+        kputs("desktop icons: autorozmieszczanie WLACZONE - ikony "
+              "ulozone w siatce slotow pulpitu\n");
+        icons_status(0); icons_redraw(); return 1;
+    }
+    if (streq(args, "arrange off") || streq(args, "auto off")) {
+        icons_snap_manual();   /* zamroz biezace pozycje */
+        icon_auto_arrange = 0;
+        kputs("desktop icons: autorozmieszczanie wylaczone - "
+              "pozycje zamrozone (move <aplikacja> <x> <y>)\n");
+        icons_redraw(); return 1;
+    }
+    if (streq(args, "sort") || starts(args, "sort ")) {
+        const char *v = args + 4; while (*v == ' ') v++;
+        if (!*v || streq(v, "nazwa") || streq(v, "name"))
+            icons_sort(1);
+        else if (streq(v, "kategoria") || streq(v, "category") ||
+                 streq(v, "kat"))
+            icons_sort(2);
+        else if (streq(v, "domyslna") || streq(v, "default"))
+            icons_sort(0);
+        else {
+            kputs("desktop icons sort: nazwa|kategoria|domyslna\n");
+            return 1;
+        }
+        kputs("desktop icons: posortowane (");
+        kputs(icon_sort_name());
+        kputs(") i autorozmieszczone w siatce; pierwsze: ");
+        for (int s = 0; s < 5; s++) {
+            kputs(desk_icons[icon_order[s]].name);
+            if (s < 4) kputs(", ");
+        }
+        kputs("\n");
+        icons_redraw(); return 1;
+    }
+    if (streq(args, "save") || streq(args, "zapisz")) {
+        if (icons_save() == 2)
+            kputs("desktop icons: uklad zapisany do "
+                  "/mnt/jrk/desktop-icons.txt (JRK, RAM live)\n");
+        else
+            kputs("desktop icons: uklad zapisany jako migawka RAM "
+                  "(JRK niezamontowany; po sudo mkfs.jrk i sudo "
+                  "mount /dev/ram0 /mnt/jrk save zapisze na JRK)\n");
+        return 1;
+    }
+    if (streq(args, "load") || streq(args, "wczytaj")) {
+        int loaded = icons_load();
+        if (loaded) {
+            kputs(loaded == 2 ? "desktop icons: uklad wczytany z "
+                  "/mnt/jrk/desktop-icons.txt\n"
+                  : "desktop icons: uklad wczytany z migawki RAM\n");
+            icons_status(0); icons_redraw();
+        } else
+            kputs("desktop icons: brak zapisanego ukladu "
+                  "(/mnt/jrk/desktop-icons.txt)\n");
+        return 1;
+    }
+    if (streq(args, "reset")) {
+        icons_reset();
+        kputs("desktop icons: uklad zresetowany do domyslnego, "
+              "autorozmieszczanie wlaczone\n");
+        icons_redraw(); return 1;
+    }
+    if (starts(args, "move ")) {
+        const char *p = args + 5;
+        char name[24]; int n = 0;
+        while (*p && *p != ' ' && n < 23) name[n++] = *p++;
+        name[n] = 0;
+        int x = icon_parse_int(&p), y = icon_parse_int(&p);
+        int app = app_by_name(name), icon = -1;
+        for (int i = 0; i < DESK_ICONS; i++)
+            if (desk_icons[i].app == app && app >= 0) icon = i;
+        if (icon < 0 || x < 0 || x >= 980 || y < 28 || y >= 700) {
+            kputs("desktop icons move: uzycie move <aplikacja> "
+                  "<x 0-979> <y 28-699> (np. move brave 400 300)\n");
+            return 1;
+        }
+        if (icon_auto_arrange) icons_snap_manual();
+        icon_auto_arrange = 0;
+        icon_manual_x[icon] = x; icon_manual_y[icon] = y;
+        kputs("desktop icons: przeniesiono ");
+        kputs(desk_icons[icon].name);
+        kputs(" (uklad reczny, autorozmieszczanie wylaczone; "
+              "arrange przywraca siatke)\n");
+        icons_redraw(); return 1;
+    }
+    kputs("desktop icons: arrange [on|off]|sort "
+          "nazwa|kategoria|domyslna|status|list|save|load|reset|"
+          "move <aplikacja> <x> <y>\n");
+    return 1;
+}
+/* Menu pulpitu (klik pustego miejsca / desktop menu). */
+static const char *desktop_menu_items[5] = {
+    "Autorozmiesc ikony", "Sortuj wg nazwy",
+    "Sortuj wg kategorii", "Zapisz uklad ikon",
+    "Resetuj uklad ikon" };
+static void desktop_menu_action(int item) {
+    if (item == 0) cmd_desktop_icons("arrange");
+    else if (item == 1) cmd_desktop_icons("sort nazwa");
+    else if (item == 2) cmd_desktop_icons("sort kategoria");
+    else if (item == 3) cmd_desktop_icons("save");
+    else if (item == 4) cmd_desktop_icons("reset");
+}
+static int cmd_desktop_menu(const char *args) {
+    if (args && args[0] >= '1' && args[0] <= '5' && !args[1]) {
+        desktop_menu_open = 0;
+        desktop_menu_action(args[0] - '1');
+        return 1;
+    }
+    if (args && streq(args, "close")) {
+        desktop_menu_open = 0;
+        kputs("menu pulpitu: zamkniete\n");
+        icons_redraw(); return 1;
+    }
+    desktop_menu_open = 1;
+    desktop_menu_x = 360; desktop_menu_y = 300;
+    kputs("Menu pulpitu (klik pustego miejsca pulpitu albo "
+          "desktop menu):\n");
+    for (int i = 0; i < 5; i++) {
+        char nb[12];
+        kputs("  "); num_str(nb, (u64)(i + 1), 10, 0); kputs(nb);
+        kputs(". "); kputs(desktop_menu_items[i]); kputs("\n");
+    }
+    { char nb[12];
+      kputs("Pozycja menu: (");
+      num_str(nb, (u64)desktop_menu_x, 10, 0); kputs(nb); kputs(",");
+      num_str(nb, (u64)desktop_menu_y, 10, 0); kputs(nb);
+      kputs(desktop_menu_open ? ") otwarte\n" : ") zamkniete\n"); }
+    kputs("Klik pozycji mysza albo komendy desktop icons "
+          "arrange|sort nazwa|sort kategoria|save|reset; "
+          "zamkniecie: desktop menu close\n");
+    icons_redraw();
+    return 1;
+}
+
 static void mac_str(char *dst, const struct net_info *n) {
     dst[0] = 0;
     for (int i = 0; i < 6; i++) {
@@ -971,8 +1384,12 @@ static void cmd_desktop_text(void) {
     monitor_lines(mon, &mn);
     kputs("\033[1;37;44m ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
           " - pulpit (LXDE/Openbox style)   ikony aplikacji:\033[0m\n");
-    kputs(" [Terminal] [Dyski] [Siec] [Agenci] [Bezpieczenstwo] "
-          "[Pliki] [Snake] [Szachy] [Brave] [Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] [Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] [Gemini] [Grok] [Muse] [ChatGPT] [Proton Mail] [Rufus]\n");
+    icons_ensure();
+    for (int sl = 0; sl < DESK_ICONS; sl++) {
+        kputs(" ["); kputs(desk_icons[icon_order[sl]].name); kputs("]");
+    }
+    kputs(icon_auto_arrange ? " (autorozmieszczanie: siatka)\n"
+                            : " (uklad reczny)\n");
     kputs("+------------------------------------------------------------------+"
           "------------------------------+\n");
     /* wiersze: lewa = terminal Atom, prawa = monitor */
@@ -1045,7 +1462,6 @@ static u16 vbe_read(u16 reg) { outw_(VBE_INDEX, reg); return inw_(VBE_DATA); }
 #define FB_W 1024
 #define FB_H 768
 static volatile u32 *fb;
-static int fb_active;
 static void fb_rect(int x, int y, int w, int h, u32 color) {
     for (int j = y; j < y + h && j < FB_H; j++)
         for (int i = x; i < x + w && i < FB_W; i++)
@@ -1691,6 +2107,142 @@ static void fb_draw_rufus(int x, int y, int w, int h) {
             "sudo rufus write ZAPISZ (kasuje pendrive!)",
             0xC62828);
 }
+
+/* Jedna ikona pulpitu z rejestru (5.1): kafelek Material +
+   glif aplikacji + etykieta; pozycja z autorozmieszczania
+   (siatka slotow) albo ukladu recznego. */
+static void fb_draw_desk_icon(int icon, int x, int y, int label) {
+    u32 bg = desk_icons[icon].bg, w = 0xFFFFFF;
+    if (label) {   /* drugi przebieg: tylko etykieta na wierzchu */
+        int lx = x + 24 - slen(desk_icons[icon].name) * 4;
+        if (lx < 2) lx = 2;
+        fb_text(lx, y + 40, desk_icons[icon].name, 0xFFFFFF);
+        return;
+    }
+    fb_rect(x + 4, y, 40, 40, bg);
+    fb_rect(x, y + 4, 48, 32, bg);
+    switch (icon) {
+    case 0: fb_text(x + 12, y + 16, ">_", w); break;
+    case 1:
+        fb_rect(x + 10, y + 10, 28, 28, w);
+        fb_rect(x + 14, y + 14, 20, 20, bg);
+        fb_rect(x + 21, y + 21, 6, 6, w); break;
+    case 2:
+        fb_rect(x + 10, y + 14, 28, 4, w);
+        fb_rect(x + 15, y + 22, 18, 4, w);
+        fb_rect(x + 20, y + 30, 8, 4, w);
+        fb_rect(x + 22, y + 38, 4, 4, w); break;
+    case 3:
+        fb_rect(x + 19, y + 9, 10, 10, w);
+        fb_rect(x + 12, y + 24, 24, 14, w); break;
+    case 4:
+        fb_rect(x + 13, y + 8, 22, 24, w);
+        fb_rect(x + 18, y + 32, 12, 8, w);
+        fb_text(x + 20, y + 16, "v", bg); break;
+    case 5:
+        fb_rect(x + 8, y + 16, 32, 22, w);
+        fb_rect(x + 8, y + 11, 14, 6, w); break;
+    case 6:
+        fb_rect(x + 9, y + 32, 24, 6, w);
+        fb_rect(x + 27, y + 18, 6, 20, w);
+        fb_rect(x + 12, y + 12, 6, 6, 0xE53935); break;
+    case 7:   /* Brave: pomaranczowy lew (glowa) */
+        fb_rect(x + 11, y + 8, 26, 30, w);
+        fb_rect(x + 16, y + 16, 5, 5, bg);
+        fb_rect(x + 27, y + 16, 5, 5, bg);
+        fb_rect(x + 18, y + 28, 12, 4, bg); break;
+    case 8:
+        fb_rect(x + 10, y + 28, 7, 12, w);
+        fb_rect(x + 20, y + 20, 7, 20, w);
+        fb_rect(x + 30, y + 12, 7, 28, w); break;
+    case 9:
+        fb_rect(x + 13, y + 13, 22, 22, w);
+        fb_rect(x + 19, y + 19, 10, 10, bg);
+        fb_rect(x + 8, y + 20, 5, 3, w); fb_rect(x + 35, y + 20, 5, 3, w);
+        fb_rect(x + 20, y + 8, 3, 5, w); fb_rect(x + 20, y + 35, 3, 5, w);
+        break;
+    case 10:
+        fb_rect(x + 21, y + 8, 6, 18, w);
+        fb_rect(x + 14, y + 22, 20, 6, w);
+        fb_rect(x + 10, y + 34, 28, 6, w); break;
+    case 11:
+        fb_rect(x + 8, y + 10, 15, 24, w);
+        fb_rect(x + 25, y + 10, 15, 24, w); break;
+    case 12:
+        fb_rect(x + 9, y + 14, 30, 24, w);
+        fb_rect(x + 9, y + 20, 30, 4, bg); break;
+    case 13:
+        fb_circle(x + 24, y + 20, 5, w);
+        fb_rect(x + 8, y + 18, 32, 3, w);
+        fb_rect(x + 22, y + 6, 3, 30, w);
+        fb_rect(x + 12, y + 10, 3, 22, w);
+        fb_rect(x + 33, y + 10, 3, 22, w); break;
+    case 14:  /* Programy: torba sklepu */
+        fb_rect(x + 12, y + 14, 24, 18, w);
+        fb_rect(x + 18, y + 8, 12, 8, w);
+        fb_rect(x + 20, y + 20, 8, 8, bg); break;
+    case 15: case 16:   /* edytory: kartka */
+        fb_rect(x + 14, y + 8, 20, 26, w);
+        fb_rect(x + 17, y + 13, 14, 2, bg);
+        fb_rect(x + 17, y + 18, 14, 2, bg);
+        fb_rect(x + 17, y + 23, 10, 2, bg); break;
+    case 17:  /* Remmina: monitor */
+        fb_rect(x + 10, y + 10, 28, 20, w);
+        fb_rect(x + 14, y + 14, 20, 12, bg);
+        fb_rect(x + 20, y + 32, 8, 4, w); break;
+    case 18:  /* PuTTY */
+        fb_text(x + 12, y + 14, ">_", w);
+        fb_rect(x + 10, y + 30, 28, 3, 0x7EE787); break;
+    case 19:  /* Szachy: szachownica */
+        for (int r = 0; r < 4; r++)
+            for (int f = 0; f < 4; f++)
+                fb_rect(x + 8 + f * 8, y + 4 + r * 8, 8, 8,
+                        (r + f) % 2 == 0 ? 0xF0D9B5 : 0xB58863);
+        break;
+    case 20: fb_text_big(x + 14, y + 4, "G", w, 2); break;
+    case 21: fb_text_big(x + 14, y + 4, "X", w, 2); break;
+    case 22: fb_text_big(x + 14, y + 4, "C", w, 2); break;
+    case 23: fb_text_big(x + 14, y + 4, "O", w, 2); break;
+    case 24:  /* Proton Mail: koperta */
+        fb_rect(x + 9, y + 12, 30, 20, w);
+        fb_rect(x + 12, y + 15, 24, 3, bg);
+        fb_rect(x + 18, y + 18, 12, 3, bg); break;
+    case 25:  /* GIMP: pedzel */
+        fb_rect(x + 30, y + 6, 6, 18, w);
+        fb_rect(x + 24, y + 22, 14, 6, w);
+        fb_rect(x + 18, y + 28, 10, 8, 0xE53935); break;
+    case 26:  /* VLC: stozek */
+        for (int r = 0; r < 24; r++) {
+            int wdt = 6 + r;
+            fb_rect(x + 24 - wdt / 2, y + 8 + r, wdt, 1,
+                    (r / 6) % 2 ? w : 0xF57C00);
+        }
+        fb_rect(x + 10, y + 32, 28, 5, w); break;
+    case 27:  /* GOM Audio: nutka */
+        fb_rect(x + 28, y + 8, 4, 22, w);
+        fb_rect(x + 28, y + 8, 12, 6, w);
+        fb_circle(x + 24, y + 32, 7, w); break;
+    case 28:  /* Zegar */
+        fb_circle(x + 24, y + 20, 17, w);
+        fb_circle(x + 24, y + 20, 14, bg);
+        fb_rect(x + 23, y + 9, 3, 12, w);
+        fb_rect(x + 24, y + 19, 10, 3, w); break;
+    case 29:  /* Ustawienia: trybik */
+        fb_circle(x + 24, y + 20, 15, w);
+        fb_circle(x + 24, y + 20, 9, bg);
+        fb_rect(x + 21, y + 2, 6, 8, w);
+        fb_rect(x + 21, y + 30, 6, 8, w);
+        fb_rect(x + 6, y + 17, 8, 6, w);
+        fb_rect(x + 34, y + 17, 8, 6, w); break;
+    default:  /* Rufus: pendrive USB */
+        fb_rect(x + 18, y + 4, 12, 10, w);
+        fb_rect(x + 20, y + 7, 3, 4, bg);
+        fb_rect(x + 25, y + 7, 3, 4, bg);
+        fb_rect(x + 15, y + 14, 18, 22, w);
+        fb_rect(x + 21, y + 18, 6, 10, bg);
+        fb_rect(x + 18, y + 26, 12, 4, bg); break;
+    }
+}
 static int draw_fb(int verbose) {
 
 
@@ -1703,201 +2255,16 @@ static int draw_fb(int verbose) {
     fb_rect(0, 0, FB_W, 28, 0x10222E);                /* gorny pasek */
     fb_text(10, 6, "ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
             " - pulpit (LXDE/Openbox style)", 0xFFFFFF);
-    /* Ikony w stylu Android AOSP Material (wlasne rysunki kernela,
-       proste ksztalty i kolory aplikacji, bez plikow AOSP):
-       zaokraglony kwadrat + bialy glif dopasowany do programu. */
-    const char *icons[] = { "Terminal", "Dyski", "Siec",
-                            "Agenci", "Ochrona", "Pliki",
-                            "Snake", "Brave", "Zadania", "Urzadz.", "Instaluj", "MC", "Archiwa", "Atom" };
-    const u32 icon_bg[] = { 0x263238, 0x455A64, 0x1565C0, 0x6A1B9A,
-                            0x2E7D32, 0xF9A825, 0x43A047, 0xFB542B, 0x00838F, 0x5D4037, 0x1565C0, 0x00695C, 0x6D4C41, 0x40C7A0 };
-    for (int i = 0; i < 14; i++) {
-        int y = 28 + i * 48, x = 16;
-        fb_rect(x + 4, y, 40, 40, icon_bg[i]);       /* Material tile */
-        fb_rect(x, y + 4, 48, 32, icon_bg[i]);
-        u32 w = 0xFFFFFF;
-        if (i == 0) {          /* terminal: >_ */
-            fb_text(x + 12, y + 16, ">_", w);
-        } else if (i == 1) {   /* dyski: talerz + glowica */
-            fb_rect(x + 10, y + 10, 28, 28, w);
-            fb_rect(x + 14, y + 14, 20, 20, icon_bg[i]);
-            fb_rect(x + 21, y + 21, 6, 6, w);
-        } else if (i == 2) {   /* siec: luki Wi-Fi + kropka */
-            fb_rect(x + 10, y + 14, 28, 4, w);
-            fb_rect(x + 15, y + 22, 18, 4, w);
-            fb_rect(x + 20, y + 30, 8, 4, w);
-            fb_rect(x + 22, y + 38, 4, 4, w);
-        } else if (i == 3) {   /* agenci: osoba */
-            fb_rect(x + 19, y + 9, 10, 10, w);
-            fb_rect(x + 12, y + 24, 24, 14, w);
-        } else if (i == 4) {   /* ochrona: tarcza */
-            fb_rect(x + 13, y + 8, 22, 24, w);
-            fb_rect(x + 18, y + 32, 12, 8, w);
-            fb_text(x + 20, y + 16, "v", icon_bg[i]);
-        } else if (i == 5) {   /* pliki: folder */
-            fb_rect(x + 8, y + 16, 32, 22, w);
-            fb_rect(x + 8, y + 11, 14, 6, w);
-        } else if (i == 6) {   /* snake: waz z jablkiem */
-            fb_rect(x + 9, y + 32, 24, 6, w);
-            fb_rect(x + 27, y + 18, 6, 20, w);
-            fb_rect(x + 12, y + 12, 6, 6, 0xE53935);
-        } else if (i == 8) {   /* zadania: wykres */
-            fb_rect(x + 10, y + 28, 7, 12, w); fb_rect(x + 20, y + 20, 7, 20, w); fb_rect(x + 30, y + 12, 7, 28, w);
-        } else if (i == 9) {   /* urzadzenia: chip */
-            fb_rect(x + 13, y + 13, 22, 22, w); fb_rect(x + 19, y + 19, 10, 10, icon_bg[i]);
-            fb_rect(x + 8, y + 20, 5, 3, w); fb_rect(x + 35, y + 20, 5, 3, w);
-            fb_rect(x + 20, y + 8, 3, 5, w); fb_rect(x + 20, y + 35, 3, 5, w);
-        } else if (i == 10) {  /* instalator: strzalka w dol na dysk */
-            fb_rect(x + 21, y + 8, 6, 18, w);
-            fb_rect(x + 14, y + 22, 20, 6, w);
-            fb_rect(x + 10, y + 34, 28, 6, w);
-        } else if (i == 11) {  /* MC: dwa panele */
-            fb_rect(x + 8, y + 10, 15, 24, w);
-            fb_rect(x + 25, y + 10, 15, 24, w);
-        } else if (i == 12) {  /* archiwa: pudelko */
-            fb_rect(x + 9, y + 14, 30, 24, w);
-            fb_rect(x + 9, y + 20, 30, 4, icon_bg[i]);
-        } else if (i == 13) {  /* Atom: jadrowy symbol */
-            fb_circle(x + 24, y + 20, 5, w);
-            fb_rect(x + 8, y + 18, 32, 3, w);
-            fb_rect(x + 22, y + 6, 3, 30, w);
-            fb_rect(x + 12, y + 10, 3, 22, w);
-            fb_rect(x + 33, y + 10, 3, 22, w);
-        } else {               /* Brave: pomaranczowy lew (glowa) */
-            fb_rect(x + 11, y + 8, 26, 30, w);
-            fb_rect(x + 16, y + 16, 5, 5, icon_bg[i]);
-            fb_rect(x + 27, y + 16, 5, 5, icon_bg[i]);
-            fb_rect(x + 18, y + 28, 12, 4, icon_bg[i]);
+    /* Ikony aplikacji z rejestru (5.1): autorozmieszczanie
+       w siatce slotow albo uklad reczny; kolejnosc po
+       sortowaniu (desktop icons sort nazwa|kategoria). */
+    icons_ensure();
+    for (int pass = 0; pass < 2; pass++)
+        for (int sl = 0; sl < DESK_ICONS; sl++) {
+            int icon = icon_order[sl], ix, iy;
+            icon_pos(icon, &ix, &iy);
+            fb_draw_desk_icon(icon, ix, iy, pass);
         }
-        fb_text(8, y + 40, icons[i], 0xFFFFFF);
-    }
-    /* ikona Programy (druga kolumna, sklep getit/pip) */
-    { int x = 84, y = 28;
-      fb_rect(x + 4, y, 40, 40, 0x2E7D32);
-      fb_rect(x, y + 4, 48, 32, 0x2E7D32);
-      fb_rect(x + 12, y + 14, 24, 18, 0xFFFFFF);   /* torba sklepu */
-      fb_rect(x + 18, y + 8, 12, 8, 0xFFFFFF);
-      fb_rect(x + 20, y + 20, 8, 8, 0x2E7D32);
-      fb_text(x - 4, y + 40, "Programy", 0xFFFFFF); }
-    /* ikony edytorow nano/msedit (druga kolumna) */
-    { const char *ed[2] = { "nano", "msedit" };
-      const u32 edbg[2] = { 0x37474F, 0x1565C0 };
-      for (int i = 0; i < 2; i++) {
-        int x = 84, y = 84 + i * 56;
-        fb_rect(x + 4, y, 40, 40, edbg[i]);
-        fb_rect(x, y + 4, 48, 32, edbg[i]);
-        fb_rect(x + 14, y + 8, 20, 26, 0xFFFFFF);  /* kartka */
-        fb_rect(x + 17, y + 13, 14, 2, edbg[i]);
-        fb_rect(x + 17, y + 18, 14, 2, edbg[i]);
-        fb_rect(x + 17, y + 23, 10, 2, edbg[i]);
-        fb_text(x - 4, y + 40, ed[i], 0xFFFFFF);
-      } }
-    /* ikony Remmina/PuTTY (druga kolumna, pod edytorami) */
-    { const char *rp[2] = { "Remmina", "PuTTY" };
-      const u32 rpbg[2] = { 0x1565C0, 0x000000 };
-      for (int i = 0; i < 2; i++) {
-        int x = 84, y = 196 + i * 56;
-        fb_rect(x + 4, y, 40, 40, rpbg[i]);
-        fb_rect(x, y + 4, 48, 32, rpbg[i]);
-        if (i == 0) {          /* Remmina: monitor + strzalki */
-            fb_rect(x + 10, y + 10, 28, 20, 0xFFFFFF);
-            fb_rect(x + 14, y + 14, 20, 12, rpbg[i]);
-            fb_rect(x + 20, y + 32, 8, 4, 0xFFFFFF);
-        } else {               /* PuTTY: terminal >_ */
-            fb_text(x + 12, y + 14, ">_", 0xFFFFFF);
-            fb_rect(x + 10, y + 30, 28, 3, 0x7EE787);
-        }
-        fb_text(x - 4, y + 40, rp[i], 0xFFFFFF);
-      } }
-    /* ikona Szachy (druga kolumna, pod PuTTY): szachownica */
-    { int x = 84, y = 308;
-      fb_rect(x + 4, y, 40, 40, 0x5D4037);
-      fb_rect(x, y + 4, 48, 32, 0x5D4037);
-      for (int r = 0; r < 4; r++)
-          for (int f = 0; f < 4; f++)
-              fb_rect(x + 8 + f * 8, y + 4 + r * 8, 8, 8,
-                      (r + f) % 2 == 0 ? 0xF0D9B5 : 0xB58863);
-      fb_text(x + 4, y + 40, "Szachy", 0xFFFFFF); }
-    /* ikony aplikacji AI Gemini/Grok/Claude/ChatGPT (druga kolumna) */
-    { const char *ai[4] = { "Gemini", "Grok", "Muse", "ChatGPT" };
-      const char *glyph[4] = { "G", "X", "C", "O" };
-      const u32 aibg[4] = { 0x4285F4, 0x111111, 0xD97757, 0x10A37F };
-      for (int i = 0; i < 4; i++) {
-        int x = 84, y = 364 + i * 56;
-        fb_rect(x + 4, y, 40, 40, aibg[i]);
-        fb_rect(x, y + 4, 48, 32, aibg[i]);
-        fb_text_big(x + 14, y + 4, glyph[i], 0xFFFFFF, 2);
-        fb_text(x - 4, y + 40, ai[i], 0xFFFFFF);
-      } }
-    /* ikona Proton Mail (druga kolumna, pod aplikacjami AI):
-       fioletowy kafelek + biala koperta */
-    { int x = 84, y = 588;
-      fb_rect(x + 4, y, 40, 40, 0x6D4AFF);
-      fb_rect(x, y + 4, 48, 32, 0x6D4AFF);
-      fb_rect(x + 9, y + 12, 30, 20, 0xFFFFFF);   /* koperta */
-      fb_rect(x + 12, y + 15, 24, 3, 0x6D4AFF);
-      fb_rect(x + 18, y + 18, 12, 3, 0x6D4AFF);
-      fb_text(x - 8, y + 40, "Proton Mail", 0xFFFFFF); }
-    /* ikony GIMP/VLC/GOM Audio (trzecia kolumna, pod oknem
-       terminala): pedzel, stozek VLC, nutka GOM */
-    { const char *mm[3] = { "GIMP", "VLC", "GOM Audio" };
-      const u32 mmbg[3] = { 0x5D4037, 0xF57C00, 0x1565C0 };
-      for (int i = 0; i < 3; i++) {
-        int x = 152, y = 492 + i * 56;
-        fb_rect(x + 4, y, 40, 40, mmbg[i]);
-        fb_rect(x, y + 4, 48, 32, mmbg[i]);
-        if (i == 0) {          /* GIMP: pedzel */
-            fb_rect(x + 30, y + 6, 6, 18, 0xFFFFFF);
-            fb_rect(x + 24, y + 22, 14, 6, 0xFFFFFF);
-            fb_rect(x + 18, y + 28, 10, 8, 0xE53935);
-        } else if (i == 1) {   /* VLC: stozek drogowy */
-            for (int r = 0; r < 24; r++) {
-                int wdt = 6 + r;
-                fb_rect(x + 24 - wdt / 2, y + 8 + r, wdt, 1,
-                        (r / 6) % 2 ? 0xFFFFFF : 0xF57C00);
-            }
-            fb_rect(x + 10, y + 32, 28, 5, 0xFFFFFF);
-        } else {               /* GOM: nutka */
-            fb_rect(x + 28, y + 8, 4, 22, 0xFFFFFF);
-            fb_rect(x + 28, y + 8, 12, 6, 0xFFFFFF);
-            fb_circle(x + 24, y + 32, 7, 0xFFFFFF);
-        }
-        fb_text(x - 4, y + 40, mm[i], 0xFFFFFF);
-      } }
-    /* ikona Zegar (trzecia kolumna, pod GOM Audio): tarcza zegara,
-       klik otwiera ustawienia strefy czasowej */
-    { int x = 152, y = 660;
-      fb_rect(x + 4, y, 40, 40, 0x37474F);
-      fb_rect(x, y + 4, 48, 32, 0x37474F);
-      fb_circle(x + 24, y + 20, 17, 0xFFFFFF);
-      fb_circle(x + 24, y + 20, 14, 0x37474F);
-      fb_rect(x + 23, y + 9, 3, 12, 0xFFFFFF);   /* wskazowka godzin */
-      fb_rect(x + 24, y + 19, 10, 3, 0xFFFFFF);  /* wskazowka minut */
-      fb_text(x + 4, y + 40, "Zegar", 0xFFFFFF); }
-    /* ikona Ustawienia (obok Zegara): trybik, klik otwiera
-       jezyk PL/EN i uklad klawiatury */
-    { int x = 224, y = 660;
-      fb_rect(x + 4, y, 40, 40, 0x455A64);
-      fb_rect(x, y + 4, 48, 32, 0x455A64);
-      fb_circle(x + 24, y + 20, 15, 0xFFFFFF);
-      fb_circle(x + 24, y + 20, 9, 0x455A64);
-      fb_rect(x + 21, y + 2, 6, 8, 0xFFFFFF);
-      fb_rect(x + 21, y + 30, 6, 8, 0xFFFFFF);
-      fb_rect(x + 6, y + 17, 8, 6, 0xFFFFFF);
-      fb_rect(x + 34, y + 17, 8, 6, 0xFFFFFF);
-      fb_text(x - 12, y + 40, "Ustawienia", 0xFFFFFF); }
-    /* ikona Rufus (obok Ustawien): pendrive USB ze strzalka zapisu,
-       klik otwiera tworzenie bootowalnego nosnika USB */
-    { int x = 296, y = 660;
-      fb_rect(x + 4, y, 40, 40, 0x00838F);
-      fb_rect(x, y + 4, 48, 32, 0x00838F);
-      fb_rect(x + 18, y + 4, 12, 10, 0xFFFFFF);   /* wtyk USB */
-      fb_rect(x + 20, y + 7, 3, 4, 0x00838F);
-      fb_rect(x + 25, y + 7, 3, 4, 0x00838F);
-      fb_rect(x + 15, y + 14, 18, 22, 0xFFFFFF);  /* korpus pendrive */
-      fb_rect(x + 21, y + 18, 6, 10, 0x00838F);   /* strzalka w dol */
-      fb_rect(x + 18, y + 26, 12, 4, 0x00838F);
-      fb_text(x + 8, y + 40, "Rufus", 0xFFFFFF); }
     /* okno terminala (Atom) */
     fb_rect(120, 48, 600, 430, 0x111111);
     fb_rect(120, 48, 600, 24, 0x333333);
@@ -2054,6 +2421,16 @@ static int draw_fb(int verbose) {
     } else {
         fb_rect(0, FB_H - 4, FB_W, 4, 0x2E86AB); /* ukryty pasek */
     }
+    /* menu pulpitu (5.1): klik pustego miejsca / desktop menu */
+    if (desktop_menu_open) {
+        int mx = desktop_menu_x, my = desktop_menu_y;
+        fb_rect(mx, my, 252, 24 + 5 * 24 + 6, 0x10222E);
+        fb_rect(mx, my, 252, 24, 0x2E86AB);
+        fb_text(mx + 10, my + 4, "Menu pulpitu - ikony", 0xFFFFFF);
+        for (int i = 0; i < 5; i++)
+            fb_text(mx + 14, my + 30 + i * 24,
+                    desktop_menu_items[i], 0xFFFFFF);
+    }
     /* kursor myszy PS/2 na wierzchu */
     if (input_mouse_ready()) {
         int cx, cy, btn;
@@ -2078,11 +2455,21 @@ void desktop_mouse_moved(void) {
     if (fb_active) draw_fb(0);
 }
 void desktop_mouse_click(int x, int y) {
-    static const int icon_app[14] = { 0, 1, 2, 3, 6, 4, 5, 7,
-                                      8, 9, 10, 11, 12, 13 };
-    static const char *icon_name[14] = { "Terminal", "Dyski", "Siec",
-        "Agenci", "Ochrona", "Pliki", "Snake", "Brave", "Zadania",
-        "Urzadzenia", "Instaluj", "MC", "Archiwa", "Atom" };
+    /* menu pulpitu na wierzchu: klik pozycji wykonuje akcje,
+       klik poza menu zamyka je */
+    if (desktop_menu_open) {
+        int mx = desktop_menu_x, my = desktop_menu_y;
+        desktop_menu_open = 0;
+        if (x >= mx && x < mx + 252 && y >= my + 24 &&
+            y < my + 24 + 5 * 24) {
+            int item = (y - my - 24) / 24;
+            kputs("mysz: menu pulpitu - ");
+            kputs(desktop_menu_items[item]); kputs("\n");
+            desktop_menu_action(item);
+        } else kputs("mysz: menu pulpitu zamkniete\n");
+        draw_fb(0);
+        return;
+    }
     /* przyciski aktywnego okna */
     if (app_open && win_state[app_open] != 2) {
         int maxed = win_state[app_open] == 3 || app_open == 7 ||
@@ -2329,95 +2716,34 @@ void desktop_mouse_click(int x, int y) {
             return;
         }
     }
-    /* ikona Programy (druga kolumna) */
-    if (x >= 80 && x < 140 && y >= 28 && y < 76) {
-        kputs("mysz: klik ikony Programy\n");
-        desktop_open_app(14);
-        draw_fb(0);
-        return;
-    }
-    /* ikony edytorow nano/msedit (druga kolumna) */
-    if (x >= 80 && x < 140 && y >= 84 && y < 196) {
-        int which = y < 140 ? 15 : 16;
-        kputs(which == 15 ? "mysz: klik ikony nano\n"
-                          : "mysz: klik ikony msedit\n");
-        desktop_open_app(which);
-        draw_fb(0);
-        return;
-    }
-    /* ikony Remmina/PuTTY (druga kolumna) */
-    if (x >= 80 && x < 140 && y >= 196 && y < 308) {
-        int which = y < 252 ? 17 : 18;
-        kputs(which == 17 ? "mysz: klik ikony Remmina\n"
-                          : "mysz: klik ikony PuTTY\n");
-        desktop_open_app(which);
-        draw_fb(0);
-        return;
-    }
-    /* ikona Szachy (druga kolumna, pod PuTTY) */
-    if (x >= 80 && x < 140 && y >= 308 && y < 364) {
-        kputs("mysz: klik ikony Szachy\n");
-        desktop_open_app(20);
-        draw_fb(0);
-        return;
-    }
-    /* ikony aplikacji AI (druga kolumna, pod Szachami) */
-    if (x >= 80 && x < 140 && y >= 364 && y < 588) {
-        int which = 21 + (y - 364) / 56;
-        kputs("mysz: klik ikony aplikacji AI\n");
-        desktop_open_app(which);
-        draw_fb(0);
-        return;
-    }
-    /* ikona Proton Mail (druga kolumna, pod aplikacjami AI) */
-    if (x >= 80 && x < 140 && y >= 588 && y < 644) {
-        kputs("mysz: klik ikony Proton Mail\n");
-        desktop_open_app(25);
-        draw_fb(0);
-        return;
-    }
-    /* ikony GIMP/VLC/GOM Audio (trzecia kolumna) */
-    if (x >= 148 && x < 208 && y >= 492 && y < 660) {
-        int which = 26 + (y - 492) / 56;
-        kputs("mysz: klik ikony multimedialnej (GIMP/VLC/GOM)\n");
-        desktop_open_app(which);
-        draw_fb(0);
-        return;
-    }
-    /* ikona Ustawienia (obok Zegara) */
-    if (x >= 220 && x < 280 && y >= 660 && y < 716) {
-        kputs("mysz: klik ikony Ustawienia - jezyk i klawiatura\n");
-        desktop_open_app(30);
-        draw_fb(0);
-        return;
-    }
-    /* ikona Rufus (obok Ustawien) */
-    if (x >= 292 && x < 352 && y >= 660 && y < 716) {
-        kputs("mysz: klik ikony Rufus - bootowalny nosnik USB\n");
-        desktop_open_app(31);
-        draw_fb(0);
-        return;
-    }
-    /* ikona Zegar (trzecia kolumna, pod GOM Audio) */
-    if (x >= 148 && x < 208 && y >= 660 && y < 716) {
-        kputs("mysz: klik ikony Zegar - ustawienia strefy czasowej\n");
-        desktop_open_app(29);
-        draw_fb(0);
-        return;
-    }
-    /* ikony pulpitu po lewej */
-    if (x >= 8 && x < 72) {
-        for (int i = 0; i < 14; i++) {
-            int iy = 28 + i * 48;
-            if (y >= iy && y < iy + 44) {
-                kputs("mysz: klik ikony ");
-                kputs(icon_name[i]); kputs("\n");
-                if (icon_app[i] == 0) app_open = 0;
-                else desktop_open_app(icon_app[i]);
-                draw_fb(0);
-                return;
-            }
+    /* ikony pulpitu z rejestru (5.1): pozycja z siatki
+       autorozmieszczania albo ukladu recznego */
+    icons_ensure();
+    for (int sl = 0; sl < DESK_ICONS; sl++) {
+        int icon = icon_order[sl], ix, iy;
+        icon_pos(icon, &ix, &iy);
+        if (x >= ix - 8 && x < ix + 56 && y >= iy && y < iy + 48) {
+            kputs("mysz: klik ikony ");
+            kputs(desk_icons[icon].name); kputs("\n");
+            if (desk_icons[icon].app == 0) app_open = 0;
+            else desktop_open_app(desk_icons[icon].app);
+            draw_fb(0);
+            return;
         }
+    }
+    /* klik pustego miejsca pulpitu otwiera menu pulpitu
+       (nie na oknie terminala/monitora/pasku) */
+    if (y < FB_H - 36 &&
+        !(x >= 120 && x < 720 && y >= 48 && y < 478) &&
+        !(x >= 740 && y >= 48 && y < 478) &&
+        !(app_open && win_state[app_open] != 2)) {
+        desktop_menu_open = 1;
+        desktop_menu_x = x > FB_W - 260 ? FB_W - 260 : x;
+        desktop_menu_y = y > FB_H - 190 ? FB_H - 190 : y;
+        kputs("mysz: klik pustego pulpitu - menu pulpitu "
+              "(autorozmieszczanie/sortowanie ikon)\n");
+        draw_fb(0);
+        return;
     }
     kputs("mysz: klik (");
     { char nb[12]; num_str(nb, (u64)x, 10, 0); kputs(nb); }
@@ -2730,6 +3056,21 @@ int desktop_handle(const char *line) {
     }
     if (streq(line, "snake gui")) { cmd_app_window(5); return 1; }
     if (streq(line, "bezpieczenstwo")) { cmd_app_window(6); return 1; }
+    if (streq(line, "desktop icons") ||
+        starts(line, "desktop icons "))
+        return cmd_desktop_icons(line[13] ? line + 14 : 0);
+    if (streq(line, "gui icons") || starts(line, "gui icons "))
+        return cmd_desktop_icons(line[9] ? line + 10 : 0);
+    if (streq(line, "pulpit ikony") ||
+        starts(line, "pulpit ikony "))
+        return cmd_desktop_icons(line[12] ? line + 13 : 0);
+    if (starts(line, "desktop sort") ||
+        starts(line, "desktop arrange"))
+        return cmd_desktop_icons(line + 8);
+    if (streq(line, "desktop menu"))
+        return cmd_desktop_menu(0);
+    if (starts(line, "desktop menu "))
+        return cmd_desktop_menu(line + 13);
     if (streq(line, "terminal")) {
         app_open = 0;
         taskbar_visible = 1;

@@ -1070,9 +1070,124 @@ static const struct sys_lib sys_libs[] = {
 };
 #define NSYS_LIBS (int)(sizeof(sys_libs) / sizeof(sys_libs[0]))
 
-int libs_count(void) { return NSYS_LIBS; }
+
+/* ===== biblioteki dodane przez agentow (ROBIN 5.0) =====
+   Agent z uprawnieniem biblioteki dodaje nowa biblioteke do
+   rejestru (RAM) i zapisuje jej zrodlo na JRK; czlowiek tez.
+   Lockdown blokuje dodawanie/usuwanie w kontekscie agenta,
+   kazda zmiana idzie do audytu security. Biblioteka dodana
+   to wpis rejestru + plik zrodlowy na JRK - kernel jej nie
+   laduje jako kodu maszynowego (uczciwie, jak pip w RAM). */
+#define MAX_ADDED_LIBS 8
+struct added_lib {
+    char name[32]; char version[16]; char desc[96];
+    char api[96]; char scope[96]; int used;
+    struct sys_lib view;
+};
+static struct added_lib added_libs[MAX_ADDED_LIBS];
+static int added_libs_count(void){
+    int n=0;for(int i=0;i<MAX_ADDED_LIBS;i++)if(added_libs[i].used)n++;
+    return n;
+}
+static struct added_lib *added_find(const char *name){
+    for(int i=0;i<MAX_ADDED_LIBS;i++){
+        if(!added_libs[i].used)continue;
+        if(streq(added_libs[i].name,name))return &added_libs[i];
+        if(starts(added_libs[i].name,"lib")&&
+           streq(added_libs[i].name+3,name))return &added_libs[i];
+    }
+    return 0;
+}
+static int libs_word(const char **pp,char *dst,int max){
+    const char *p=*pp;while(*p==' ')p++;
+    int i=0;while(p[i]&&p[i]!=' '&&i<max-1){dst[i]=p[i];i++;}
+    dst[i]=0;*pp=p+i;while(**pp==' ')(*pp)++;
+    return i>0;
+}
+static int libs_add_cmd(const char *rest){
+    char name[32],version[16];const char *r=rest;
+    if(!libs_word(&r,name,sizeof(name))||
+       !libs_word(&r,version,sizeof(version))||!*r){
+        kputs("libs add: uzycie: libs add <nazwa> <wersja> <opis>\n");
+        return 1;
+    }
+    if(agent_api_current()[0]&&security_lockdown_active()){
+        security_event("libs add: ODMOWA (lockdown)");
+        kputs("libs: tryb lockdown - dodawanie bibliotek przez "
+              "agenta zablokowane\n");
+        return 1;
+    }
+    if(libs_find(name)){
+        kputs("libs: biblioteka '");kputs(name);
+        kputs("' juz istnieje (newest-wins, bez dublowania)\n");
+        return 1;
+    }
+    struct added_lib *slot=0;
+    for(int i=0;i<MAX_ADDED_LIBS;i++)
+        if(!added_libs[i].used){slot=&added_libs[i];break;}
+    if(!slot){kputs("libs: rejestr dodanych bibliotek pelny (8)\n");return 1;}
+    lib_strcpy(slot->name,name,sizeof(slot->name));
+    lib_strcpy(slot->version,version,sizeof(slot->version));
+    lib_strcpy(slot->desc,r,sizeof(slot->desc));
+    lib_snprintf(slot->api,sizeof(slot->api),
+        "zrodlo: /mnt/jrk/%s.c; agent: uprawnienie biblioteki",name);
+    lib_strcpy(slot->scope,
+        "biblioteka dodana w RAM + zrodlo na JRK; kernel nie laduje "
+        "jej jako kodu maszynowego",sizeof(slot->scope));
+    slot->view.name=slot->name;slot->view.version=slot->version;
+    slot->view.desc=slot->desc;slot->view.api=slot->api;
+    slot->view.scope=slot->scope;slot->used=1;
+    /* zrodlo biblioteki na JRK */
+    char path[96],src[512];
+    lib_snprintf(path,sizeof(path),"/mnt/jrk/%s.c",name);
+    lib_snprintf(src,sizeof(src),
+        "/* %s v%s - biblioteka dodana w ArmaniOS ROBIN %s */\n"
+        "/* %s */\n"
+        "/* Dodana przez: %s (uprawnienie biblioteki, audyt) */\n",
+        name,version,KERNEL_VERSION,r,
+        agent_api_current()[0]?agent_api_current():"czlowiek");
+    int saved=fs_jrk_write(path,src)>=0;
+    char ev[112];
+    lib_snprintf(ev,sizeof(ev),"libs add %s v%s agent=%s",name,version,
+        agent_api_current()[0]?agent_api_current():"czlowiek");
+    security_event(ev);
+    kputs("libs: dodano biblioteke ");kputs(name);
+    kputs(" v");kputs(version);kputs(" do rejestru");
+    kputs(saved?"; zrodlo zapisane na JRK: ":
+                "; UWAGA: zrodla nie zapisano (JRK niezamontowany?) ");
+    kputs(path);kputs("\n");
+    return 1;
+}
+static int libs_remove_cmd(const char *name){
+    if(agent_api_current()[0]&&security_lockdown_active()){
+        security_event("libs remove: ODMOWA (lockdown)");
+        kputs("libs: tryb lockdown - usuwanie bibliotek przez "
+              "agenta zablokowane\n");
+        return 1;
+    }
+    struct added_lib *slot=added_find(name);
+    if(!slot){
+        kputs("libs: '");kputs(name);
+        kputs("' nie jest biblioteka dodana (systemowej nie usuniesz)\n");
+        return 1;
+    }
+    char ev[112];
+    lib_snprintf(ev,sizeof(ev),"libs remove %s agent=%s",slot->name,
+        agent_api_current()[0]?agent_api_current():"czlowiek");
+    security_event(ev);
+    kputs("libs: usunieto biblioteke ");kputs(slot->name);
+    kputs(" z rejestru (zrodlo na JRK zostaje)\n");
+    slot->used=0;
+    return 1;
+}
+
+int libs_count(void) { return NSYS_LIBS + added_libs_count(); }
 const struct sys_lib *libs_get(int i) {
-    return (i >= 0 && i < NSYS_LIBS) ? &sys_libs[i] : 0;
+    if (i >= 0 && i < NSYS_LIBS) return &sys_libs[i];
+    i -= NSYS_LIBS;
+    for (int k = 0; k < MAX_ADDED_LIBS; k++)
+        if (added_libs[k].used && i-- == 0) return &added_libs[k].view;
+    return 0;
 }
 const struct sys_lib *libs_find(const char *name) {
     for (int i = 0; i < NSYS_LIBS; i++)
@@ -1082,7 +1197,8 @@ const struct sys_lib *libs_find(const char *name) {
         if (starts(sys_libs[i].name, "lib") &&
             streq(sys_libs[i].name + 3, name))
             return &sys_libs[i];
-    return 0;
+    struct added_lib *a = added_find(name);
+    return a ? &a->view : 0;
 }
 
 static void libs_list(void) {
@@ -1096,6 +1212,16 @@ static void libs_list(void) {
         kputs("v"); kputs(sys_libs[i].version); kputs("  ");
         kputs(sys_libs[i].desc); kputs("\n");
     }
+    for (int i = 0; i < MAX_ADDED_LIBS; i++) {
+        if (!added_libs[i].used) continue;
+        kputs("  "); kputs(added_libs[i].name);
+        for (int n = lib_strlen(added_libs[i].name); n < 11; n++)
+            kputs(" ");
+        kputs("v"); kputs(added_libs[i].version);
+        kputs("  [dodana] "); kputs(added_libs[i].desc); kputs("\n");
+    }
+    kputs("Dodaj: libs add <nazwa> <wersja> <opis> "
+          "(agent: uprawnienie biblioteki)\n");
     kputs("Python: hashlib, base64, sqlite3, urllib, socket, ssl, "
           "xml, image, json, math.\n");
     kputs("Agenci AI: armanios.libs()/armanios.vt() przez "
@@ -1352,6 +1478,10 @@ int libs_handle(const char *line) {
     if (streq(line, "libs") || streq(line, "libs list"))
         { libs_list(); return 1; }
     if (starts(line, "libs show ")) return libs_show(line + 10);
+    if (starts(line, "libs add ")) return libs_add_cmd(line + 9);
+    if (starts(line, "libs dodaj ")) return libs_add_cmd(line + 11);
+    if (starts(line, "libs remove ")) return libs_remove_cmd(line + 12);
+    if (starts(line, "libs usun ")) return libs_remove_cmd(line + 10);
     if (streq(line, "libs test")) return libs_test("all");
     if (starts(line, "libs test ")) return libs_test(line + 10);
     if (streq(line, "sha256sum") || starts(line, "sha256sum "))

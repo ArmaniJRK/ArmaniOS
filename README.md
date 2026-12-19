@@ -1,7 +1,7 @@
 # ArmaniOS — kernel ROBIN
 
 ArmaniOS to system operacyjny budowany od zera: jeden kernel
-bare-metal w C o nazwie **ROBIN** (aktualna wersja: **4.9**),
+bare-metal w C o nazwie **ROBIN** (aktualna wersja: **5.1**),
 pulpit graficzny rysowany przez kernel, shell **armash**,
 menedżer pakietów **getit** (alias `apt`), własny system
 plików **JRK**, agenci AI jako administratorzy systemu oraz
@@ -67,7 +67,7 @@ zostanie zainstalowany na dysk.
 
 Pierwsza dystrybucja systemu to bootowalne ISO live
 **ArmaniOS_ROBIN_v.3.4.0.iso** (BIOS El Torito + UEFI, kernel
-ROBIN 3.4; obecny kernel to 4.9, obrazy live przebudowuje
+ROBIN 3.4; obecny kernel to 5.1, obrazy live przebudowuje
 `make images`). Po uruchomieniu z ISO system działa w wersji live
 z RAM, a graficzny instalator pozwala zainstalować go na dysk.
 Sumę kontrolną SHA256 dystrybucji podaje wydawca razem z plikiem
@@ -101,10 +101,10 @@ głos Armaniego** (domyślnie włączony, `startup-sound off`
 wyłącza; szczegóły i prywatność assetu w sekcji „Sprzęt
 i sterowniki”).
 
-`uname -a` pokazuje kernel: `ROBIN 4.9 ArmaniOS x86_64`;
+`uname -a` pokazuje kernel: `ROBIN 5.1 ArmaniOS x86_64`;
 `uname -s` samą nazwę (`ROBIN`), `-r` wersję, `-m`
 architekturę. Nazwa kernela jest też w `/proc/version`
-i `/etc/os-release` (`KERNEL="ROBIN 4.9"`).
+i `/etc/os-release` (`KERNEL="ROBIN 5.1"`).
 
 ## Pulpit i aplikacje GUI
 
@@ -122,6 +122,22 @@ Remmina, PuTTY, Gemini, Grok, Muse, ChatGPT, Proton Mail,
 GIMP, VLC, GOM Audio, Rufus oraz mikser
 dźwięku (ikona w pasku).
 
+- **Autorozmieszczanie ikon pulpitu**: 31 ikon aplikacji
+  z rejestru kernela układa się automatycznie w siatce
+  slotów (kolumna 1: 14 slotów co 48 px, kolumna 2:
+  11 slotów co 56 px, kolumna 3/dół: 6 slotów; sloty nie
+  wchodzą pod okno terminala/monitora ani pasek zadań).
+  Komendy `desktop icons arrange [on|off]`,
+  `desktop icons sort nazwa|kategoria|domyslna`,
+  `desktop icons status|list`, `desktop icons save|load|reset`
+  i `desktop icons move <aplikacja> <x> <y>` (układ ręczny;
+  `arrange` przywraca siatkę). Klik ikony otwiera aplikację
+  z bieżącej pozycji, także po sortowaniu. **Menu pulpitu**
+  (klik pustego miejsca pulpitu albo `desktop menu`):
+  Autorozmieść ikony / Sortuj wg nazwy / Sortuj wg
+  kategorii / Zapisz układ ikon / Resetuj układ ikon.
+  Zapis układu: `/mnt/jrk/desktop-icons.txt`, gdy JRK jest
+  zamontowany; bez JRK migawka w RAM (live, znika po reboot).
 - **Monitor zasobów po prawej stronie pulpitu** (domyślnie):
   CPU, architektura i kernel ROBIN, RAM kernela, uptime,
   komendy sesji, sterowniki, sieć, aktywne zadania.
@@ -327,7 +343,7 @@ agentami jest zawsze tylko dla człowieka/root.
 - **Role i uprawnienia**: `agent-admin`, `agent-operator`,
   `agent-obserwator` ustawiają zestaw startowy, potem każde
   uprawnienie przełącza się osobno (`agents perm <nazwa>
-  <odczyt|getit|siec|dyski|power|security> on|off`).
+  <odczyt|getit|siec|dyski|power|security|kod|biblioteki> on|off`).
   Uprawnienie `agenci` (zarządzanie agentami) jest na stałe
   zablokowane dla agentów. Komenda spoza uprawnień to
   `@agent-denied` z audytem; przyznane uprawnienie działa
@@ -336,6 +352,28 @@ agentami jest zawsze tylko dla człowieka/root.
   `sudo`, `passwd`, klient ssh i instalator są tylko dla
   człowieka. Limit: maks. 8 komend `@agent` z rzędu bez
   komendy człowieka; walidacja odrzuca metaznaki.
+- **Edytowanie kodu i dodawanie bibliotek przez agentów**
+  (ROBIN 5.0): nowe uprawnienia `kod` i `biblioteki`
+  (aliasy `code`/`libs`) mają domyślnie agent-admin
+  i agent-operator, obserwator nie; człowiek/root zarządza
+  nimi jak innymi (`sudo agents perm <nazwa> kod|biblioteki
+  on|off`), a tryb lockdown blokuje agentom edycję kodu
+  i dodawanie bibliotek. Komendy `kod`/`code`
+  (`list|show|write|append|fix <plik> <stary> <nowy>`,
+  aliasy pokaz/edytuj/dopisz/popraw) edytują i poprawiają
+  pliki kodu na JRK (`/mnt/jrk`) bez edytora
+  interaktywnego; `zapisz`/`nano`/`msedit`/`atom` też
+  wymagają od agenta uprawnienia `kod`. Komendy
+  `libs add <nazwa> <wersja> <opis>` / `libs remove <nazwa>`
+  dodają nową bibliotekę do rejestru (widoczna w
+  `libs list`/`libs show`, bez dublowania — newest-wins)
+  i zapisują jej źródło na JRK (`/mnt/jrk/<nazwa>.c`);
+  biblioteki systemowej usunąć się nie da. Każda zmiana
+  kodu i rejestru trafia do audytu (`agents log`,
+  `security log`). Uczciwie: dodana biblioteka to wpis
+  rejestru + źródło na JRK w RAM/JRK — kernel nie ładuje
+  jej jako kodu maszynowego, a pliki kodu żyją na JRK
+  (live: znikają po reboot).
 - **Biblioteki zarządzania systemem dla agentów**: 18
   bibliotek dziedzinowych (system, getit, apt, pip, disks,
   network, security, agents, tasks, devices, files, crypto,
@@ -738,7 +776,9 @@ Brakujące potrzebne biblioteki są w kernelu jako rejestr
 z realnymi minimalnymi implementacjami (`kernel/libs.c`,
 API `lib_*` w `kernel/libs.h`) — żadna nie udaje pełnego
 odpowiednika z Linuksa, zakres każdej pokazuje
-`libs show <nazwa>`, a `libs test [nazwa]` uruchamia testy
+`libs show <nazwa>`, `libs add|remove` dodaje/usuwa
+biblioteki agentów (uprawnienie `biblioteki`, lockdown
+blokuje, audyt), a `libs test [nazwa]` uruchamia testy
 z wektorami znanymi (np. SHA-256/MD5 dla „abc", CRC32 dla
 „123456789"). Komenda `libs list` pokazuje rejestr:
 
