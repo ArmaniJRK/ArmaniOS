@@ -2,7 +2,7 @@
 # Potrzebne: clang + ld.lld (cross-compile), qemu-system-* do uruchomienia.
 
 CLANG   ?= clang
-CFLAGS  := -ffreestanding -fstack-protector-strong -fno-pie -nostdlib \
+CFLAGS  := -ffreestanding -fstack-protector-strong -fno-pie -fno-pic -nostdlib \
            -Wall -Wextra -O2 -Ikernel
 BUILD   := build
 # Prywatny dzwiek startowy (opcjonalny, poza repo): przebuduj
@@ -16,7 +16,7 @@ $(BUILD):
 
 # --- x86_64 (Multiboot1, QEMU -kernel) ---
 $(BUILD)/kernel-x86_64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/getit.h kernel/hood.h kernel/drivers.h kernel/agents.h kernel/security.h kernel/desktop.h kernel/users.h kernel/vfs.h kernel/snake.h kernel/chess.h kernel/fs.h kernel/tasks.h kernel/python.h kernel/ssh.h kernel/installer.h kernel/crypto.h kernel/tools.h kernel/armash.h kernel/input.h kernel/atom.h kernel/help.h kernel/programs.h kernel/editor.h kernel/exe.h kernel/win32.h kernel/agentlib.h kernel/remote.h kernel/busybox.h kernel/aiapps.h kernel/netstack.h kernel/tls.h kernel/tornet.h kernel/tordaemon.h kernel/libs.h kernel/vt.h kernel/protonmail.h kernel/media.h kernel/locale.h kernel/rufus.h $(STARTUP_VOICE_H) kernel/font8x16.h kernel/bootinfo.h arch/x86_64/arch.c arch/x86_64/boot.S arch/x86_64/linker.ld | $(BUILD)
-	$(CLANG) --target=x86_64-elf $(CFLAGS) -DARCH_X86_64 -mno-red-zone -mno-mmx -mno-sse \
+	$(CLANG) --target=x86_64-elf $(CFLAGS) -DARCH_X86_64 -mcmodel=small -mno-red-zone -mno-mmx -mno-sse \
 	    -fuse-ld=lld -T arch/x86_64/linker.ld \
 	    arch/x86_64/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/x86_64/arch.c -o $@
 
