@@ -10,9 +10,8 @@
    - tryb tekstowy na serialu: wszystkie architektury,
    - framebuffer Bochs VBE 1024x768x32: x86_64 (QEMU std VGA),
      prawdziwe piksele + font 8x16.
-   Narzedzia sieciowe ifconfig/iwconfig/nmap/net: karta jest
-   wykrywana i MAC odczytywany (drivers.c), ale stacku TCP/IP
-   nie ma - narzedzia mowia to wprost, nic nie udaja. */
+   Narzedzia sieciowe ifconfig/ip/ping/curl/net na stacku
+   TCP/IP z kernel/netstack.c (DHCP/DNS/TCP/HTTP, 3.7). */
 #include "desktop.h"
 #include "tools.h"
 #include "arch.h"
@@ -20,6 +19,7 @@
 #include "agents.h"
 #include "vfs.h"
 #include "snake.h"
+#include "chess.h"
 #include "security.h"
 #include "font8x16.h"
 #include "fs.h"
@@ -31,6 +31,12 @@
 #include "editor.h"
 #include "getit.h"
 #include "remote.h"
+#include "aiapps.h"
+#include "protonmail.h"
+#include "media.h"
+#include "netstack.h"
+#include "locale.h"
+#include "rufus.h"
 #include "logo_bitmap.h"
 
 typedef unsigned int u32;
@@ -84,6 +90,39 @@ int desktop_command_count(void) { return cmd_count; }
 
 /* ---------- stan sieci (interfejs zarzadzania polaczeniem) ------- */
 static int net_admin_up = 1;   /* eth0 administracyjnie wlaczony */
+/* Aktywne lacze internetowe dla ikony w pasku (4.2): ikona przy
+   zegarze pokazuje typ polaczenia, ktore faktycznie dziala -
+   LAN (Ethernet e1000/virtio-net z linkiem), Wi-Fi albo modem
+   USB. Kernel nie ma stacku 802.11 ani enumeracji modemow USB,
+   wiec Wi-Fi/modem nie staja sie aktywne same z wykrycia karty/
+   kontrolera; do testow ikony sluzy jawna symulacja
+   'net link wifi|usb|lan|off' (w pasku oznaczona *), a
+   'net link auto' wraca do wykrywania. */
+enum { LINK_NONE = 0, LINK_LAN = 1, LINK_WIFI = 2, LINK_USB = 3 };
+static int net_link_override = -1;  /* -1=auto, inaczej LINK_* */
+static int net_link_type(void) {
+    if (net_link_override >= 0) return net_link_override;
+    if (!net_admin_up) return LINK_NONE;
+    struct net_info net; drivers_net_info(&net);
+    if (net.present && net.link) return LINK_LAN;
+    return LINK_NONE;
+}
+static const char *net_link_name(int t) {
+    switch (t) {
+    case LINK_LAN: return "LAN";
+    case LINK_WIFI: return "Wi-Fi";
+    case LINK_USB: return "Modem USB";
+    default: return "brak";
+    }
+}
+static const char *net_link_iface(int t) {
+    switch (t) {
+    case LINK_LAN: return "eth0";
+    case LINK_WIFI: return "wlan0";
+    case LINK_USB: return "usb0";
+    default: return "-";
+    }
+}
 static int taskbar_autohide = 1;  /* pasek samoukrywajacy (default) */
 static int taskbar_visible = 1;   /* pokazany po 'taskbar show'/desktop */
 static int start_menu_open;       /* menu aplikacji spod logo na pasku */
@@ -91,8 +130,9 @@ static int app_open;  /* 0=brak 1=dyski 2=siec 3=agenci 4=pliki 5=snake 6=bezpie
 /* Stan okien (1.2): 0=zamkniete 1=otwarte 2=zminimalizowane do paska
    3=zmaksymalizowane. Przyciski po prawej stronie paska tytulu:
    [ _ ] MINIMALIZUJ  [ [] ] MAKSYMALIZUJ  [ X ] ZAMKNIJ. */
-static int win_state[20];
+static int win_state[32];
 static const char *app_title(int which);
+static void cmd_app_window(int which);
 static const char *win_state_name(int st){
     return st==1?"otwarte":st==2?"zminimalizowane do paska":
            st==3?"zmaksymalizowane":"zamkniete";
@@ -108,6 +148,14 @@ static int app_by_name(const char *name){
         {"programy",14},{"sklep",14},{"store",14},{"pip",14},
         {"nano",15},{"msedit",16},{"remmina",17},{"putty",18},
         {"dzwiek",19},{"mikser",19},{"sound",19},{"alsamixer",19},
+        {"szachy",20},{"chess",20},
+        {"gemini",21},{"grok",22},{"Muse",23},{"chatgpt",24},
+        {"protonmail",25},{"proton",25},{"poczta",25},
+        {"gimp",26},{"vlc",27},{"gom",28},{"gom-audio",28},{"gomaudio",28},
+        {"zegar",29},{"clock",29},{"timezone",29},{"strefa",29},
+        {"ustawienia",30},{"settings",30},{"jezyk",30},
+        {"language",30},{"klawiatura",30},{"keyboard",30},
+        {"rufus",31},{"armanirufus",31},
         {"terminal",0}};
     for(unsigned i=0;i<sizeof(map)/sizeof(map[0]);i++)
         if(streq(name,map[i].n))return map[i].id;
@@ -133,6 +181,16 @@ static const char *app_short(int which) {
     case 17: return "Remmina";
     case 18: return "PuTTY";
     case 19: return "Dzwiek";
+    case 20: return "Szachy";
+    case 21: return "Gemini"; case 22: return "Grok";
+    case 23: return "Muse"; case 24: return "ChatGPT";
+    case 25: return "Proton Mail";
+    case 26: return "GIMP";
+    case 27: return "VLC";
+    case 28: return "GOM Audio";
+    case 29: return "Zegar";
+    case 30: return "Ustawienia";
+    case 31: return "Rufus";
     default: return "Aplikacja";
     }
 }
@@ -145,7 +203,7 @@ static void promote_window(void) {
     if (app_open && win_state[app_open] != 2 && win_state[app_open])
         return;
     app_open = 0;
-    for (int i = 1; i <= 19; i++)
+    for (int i = 1; i <= 31; i++)
         if (win_state[i] == 1 || win_state[i] == 3) app_open = i;
 }
 
@@ -163,48 +221,372 @@ static void mac_str(char *dst, const struct net_info *n) {
    ntp.zegar.umk.pl - stratum 1, Polski Optyczny Zegar Atomowy,
    Instytut Fizyki UMK / Krajowe Laboratorium FAMO (zrodlo:
    pl.wikipedia.org/wiki/Serwer_czasu). Alias: zegar.umk.pl.
-   Synchronizacja wymaga stacku UDP/IP, ktorego kernel nie ma -
-   konfiguracja jest prawdziwa, sync uczciwie niedostepny. */
+   Synchronizacja przez UDP/123 na stacku TCP/IP (3.7). */
 #define NTP_SERVER "ntp.zegar.umk.pl"
 #define NTP_ALIAS  "zegar.umk.pl"
 static void cmd_ntp(const char *args) {
     if (args && streq(args, "sync")) {
-        kputs("ntp sync: niedostepne - brak stacku UDP/IP, czasu "
-              "nie zsynchronizowano (stub uczciwy)\n");
+        unsigned epoch = netstack_ntp(NTP_SERVER);
+        if (epoch) {
+            char nb[16]; num_str(nb, epoch, 10, 0);
+            drivers_set_utc_epoch(epoch);
+            char loc[32], utc[32];
+            drivers_format_epoch(loc, 32, epoch, 1);
+            drivers_format_epoch(utc, 32, epoch, 0);
+            kputs("ntp sync: czas z " NTP_SERVER " epoch=");
+            kputs(nb); kputs(" (UDP/123), zegar ustawiony (RAM)\n");
+            kputs("ntp sync: UTC "); kputs(utc); kputs("\n");
+            kputs("ntp sync: czas lokalny "); kputs(loc); kputs(" ");
+            kputs(drivers_timezone_abbr()); kputs(" (");
+            kputs(drivers_timezone_name());
+            kputs(") - pasek i date pokazuja te strefe\n");
+        } else kputs("ntp sync: brak odpowiedzi " NTP_SERVER
+                     " (DNS/UDP timeout)\n");
         return;
     }
     kputs("ntp: serwer domyslny " NTP_SERVER " (alias " NTP_ALIAS ")\n");
     kputs("     Uniwersytet Mikolaja Kopernika w Toruniu, stratum 1,\n");
     kputs("     Polski Optyczny Zegar Atomowy (Instytut Fizyki UMK / "
           "KL FAMO)\n");
-    kputs("     port 123/udp; synchronizacja: niedostepna "
-          "(brak stacku UDP/IP)\n");
+    kputs("     port 123/udp; synchronizacja: ntp sync\n");
     char dt[32];
     if (drivers_datetime_str(dt, 32)) {
-        kputs("     czas lokalny z RTC: "); kputs(dt); kputs("\n");
+        kputs("     czas lokalny: "); kputs(dt); kputs(" ");
+        kputs(drivers_timezone_abbr()); kputs(" (");
+        kputs(drivers_timezone_name());
+        kputs("); RTC/NTP w UTC, strefa: clock gui\n");
     }
 }
 
-/* ---------- pasek zadan: ikona sieci + godzina/data --------------- */
-static void taskbar_right(char *dst, int max) {
+
+/* ---------- ustawienia zegara: strefa czasowa (4.7) --------------
+   GUI Zegar (ikona na pulpicie, klik daty/czasu w pasku, menu
+   logo) + komendy clock/timezone/timedatectl. Domyslnie
+   Europe/Warsaw; lista stref z biezacym przesunieciem i DST;
+   zmiana systemowa przez sudo (agenci: tylko odczyt).
+   Pasek, date i ntp sync pokazuja czas lokalny tej strefy,
+   RTC/NTP trzymaja UTC. */
+static void tz_offset_str(char *dst, int max, int minutes) {
+    dst[0] = 0;
+    scat(dst, "UTC", max);
+    scat(dst, minutes < 0 ? "-" : "+", max);
+    int a = minutes < 0 ? -minutes : minutes;
+    char nb[12];
+    num_str(nb, (u64)(a / 60), 10, 0); scat(dst, nb, max);
+    if (a % 60) {
+        scat(dst, ":", max);
+        num_str(nb, (u64)(a % 60), 10, 2); scat(dst, nb, max);
+    }
+}
+static int clock_gui_lines(char lines[][72], int max) {
+    int n = 0;
+    unsigned epoch = 0;
+    int have = drivers_utc_epoch(&epoch);
+    char loc[32], utc[32], off[16];
+    if (have) {
+        drivers_format_epoch(loc, 32, epoch, 1);
+        drivers_format_epoch(utc, 32, epoch, 0);
+    } else { scpy(loc, "RTC niedostepny", 32); scpy(utc, "-", 32); }
+    tz_offset_str(off, 16, drivers_timezone_offset_minutes());
+    scpy(lines[n++], "Ustawienia zegara - strefa czasowa", 72);
+    scpy(lines[n], "Czas lokalny: ", 72); scat(lines[n], loc, 72);
+    scat(lines[n], " ", 72); scat(lines[n], drivers_timezone_abbr(), 72);
+    scat(lines[n], "  Strefa: ", 72);
+    scat(lines[n], drivers_timezone_name(), 72);
+    scat(lines[n], " (", 72); scat(lines[n], off, 72);
+    scat(lines[n], drivers_timezone_is_dst() ? ", DST)" : ")", 72);
+    n++;
+    scpy(lines[n], "UTC (RTC/NTP): ", 72); scat(lines[n], utc, 72); n++;
+    scpy(lines[n++], "Wybierz strefe (klik wiersza albo komenda):", 72);
+    for (int i = 0; i < drivers_timezone_count() && n < max - 1; i++) {
+        char zo[16];
+        tz_offset_str(zo, 16, drivers_timezone_offset_at(i));
+        scpy(lines[n], streq(drivers_timezone_name_at(i),
+              drivers_timezone_name()) ? "> " : "  ", 72);
+        scat(lines[n], drivers_timezone_name_at(i), 72);
+        scat(lines[n], "  ", 72); scat(lines[n], zo, 72);
+        scat(lines[n], " ", 72);
+        scat(lines[n], drivers_timezone_abbr_at(i), 72);
+        n++;
+    }
+    scpy(lines[n++], "Zmiana: sudo timezone set <strefa>; NTP: ntp sync (UTC->lokalny)", 72);
+    return n;
+}
+static void cmd_clock_status(void) {
+    unsigned epoch = 0;
+    char loc[32], utc[32], off[16];
+    tz_offset_str(off, 16, drivers_timezone_offset_minutes());
+    kputs("clock: strefa czasowa "); kputs(drivers_timezone_name());
+    kputs(" ("); kputs(off); kputs(" ");
+    kputs(drivers_timezone_abbr());
+    kputs(drivers_timezone_is_dst() ? ", czas letni DST" : "");
+    kputs(")\n");
+    if (drivers_utc_epoch(&epoch)) {
+        drivers_format_epoch(loc, 32, epoch, 1);
+        drivers_format_epoch(utc, 32, epoch, 0);
+        kputs("clock: czas lokalny "); kputs(loc); kputs(" ");
+        kputs(drivers_timezone_abbr()); kputs("\n");
+        kputs("clock: UTC "); kputs(utc);
+        kputs(" (RTC/NTP w UTC)\n");
+    } else kputs("clock: RTC niedostepny\n");
+    kputs("clock: lista stref: timezone list; GUI: clock gui; "
+          "zmiana: sudo timezone set <strefa>\n");
+}
+static void cmd_timezone_list(void) {
+    kputs("Strefy czasowe (biezace przesuniecie z DST, > = wybrana):\n");
+    for (int i = 0; i < drivers_timezone_count(); i++) {
+        char off[16];
+        tz_offset_str(off, 16, drivers_timezone_offset_at(i));
+        kputs(streq(drivers_timezone_name_at(i),
+              drivers_timezone_name()) ? "> " : "  ");
+        kputs(drivers_timezone_name_at(i)); kputs("  ");
+        kputs(off); kputs(" ");
+        kputs(drivers_timezone_abbr_at(i)); kputs("\n");
+    }
+    kputs("Zmiana: sudo timezone set <strefa>\n");
+}
+static void cmd_clock(const char *args) {
+    if (!args || !args[0] || streq(args, "status")) {
+        cmd_clock_status(); return;
+    }
+    if (streq(args, "gui") || streq(args, "settings") ||
+        streq(args, "ustawienia")) { cmd_app_window(29); return; }
+    if (streq(args, "list") || streq(args, "list-timezones")) {
+        cmd_timezone_list(); return;
+    }
+    const char *zone = 0;
+    if (starts(args, "set ")) zone = args + 4;
+    else if (starts(args, "set-timezone ")) zone = args + 13;
+    else if (starts(args, "timezone ")) zone = args + 9;
+    else zone = args;
+    while (*zone == ' ') zone++;
+    if (drivers_timezone_set(zone)) {
+        kputs("clock: strefa czasowa ustawiona na ");
+        kputs(drivers_timezone_name()); kputs(" (");
+        char off[16];
+        tz_offset_str(off, 16, drivers_timezone_offset_minutes());
+        kputs(off); kputs(" "); kputs(drivers_timezone_abbr());
+        kputs("); pasek i date pokazuja nowy czas lokalny\n");
+        cmd_clock_status();
+    } else {
+        kputs("clock: nieznana strefa '"); kputs(zone);
+        kputs("' (lista: timezone list)\n");
+    }
+}
+
+
+/* ---------- ustawienia: jezyk PL/EN i klawiatura (4.8) ----------
+   GUI Ustawienia (ikona na pulpicie, menu logo, klik [PL] w
+   pasku) + komendy language/jezyk, keyboard/klawiatura.
+   Jezyki: polski (domyslny) i angielski, takze przy instalacji.
+   Rodzaje ukladu klawiatury sa takie same dla obu jezykow:
+   pl / pl-qwertz / en-us / en-gb do wyboru niezaleznie od
+   jezyka. Zmiana systemowa przez sudo (agenci: tylko odczyt),
+   pasek pokazuje uklad, PS/2 mapuje klawisze wg ukladu. */
+static int settings_gui_lines(char lines[][72], int max) {
+    int n = 0;
+    scpy(lines[n++], "Ustawienia - jezyk i uklad klawiatury", 72);
+    scpy(lines[n], "Jezyk systemu: ", 72);
+    scat(lines[n], locale_language_name(), 72);
+    scat(lines[n], " (", 72); scat(lines[n], locale_language_code(), 72);
+    scat(lines[n], ", ", 72); scat(lines[n], locale_language_locale(), 72);
+    scat(lines[n], ")", 72); n++;
+    scpy(lines[n++], "Wybierz jezyk (klik wiersza albo komenda):", 72);
+    for (int i = 0; i < locale_language_count() && n < max - 1; i++) {
+        scpy(lines[n], streq(locale_language_code_at(i),
+              locale_language_code()) ? "> " : "  ", 72);
+        scat(lines[n], locale_language_code_at(i), 72);
+        scat(lines[n], " - ", 72);
+        scat(lines[n], locale_language_name_at(i), 72);
+        n++;
+    }
+    scpy(lines[n], "Uklad klawiatury: ", 72);
+    scat(lines[n], locale_keyboard_name(), 72);
+    scat(lines[n], " [", 72); scat(lines[n], locale_keyboard_short(), 72);
+    scat(lines[n], "]", 72); n++;
+    scpy(lines[n++], "Te same uklady dla jezyka pl i en (klik/komenda):", 72);
+    for (int i = 0; i < locale_keyboard_count() && n < max - 1; i++) {
+        scpy(lines[n], streq(locale_keyboard_code_at(i),
+              locale_keyboard_code()) ? "> " : "  ", 72);
+        scat(lines[n], locale_keyboard_code_at(i), 72);
+        scat(lines[n], " - ", 72);
+        scat(lines[n], locale_keyboard_name_at(i), 72);
+        n++;
+    }
+    scpy(lines[n++], "Zmiana: sudo language set pl|en; sudo keyboard set <uklad>", 72);
+    scpy(lines[n++], "Przy instalacji: installer lang pl|en, installer keyboard <uklad>", 72);
+    scpy(lines[n++], "Pasek pokazuje uklad [PL]/[EN-US]; wybor zyje w RAM (live)", 72);
+    return n;
+}
+static void cmd_language_status(void) {
+    kputs("language: jezyk systemu "); kputs(locale_language_name());
+    kputs(" ("); kputs(locale_language_code()); kputs(", ");
+    kputs(locale_language_locale()); kputs(")\n");
+    kputs("language: uklad klawiatury "); kputs(locale_keyboard_name());
+    kputs(" ["); kputs(locale_keyboard_short()); kputs("]\n");
+    kputs("language: lista: language list; GUI: ustawienia gui; "
+          "zmiana: sudo language set pl|en\n");
+}
+static void cmd_language(const char *args) {
+    if (!args || !args[0] || streq(args, "status")) {
+        cmd_language_status(); return;
+    }
+    if (streq(args, "gui") || streq(args, "settings") ||
+        streq(args, "ustawienia")) { cmd_app_window(30); return; }
+    if (streq(args, "list")) {
+        kputs("Jezyki systemu (> = wybrany):\n");
+        for (int i = 0; i < locale_language_count(); i++) {
+            kputs(streq(locale_language_code_at(i),
+                  locale_language_code()) ? "> " : "  ");
+            kputs(locale_language_code_at(i)); kputs(" - ");
+            kputs(locale_language_name_at(i)); kputs("\n");
+        }
+        kputs("Zmiana: sudo language set pl|en\n");
+        return;
+    }
+    const char *code = starts(args, "set ") ? args + 4 : args;
+    while (*code == ' ') code++;
+    if (locale_language_set(code)) {
+        kputs("language: jezyk systemu ustawiony na ");
+        kputs(locale_language_name()); kputs(" (");
+        kputs(locale_language_code()); kputs(", ");
+        kputs(locale_language_locale());
+        kputs("); uklad klawiatury bez zmian [");
+        kputs(locale_keyboard_short());
+        kputs("] - te same uklady dla pl i en\n");
+        cmd_language_status();
+    } else {
+        kputs("language: nieznany jezyk '"); kputs(code);
+        kputs("' (dostepne: pl|en, lista: language list)\n");
+    }
+}
+static void cmd_keyboard_status(void) {
+    kputs("keyboard: uklad klawiatury "); kputs(locale_keyboard_name());
+    kputs(" ("); kputs(locale_keyboard_code()); kputs(") [");
+    kputs(locale_keyboard_short()); kputs("] w pasku\n");
+    kputs("keyboard: jezyk systemu "); kputs(locale_language_name());
+    kputs(" ("); kputs(locale_language_code());
+    kputs("); te same uklady dla pl i en\n");
+    kputs("keyboard: lista: keyboard list; GUI: ustawienia gui; "
+          "zmiana: sudo keyboard set <uklad>\n");
+}
+static void cmd_keyboard(const char *args) {
+    if (!args || !args[0] || streq(args, "status")) {
+        cmd_keyboard_status(); return;
+    }
+    if (streq(args, "gui") || streq(args, "settings") ||
+        streq(args, "ustawienia")) { cmd_app_window(30); return; }
+    if (streq(args, "list")) {
+        kputs("Uklady klawiatury (te same dla jezyka pl i en, "
+              "> = wybrany):\n");
+        for (int i = 0; i < locale_keyboard_count(); i++) {
+            kputs(streq(locale_keyboard_code_at(i),
+                  locale_keyboard_code()) ? "> " : "  ");
+            kputs(locale_keyboard_code_at(i)); kputs(" - ");
+            kputs(locale_keyboard_name_at(i)); kputs("\n");
+        }
+        kputs("Zmiana: sudo keyboard set pl|pl-qwertz|en-us|en-gb\n");
+        return;
+    }
+    const char *code = starts(args, "set ") ? args + 4 : args;
+    while (*code == ' ') code++;
+    if (locale_keyboard_set(code)) {
+        kputs("keyboard: uklad klawiatury ustawiony na ");
+        kputs(locale_keyboard_name()); kputs(" (");
+        kputs(locale_keyboard_code()); kputs("); pasek pokazuje [");
+        kputs(locale_keyboard_short());
+        kputs("], PS/2 mapuje wg ukladu\n");
+        cmd_keyboard_status();
+    } else {
+        kputs("keyboard: nieznany uklad '"); kputs(code);
+        kputs("' (dostepne: pl|pl-qwertz|en-us|en-gb, "
+              "lista: keyboard list)\n");
+    }
+}
+static void cmd_settings(const char *args) {
+    if (!args || !args[0] || streq(args, "gui") ||
+        streq(args, "ustawienia")) { cmd_app_window(30); return; }
+    if (streq(args, "status")) {
+        cmd_language_status(); cmd_keyboard_status(); return;
+    }
+    if (starts(args, "jezyk ")) {
+        char buf[32]; buf[0] = 0; scat(buf, "set ", 32);
+        scat(buf, args + 6, 32); cmd_language(buf); return;
+    }
+    if (starts(args, "language ")) {
+        char buf[32]; buf[0] = 0; scat(buf, "set ", 32);
+        scat(buf, args + 9, 32); cmd_language(buf); return;
+    }
+    if (starts(args, "keyboard ")) {
+        char buf[40]; buf[0] = 0; scat(buf, "set ", 40);
+        scat(buf, args + 9, 40); cmd_keyboard(buf); return;
+    }
+    if (starts(args, "klawiatura ")) {
+        char buf[40]; buf[0] = 0; scat(buf, "set ", 40);
+        scat(buf, args + 11, 40); cmd_keyboard(buf); return;
+    }
+    kputs("ustawienia: gui | status | jezyk pl|en | "
+          "keyboard pl|pl-qwertz|en-us|en-gb\n");
+}
+
+/* ---------- pasek: dzwiek + ikona sieci + [LAN] + [PL] + data -- */
+/* Kolejnosc po prawej stronie paska (4.6/4.8): ikona glosnika +
+   [Dzwiek: ..%], ikona aktywnego lacza, nazwa polaczenia
+   [LAN]/[Wi-Fi]/[Modem USB], uklad klawiatury [PL]/[EN-US]
+   (klik: Ustawienia), na koncu data i czas. Czesci osobno,
+   zeby ikone sieci narysowac miedzy [Dzwiek] a [LAN]. */
+static void taskbar_parts(char *snd_part, char *link_part,
+                          char *kbd_part, char *dt_part) {
     struct net_info net; drivers_net_info(&net);
     struct sound_info snd; drivers_sound_info(&snd);
-    dst[0] = 0;
-    /* ikona sterowania dzwiekiem w pasku, obok polaczenia
-       internetowego oraz daty i godziny (3.1) */
-    scat(dst, snd.muted ? "[Dzwiek: mute] " : "[Dzwiek: ", max);
+    snd_part[0] = 0; link_part[0] = 0; kbd_part[0] = 0; dt_part[0] = 0;
+    scat(snd_part, snd.muted ? "[Dzwiek: mute]" : "[Dzwiek: ", 32);
     if (!snd.muted) {
         char vb[12]; num_str(vb, (u64)snd.volume, 10, 0);
-        scat(dst, vb, max); scat(dst, "%] ", max);
+        scat(snd_part, vb, 32); scat(snd_part, "%]", 32);
     }
-    scat(dst, "[Siec: ", max);
-    scat(dst, !net.present ? "brak" :
-              !net_admin_up ? "DOWN" :
-              net.link ? "UP" : "link DOWN", max);
-    scat(dst, "]  ", max);
-    char dt[32];
-    if (drivers_datetime_str(dt, 32)) scat(dst, dt, max);
-    else scat(dst, "RTC niedostepny", max);
+    { int lt = net_link_type();
+      if (lt != LINK_NONE) {
+          scat(link_part, "[", 32);
+          scat(link_part, net_link_name(lt), 32);
+          if (net_link_override >= 0) scat(link_part, "*", 32);
+          scat(link_part, "]", 32);
+      } else {
+          scat(link_part, "[Siec: ", 32);
+          scat(link_part, net_link_override == LINK_NONE ? "brak" :
+                    !net.present ? "brak" :
+                    !net_admin_up ? "DOWN" : "link DOWN", 32);
+          scat(link_part, "]", 32);
+      } }
+    scat(kbd_part, "[", 32);
+    scat(kbd_part, locale_keyboard_short(), 32);
+    scat(kbd_part, "]", 32);
+    if (!drivers_datetime_str(dt_part, 32))
+        scpy(dt_part, "RTC niedostepny", 32);
+}
+static void taskbar_right(char *dst, int max) {
+    char snd_part[32], link_part[32], kbd_part[32], dt_part[32];
+    taskbar_parts(snd_part, link_part, kbd_part, dt_part);
+    dst[0] = 0;
+    scat(dst, snd_part, max); scat(dst, " ", max);
+    scat(dst, link_part, max); scat(dst, " ", max);
+    scat(dst, kbd_part, max); scat(dst, "  ", max);
+    scat(dst, dt_part, max);
+}
+/* Pozycje X prawej strony paska graficznego (framebuffer):
+   glosnik, [Dzwiek], ikona sieci, [LAN], [PL], data/czas. */
+static void __attribute__((unused)) taskbar_layout(
+                           int *spk_x, int *snd_x, int *net_x,
+                           int *link_x, int *kbd_x, int *dt_x,
+                           char *snd_part, char *link_part,
+                           char *kbd_part, char *dt_part) {
+    taskbar_parts(snd_part, link_part, kbd_part, dt_part);
+    *dt_x = 1024 - 10 - 8 * slen(dt_part);   /* FB_W, zdefiniowane nizej */
+    *kbd_x = *dt_x - 16 - 8 * slen(kbd_part);
+    *link_x = *kbd_x - 8 - 8 * slen(link_part);
+    *net_x = *link_x - 36;          /* ikona lacza 28 px + odstep */
+    *snd_x = *net_x - 8 - 8 * slen(snd_part);
+    *spk_x = *snd_x - 34;           /* ikona glosnika + odstep */
 }
 static void print_taskbar_text(void) {
     if (!taskbar_visible) {
@@ -218,13 +600,13 @@ static void print_taskbar_text(void) {
        pasek pusty poza ikona sieci i zegarem po prawej */
     if (start_menu_open) {
         kputs("\033[1;37;40m Menu ArmaniOS (logo): [Terminal] [Dyski] "
-              "[Siec] [Agenci] [Ochrona] [Pliki] [Snake] [Brave] "
+              "[Siec] [Agenci] [Ochrona] [Pliki] [Snake] [Szachy] [Brave] "
               "[Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] "
-              "[Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] \033[0m\n");
+              "[Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] [Gemini] [Grok] [Muse] [ChatGPT] [Proton Mail] [GIMP] [VLC] [GOM Audio] [Zegar] [Ustawienia] \033[0m\n");
     }
     /* logo ArmaniOS zamiast przycisku START (lewy koniec paska) */
     kputs("\033[1;37;40m [logo ArmaniOS] \033[1;37;42m ");
-    for (int i = 1; i <= 19; i++) if (win_state[i]) {
+    for (int i = 1; i <= 31; i++) if (win_state[i]) {
         if (i == app_open && win_state[i] != 2)
             kputs("\033[1;30;47m[>");
         else
@@ -402,8 +784,18 @@ static void net_lines(char lines[][72], int *count) {
         scpy(lines[i], "Link: ", 72);
         scat(lines[i], !net_admin_up ? "DOWN (admin, wlacz: net up)" :
                        net.link ? "UP" : "DOWN", 72); i++;
-        scpy(lines[i++], "IP: brak (brak stacku TCP/IP/DHCP)", 72);
+        scpy(lines[i], "IP: ", 72);
+        { char ab[24]; netstack_addr_str(ab, 24); scat(lines[i], ab, 72); }
+        scat(lines[i], " (stack TCP/IP, DHCP)", 72); i++;
     }
+    { int lt = net_link_type();
+      scpy(lines[i], "Aktywne lacze: ", 72);
+      scat(lines[i], net_link_name(lt), 72);
+      scat(lines[i], " (", 72); scat(lines[i], net_link_iface(lt), 72);
+      scat(lines[i], net_link_override >= 0 ? ", symulacja*)" : ")", 72);
+      i++;
+      scpy(lines[i++], "Ikona w pasku miedzy [Dzwiek] a [LAN] = typ lacza "
+                       "(klik: Siec)", 72); }
     scpy(lines[i], "NTP: ", 72); scat(lines[i], NTP_SERVER, 72);
     scat(lines[i], " (UMK Torun)", 72); i++;
     scpy(lines[i], "Transport: ", 72); scat(lines[i], net_transport_name(), 72); scat(lines[i], " (net transport http|https|tor)", 72); i++;
@@ -432,6 +824,18 @@ static const char *app_title(int which) {
     case 17: return "Remmina (zdalny pulpit GUI)";
     case 18: return "PuTTY (SSH/telnet/serial)";
     case 19: return "Sterowanie dzwiekiem (mikser)";
+    case 20: return "Szachy (GUI)";
+    case 21: return "Google Gemini (GUI)";
+    case 22: return "Grok (GUI)";
+    case 23: return "Muse (GUI)";
+    case 24: return "ChatGPT (GUI)";
+    case 25: return "Proton Mail (GUI)";
+    case 26: return "GIMP (edytor grafiki GUI)";
+    case 27: return "VLC (odtwarzacz wideo GUI)";
+    case 28: return "GOM Audio (odtwarzacz audio GUI)";
+    case 29: return "Ustawienia zegara (strefa czasowa)";
+    case 30: return "Ustawienia (jezyk i klawiatura)";
+    case 31: return "Rufus (bootowalny nosnik USB)";
     default: return "Aplikacja";
     }
 }
@@ -455,16 +859,25 @@ static int app_lines(int which, char lines[][72]) {
         num_str(nb, (u64)snd.volume, 10, 0); scat(lines[n], nb, 72);
         scat(lines[n], snd.muted ? "% [mute]" : "%", 72); n++;
         scpy(lines[n++], "Komendy: sound volume 0-100 | sound mute | sound unmute", 72);
-        scpy(lines[n++], "alsamixer 50 | aplay test | ikona w pasku obok sieci i zegara", 72);
+        scpy(lines[n++], "alsamixer 50 | aplay test | ikona w pasku przed ikona lacza i [LAN]", 72);
         return n;
     }
     if (which == 3) return agents_gui_lines(lines, 24);
     if (which == 4) return vfs_gui_lines(lines, 16);
     if (which == 5) return snake_gui_lines(lines, 16);
+    if (which == 20) return chess_gui_lines(lines, 16);
+    if (which >= 21 && which <= 24) return aiapp_gui_lines(which, lines, 16);
+    if (which == 25) return protonmail_gui_lines(lines, 16);
+    if (which == 26) return gimp_gui_lines(lines, 16);
+    if (which == 27) return vlc_gui_lines(lines, 16);
+    if (which == 28) return gom_gui_lines(lines, 16);
+    if (which == 29) return clock_gui_lines(lines, 24);
+    if (which == 30) return settings_gui_lines(lines, 24);
+    if (which == 31) return rufus_gui_lines(lines, 16);
     if (which == 7) return brave_gui_lines(lines, 16);
     if (which == 8) return tasks_gui_lines(lines, 16);
     if (which == 9) return devices_gui_lines(lines, 16);
-    if (which == 10) return installer_gui_lines(lines, 16);
+    if (which == 10) return installer_gui_lines(lines, 17);
     if (which == 11) return mc_gui_lines(lines, 16);
     if (which == 12) return archive_gui_lines(lines, 16);
     if (which == 13) return atom_gui_lines(lines, 24);
@@ -482,7 +895,7 @@ static int app_lines(int which, char lines[][72]) {
 }
 void desktop_open_app(int which) {
     app_open = which;
-    if (which >= 1 && which <= 19 && win_state[which] != 3)
+    if (which >= 1 && which <= 31 && win_state[which] != 3)
         win_state[which] = 1;
 }
 static void cmd_app_window(int which) {
@@ -523,10 +936,15 @@ static void monitor_lines(char lines[][48], int *count) {
     scat(lines[i], " aktywnych", 48); i++;
     struct net_info net; drivers_net_info(&net);
     scpy(lines[i], "siec: ", 48);
-    if (!net.present) scat(lines[i], "brak karty", 48);
-    else if (!net_admin_up) scat(lines[i], "eth0 DOWN (admin)", 48);
-    else scat(lines[i], net.link ? "eth0 link UP, brak IP"
-                                  : "eth0 link DOWN", 48);
+    { int lt = net_link_type();
+      if (lt != LINK_NONE) {
+          scat(lines[i], net_link_name(lt), 48);
+          scat(lines[i], " ", 48);
+          scat(lines[i], net_link_iface(lt), 48);
+          if (net_link_override >= 0) scat(lines[i], " (symulacja)", 48);
+      } else if (!net.present) scat(lines[i], "brak karty", 48);
+      else if (!net_admin_up) scat(lines[i], "eth0 DOWN (admin)", 48);
+      else scat(lines[i], "eth0 link DOWN", 48); }
     i++;
     { char nb2[24]; num_str(nb2, (u64)tasks_count_running(), 10, 0); scpy(lines[i], "zadania aktywne: ", 48); scat(lines[i], nb2, 48); i++; }
     scpy(lines[i++], "agenci: agents list", 48);
@@ -554,7 +972,7 @@ static void cmd_desktop_text(void) {
     kputs("\033[1;37;44m ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
           " - pulpit (LXDE/Openbox style)   ikony aplikacji:\033[0m\n");
     kputs(" [Terminal] [Dyski] [Siec] [Agenci] [Bezpieczenstwo] "
-          "[Pliki] [Snake] [Brave] [Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] [Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY]\n");
+          "[Pliki] [Snake] [Szachy] [Brave] [Zadania] [Urzadzenia] [Zainstaluj] [MC] [Archiwa] [Atom] [Programy] [nano] [msedit] [Remmina] [PuTTY] [Gemini] [Grok] [Muse] [ChatGPT] [Proton Mail] [Rufus]\n");
     kputs("+------------------------------------------------------------------+"
           "------------------------------+\n");
     /* wiersze: lewa = terminal Atom, prawa = monitor */
@@ -668,6 +1086,45 @@ static void fb_circle(int cx, int cy, int r, u32 color) {
             if (i * i + j * j <= r * r) fb_rect(cx + i, cy + j, 1, 1, color);
 }
 
+/* Ikona aktywnego lacza w pasku (4.2), 28x22 w (x,y): LAN =
+   wtyczka Ethernet z kablem, Wi-Fi = luki fal + kropka, modem
+   USB = pendrive/modem z wtykiem USB i kreskami zasiegu,
+   brak = przekreslona ikona sieci. Klik otwiera Siec. */
+static void fb_net_link_icon(int x, int y) {
+    int lt = net_link_type();
+    u32 c = lt == LINK_NONE ? 0x90A4AE : 0x7EE787;
+    if (lt == LINK_LAN) {
+        fb_rect(x + 8, y, 12, 10, c);          /* wtyczka RJ45 */
+        fb_rect(x + 10, y + 2, 2, 6, 0x10222E);
+        fb_rect(x + 13, y + 2, 2, 6, 0x10222E);
+        fb_rect(x + 16, y + 2, 2, 6, 0x10222E);
+        fb_rect(x + 11, y + 10, 6, 4, c);      /* zatrzask/kabel */
+        fb_rect(x + 13, y + 14, 2, 8, c);
+    } else if (lt == LINK_WIFI) {
+        for (int r = 12; r >= 4; r -= 4)
+            for (int i = -r; i <= r; i++) {
+                int j = r - (i * i) / (r + 1);
+                fb_rect(x + 14 + i, y + 16 - j, 2, 2, c);
+            }
+        fb_circle(x + 14, y + 18, 2, c);
+    } else if (lt == LINK_USB) {
+        fb_rect(x + 10, y, 8, 6, c);           /* wtyk USB */
+        fb_rect(x + 12, y + 2, 2, 2, 0x10222E);
+        fb_rect(x + 15, y + 2, 2, 2, 0x10222E);
+        fb_rect(x + 7, y + 6, 14, 16, c);      /* korpus modemu */
+        fb_rect(x + 10, y + 15, 2, 4, 0x10222E);
+        fb_rect(x + 13, y + 12, 2, 7, 0x10222E);
+        fb_rect(x + 16, y + 9, 2, 10, 0x10222E);
+    } else {
+        fb_rect(x + 4, y + 8, 20, 3, c);
+        fb_rect(x + 12, y + 3, 3, 16, c);
+        for (int i = 0; i < 22; i++)
+            fb_rect(x + 3 + i, y + 20 - i, 2, 2, 0xFF5252);
+    }
+    if (net_link_override >= 0 && lt != LINK_NONE)
+        fb_text(x + 24, y, "*", 0xFFD54F);     /* symulacja */
+}
+
 /* ---------- logo ArmaniOS ----------------------------------------
    Identyczne logo jak na wideo Armaniego: bialy gotycki monogram
    w tarczy z kolcami na czarnym tle, odtworzone bitmapa 1-bit
@@ -689,7 +1146,10 @@ static void fb_logo(int cx, int cy, int h, int phase) {
     }
 }
 static void fb_delay(int n) {
-    for (volatile int i = 0; i < n * 400000; i++) { }
+    for (int k = 0; k < n; k++) {
+        drivers_startup_sound_poll();
+        for (volatile int i = 0; i < 400000; i++) { }
+    }
 }
 static int fb_init(void) {
     u32 bar = drivers_fb_bar();
@@ -1038,7 +1498,201 @@ static void fb_draw_programy(int wx, int wy, int ww, int wh) {
             "sudo getit install calc | sudo getit upgrade calc | pip install requests",
             0x37474F);
 }
+
+/* Okno Szachy (framebuffer): plansza 8x8 z figurami (litery),
+   wspolrzedne, status partii i podpowiedzi komend. */
+static void fb_draw_chess(int x, int y, int w, int h) {
+    fb_rect(x, y, w, h, 0xF6F7EB);
+    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_text(x + 10, y + 5, "Szachy (GUI)", 0xFFFFFF);
+    const char *btns[3] = { "_", "[]", "X" };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    for (int b = 0; b < 3; b++) {
+        int bx = x + w - 108 + b * 36;
+        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
+        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
+    }
+    char pieces[64], status[96], detail[96];
+    chess_gui_board(pieces, status, sizeof(status),
+                    detail, sizeof(detail));
+    int bx = x + 44, by = y + 56, sq = 66;
+    fb_rect(bx - 8, by - 8, sq * 8 + 16, sq * 8 + 16, 0x5D4037);
+    for (int r = 0; r < 8; r++)
+        for (int f = 0; f < 8; f++) {
+            u32 col = (r + f) % 2 == 0 ? 0xF0D9B5 : 0xB58863;
+            fb_rect(bx + f * sq, by + r * sq, sq, sq, col);
+            char pc = pieces[r * 8 + f];
+            if (pc != '.') {
+                char t[2] = { pc, 0 };
+                int white = pc >= 'A' && pc <= 'Z';
+                /* cien + litera figury (biale jasne, czarne ciemne) */
+                fb_text_big(bx + f * sq + 22, by + r * sq + 10, t,
+                            white ? 0x333333 : 0xEEEEEE, 3);
+                fb_text_big(bx + f * sq + 20, by + r * sq + 8, t,
+                            white ? 0xFFFFFF : 0x111111, 3);
+            }
+        }
+    for (int f = 0; f < 8; f++) {
+        char t[2] = { (char)('a' + f), 0 };
+        fb_text(bx + f * sq + 29, by + sq * 8 + 12, t, 0x10222E);
+        char rn[2] = { (char)('8' - f), 0 };
+        fb_text(bx - 24, by + f * sq + 25, rn, 0x10222E);
+    }
+    int px = bx + sq * 8 + 36, py = by + 8;
+    fb_text(px, py, "SZACHY", 0x10222E); py += 30;
+    fb_text(px, py, status, 0x10222E); py += 24;
+    fb_text(px, py, detail, 0x10222E); py += 40;
+    const char *hints[] = {
+        "Terminal: szachy",
+        "Ruch: szachy e2e4",
+        "Vs agent: szachy vs local",
+        "Auto: szachy auto",
+        "  local obserwator",
+        "Turniej: szachy turniej",
+        "PGN: szachy partia",
+        "Nauka: agents learn",
+        "  raport",
+        "",
+        "Silnik: minimax",
+        "alfa-beta, gleb. 2-3.",
+        "Samonauka: wagi TD",
+        "kazdego agenta.",
+    };
+    for (unsigned i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
+        fb_text(px, py, hints[i], 0x37474F);
+        py += 22;
+    }
+}
+
+/* Okna multimedialne GIMP/VLC/GOM Audio (4.4): GIMP rysuje
+   prawdziwe plotno z warstw, VLC ekran ze stozkiem i paskiem
+   postepu, GOM Audio slupki equalizera; linie GUI pod spodem. */
+static void fb_draw_media(int which, int x, int y, int w, int h) {
+    u32 bg = which == 26 ? 0x3E2723 : which == 27 ? 0x212121 : 0x10222E;
+    fb_rect(x, y, w, h, 0xF6F7EB);
+    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_text(x + 10, y + 5, app_title(which), 0xFFFFFF);
+    const char *btns[3] = { "_", "[]", "X" };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    for (int b = 0; b < 3; b++) {
+        int bx = x + w - 108 + b * 36;
+        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
+        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
+    }
+    if (which == 26) {
+        /* pasek narzedzi + paleta po lewej, plotno w srodku */
+        fb_rect(x + 16, y + 44, 92, 420, 0x4E342E);
+        const char *tools[] = { "Pedzel", "Linia", "Prostok.",
+                                "Kolo", "Wypeln.", "Filtry",
+                                "Warstwy", "Cofnij" };
+        for (int i = 0; i < 8; i++) {
+            fb_rect(x + 24, y + 56 + i * 44, 76, 34, 0x6D4C41);
+            fb_text(x + 30, y + 65 + i * 44, tools[i], 0xFFFFFF);
+        }
+        const u32 pal[] = { 0xE53935, 0x43A047, 0x1E88E5, 0xFDD835,
+                            0x6D4AFF, 0x000000, 0xFFFFFF, 0xFB8C00 };
+        for (int i = 0; i < 8; i++)
+            fb_rect(x + 24 + (i % 4) * 20, y + 416 + (i / 4) * 22,
+                    16, 16, pal[i]);
+        int cw = gimp_canvas_w(), ch = gimp_canvas_h();
+        int scale = 512 / cw; if (scale < 1) scale = 1;
+        int cx = x + 140, cy = y + 56;
+        fb_rect(cx - 6, cy - 6, cw * scale + 12, ch * scale + 12,
+                0x263238);
+        for (int py = 0; py < ch; py++)
+            for (int px = 0; px < cw; px++)
+                fb_rect(cx + px * scale, cy + py * scale,
+                        scale, scale, gimp_canvas_pixel(px, py));
+        char lines[16][72];
+        int ln = gimp_gui_lines(lines, 16);
+        int ly = cy + ch * scale + 28;
+        for (int i = 0; i < ln && ly < y + h - 24; i++, ly += 20)
+            fb_text(cx, ly, lines[i], 0x10222E);
+        return;
+    }
+    /* VLC / GOM Audio: ekran + pasek postepu + lista */
+    int state, pos, dur, vol;
+    media_player_state(which, &state, &pos, &dur, &vol);
+    fb_rect(x + 60, y + 48, w - 120, 300, bg);
+    if (which == 27) {          /* stozek VLC na ekranie */
+        int cx = x + w / 2, cy = y + 90;
+        for (int r = 0; r < 150; r++) {
+            int wdt = 24 + r;
+            fb_rect(cx - wdt / 2, cy + r, wdt, 1,
+                    (r / 30) % 2 ? 0xFFFFFF : 0xF57C00);
+        }
+        fb_rect(cx - 95, cy + 152, 190, 16, 0xF57C00);
+    } else {                    /* slupki equalizera GOM */
+        const u32 cols[] = { 0x43A047, 0xFDD835, 0xFB8C00,
+                             0xE53935, 0x1E88E5 };
+        for (int i = 0; i < 24; i++) {
+            int bh = state == 1 ? 40 + (i * 37 + pos * 13) % 180
+                                : 30;
+            fb_rect(x + 110 + i * 30, y + 330 - bh, 20, bh,
+                    cols[i % 5]);
+        }
+    }
+    fb_text(x + 70, y + 58,
+            state == 1 ? "PLAY" : state == 2 ? "PAUZA" : "STOP",
+            0x7EE787);
+    int bw = w - 120;
+    fb_rect(x + 60, y + 368, bw, 14, 0xB0BEC5);
+    if (dur > 0)
+        fb_rect(x + 60, y + 368, bw * pos / dur, 14, 0xF57C00);
+    char lines[16][72];
+    int ln = which == 27 ? vlc_gui_lines(lines, 16)
+                         : gom_gui_lines(lines, 16);
+    int ly = y + 404;
+    for (int i = 0; i < ln && ly < y + h - 24; i++, ly += 20)
+        fb_text(x + 60, ly, lines[i], 0x10222E);
+}
+/* Okno Rufusa (4.9): pola jak w Rufusie (urzadzenie, obraz,
+   schemat, system docelowy), pasek postepu i przycisk START. */
+static void fb_draw_rufus(int x, int y, int w, int h) {
+    fb_rect(x, y, w, h, 0xF6F7EB);
+    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_text(x + 10, y + 5, app_title(31), 0xFFFFFF);
+    const char *btns[3] = { "_", "[]", "X" };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    for (int b = 0; b < 3; b++) {
+        int bx = x + w - 108 + b * 36;
+        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
+        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
+    }
+    /* pendrive po lewej */
+    fb_rect(x + 70, y + 60, 60, 44, 0xB0BEC5);
+    fb_rect(x + 82, y + 72, 12, 20, 0x37474F);
+    fb_rect(x + 106, y + 72, 12, 20, 0x37474F);
+    fb_rect(x + 52, y + 104, 96, 190, 0x00838F);
+    fb_rect(x + 88, y + 150, 24, 70, 0xFFFFFF);
+    fb_rect(x + 72, y + 210, 56, 20, 0xFFFFFF);
+    fb_text(x + 64, y + 310, "pendrive USB", 0x37474F);
+    fb_text(x + 80, y + 332, "/dev/sdb", 0x37474F);
+    /* pola wyboru z linii GUI */
+    char lines[16][72];
+    int ln = rufus_gui_lines(lines, 16);
+    int ly = y + 52;
+    for (int i = 1; i < ln && ly < y + h - 120; i++, ly += 34) {
+        fb_rect(x + 200, ly, w - 240, 28, 0xFFFFFF);
+        fb_rect(x + 200, ly, w - 240, 2, 0xB0BEC5);
+        fb_text(x + 212, ly + 6, lines[i], 0x10222E);
+    }
+    /* pasek postepu + START */
+    int bw = w - 240;
+    fb_rect(x + 200, y + h - 104, bw, 18, 0xB0BEC5);
+    if (rufus_progress() > 0)
+        fb_rect(x + 200, y + h - 104, bw * rufus_progress() / 100,
+                18, rufus_done() ? 0x43A047 : 0x00838F);
+    fb_rect(x + w - 220, y + h - 72, 180, 44,
+            rufus_done() ? 0x43A047 : 0x1565C0);
+    fb_text(x + w - 164, y + h - 58,
+            rufus_done() ? "GOTOWE" : "START", 0xFFFFFF);
+    fb_text(x + 200, y + h - 58,
+            "sudo rufus write ZAPISZ (kasuje pendrive!)",
+            0xC62828);
+}
 static int draw_fb(int verbose) {
+
 
     if (!fb_init()) {
         kputs("desktop fb: brak framebuffera VGA/VBE na PCI\n");
@@ -1155,6 +1809,95 @@ static int draw_fb(int verbose) {
         }
         fb_text(x - 4, y + 40, rp[i], 0xFFFFFF);
       } }
+    /* ikona Szachy (druga kolumna, pod PuTTY): szachownica */
+    { int x = 84, y = 308;
+      fb_rect(x + 4, y, 40, 40, 0x5D4037);
+      fb_rect(x, y + 4, 48, 32, 0x5D4037);
+      for (int r = 0; r < 4; r++)
+          for (int f = 0; f < 4; f++)
+              fb_rect(x + 8 + f * 8, y + 4 + r * 8, 8, 8,
+                      (r + f) % 2 == 0 ? 0xF0D9B5 : 0xB58863);
+      fb_text(x + 4, y + 40, "Szachy", 0xFFFFFF); }
+    /* ikony aplikacji AI Gemini/Grok/Claude/ChatGPT (druga kolumna) */
+    { const char *ai[4] = { "Gemini", "Grok", "Muse", "ChatGPT" };
+      const char *glyph[4] = { "G", "X", "C", "O" };
+      const u32 aibg[4] = { 0x4285F4, 0x111111, 0xD97757, 0x10A37F };
+      for (int i = 0; i < 4; i++) {
+        int x = 84, y = 364 + i * 56;
+        fb_rect(x + 4, y, 40, 40, aibg[i]);
+        fb_rect(x, y + 4, 48, 32, aibg[i]);
+        fb_text_big(x + 14, y + 4, glyph[i], 0xFFFFFF, 2);
+        fb_text(x - 4, y + 40, ai[i], 0xFFFFFF);
+      } }
+    /* ikona Proton Mail (druga kolumna, pod aplikacjami AI):
+       fioletowy kafelek + biala koperta */
+    { int x = 84, y = 588;
+      fb_rect(x + 4, y, 40, 40, 0x6D4AFF);
+      fb_rect(x, y + 4, 48, 32, 0x6D4AFF);
+      fb_rect(x + 9, y + 12, 30, 20, 0xFFFFFF);   /* koperta */
+      fb_rect(x + 12, y + 15, 24, 3, 0x6D4AFF);
+      fb_rect(x + 18, y + 18, 12, 3, 0x6D4AFF);
+      fb_text(x - 8, y + 40, "Proton Mail", 0xFFFFFF); }
+    /* ikony GIMP/VLC/GOM Audio (trzecia kolumna, pod oknem
+       terminala): pedzel, stozek VLC, nutka GOM */
+    { const char *mm[3] = { "GIMP", "VLC", "GOM Audio" };
+      const u32 mmbg[3] = { 0x5D4037, 0xF57C00, 0x1565C0 };
+      for (int i = 0; i < 3; i++) {
+        int x = 152, y = 492 + i * 56;
+        fb_rect(x + 4, y, 40, 40, mmbg[i]);
+        fb_rect(x, y + 4, 48, 32, mmbg[i]);
+        if (i == 0) {          /* GIMP: pedzel */
+            fb_rect(x + 30, y + 6, 6, 18, 0xFFFFFF);
+            fb_rect(x + 24, y + 22, 14, 6, 0xFFFFFF);
+            fb_rect(x + 18, y + 28, 10, 8, 0xE53935);
+        } else if (i == 1) {   /* VLC: stozek drogowy */
+            for (int r = 0; r < 24; r++) {
+                int wdt = 6 + r;
+                fb_rect(x + 24 - wdt / 2, y + 8 + r, wdt, 1,
+                        (r / 6) % 2 ? 0xFFFFFF : 0xF57C00);
+            }
+            fb_rect(x + 10, y + 32, 28, 5, 0xFFFFFF);
+        } else {               /* GOM: nutka */
+            fb_rect(x + 28, y + 8, 4, 22, 0xFFFFFF);
+            fb_rect(x + 28, y + 8, 12, 6, 0xFFFFFF);
+            fb_circle(x + 24, y + 32, 7, 0xFFFFFF);
+        }
+        fb_text(x - 4, y + 40, mm[i], 0xFFFFFF);
+      } }
+    /* ikona Zegar (trzecia kolumna, pod GOM Audio): tarcza zegara,
+       klik otwiera ustawienia strefy czasowej */
+    { int x = 152, y = 660;
+      fb_rect(x + 4, y, 40, 40, 0x37474F);
+      fb_rect(x, y + 4, 48, 32, 0x37474F);
+      fb_circle(x + 24, y + 20, 17, 0xFFFFFF);
+      fb_circle(x + 24, y + 20, 14, 0x37474F);
+      fb_rect(x + 23, y + 9, 3, 12, 0xFFFFFF);   /* wskazowka godzin */
+      fb_rect(x + 24, y + 19, 10, 3, 0xFFFFFF);  /* wskazowka minut */
+      fb_text(x + 4, y + 40, "Zegar", 0xFFFFFF); }
+    /* ikona Ustawienia (obok Zegara): trybik, klik otwiera
+       jezyk PL/EN i uklad klawiatury */
+    { int x = 224, y = 660;
+      fb_rect(x + 4, y, 40, 40, 0x455A64);
+      fb_rect(x, y + 4, 48, 32, 0x455A64);
+      fb_circle(x + 24, y + 20, 15, 0xFFFFFF);
+      fb_circle(x + 24, y + 20, 9, 0x455A64);
+      fb_rect(x + 21, y + 2, 6, 8, 0xFFFFFF);
+      fb_rect(x + 21, y + 30, 6, 8, 0xFFFFFF);
+      fb_rect(x + 6, y + 17, 8, 6, 0xFFFFFF);
+      fb_rect(x + 34, y + 17, 8, 6, 0xFFFFFF);
+      fb_text(x - 12, y + 40, "Ustawienia", 0xFFFFFF); }
+    /* ikona Rufus (obok Ustawien): pendrive USB ze strzalka zapisu,
+       klik otwiera tworzenie bootowalnego nosnika USB */
+    { int x = 296, y = 660;
+      fb_rect(x + 4, y, 40, 40, 0x00838F);
+      fb_rect(x, y + 4, 48, 32, 0x00838F);
+      fb_rect(x + 18, y + 4, 12, 10, 0xFFFFFF);   /* wtyk USB */
+      fb_rect(x + 20, y + 7, 3, 4, 0x00838F);
+      fb_rect(x + 25, y + 7, 3, 4, 0x00838F);
+      fb_rect(x + 15, y + 14, 18, 22, 0xFFFFFF);  /* korpus pendrive */
+      fb_rect(x + 21, y + 18, 6, 10, 0x00838F);   /* strzalka w dol */
+      fb_rect(x + 18, y + 26, 12, 4, 0x00838F);
+      fb_text(x + 8, y + 40, "Rufus", 0xFFFFFF); }
     /* okno terminala (Atom) */
     fb_rect(120, 48, 600, 430, 0x111111);
     fb_rect(120, 48, 600, 24, 0x333333);
@@ -1190,7 +1933,8 @@ static int draw_fb(int verbose) {
        Przyciski po prawej stronie paska tytulu:
        [ _ ] MINIMALIZUJ, [ [] ] MAKSYMALIZUJ, [ X ] ZAMKNIJ. */
     if (app_open && win_state[app_open] != 2) {
-        int maxed = win_state[app_open] == 3;
+        int maxed = win_state[app_open] == 3 || app_open == 29 ||
+                    app_open == 30;
         int wx = maxed ? 84 : 140, wy = maxed ? 36 : 110;
         int ww = maxed ? 920 : 590, wh = maxed ? 660 : 340;
         if (app_open == 7) {
@@ -1205,6 +1949,15 @@ static int draw_fb(int verbose) {
         } else if (app_open == 14) {
             /* Programy getit/pip: duze okno sklepu */
             fb_draw_programy(84, 36, 920, 660);
+        } else if (app_open == 20) {
+            /* Szachy: duze okno z plansza i figurami */
+            fb_draw_chess(84, 36, 920, 660);
+        } else if (app_open >= 26 && app_open <= 28) {
+            /* GIMP/VLC/GOM: duze okna multimedialne */
+            fb_draw_media(app_open, 84, 36, 920, 660);
+        } else if (app_open == 31) {
+            /* Rufus: duze okno bootowalnego nosnika USB */
+            fb_draw_rufus(84, 36, 920, 660);
         } else {
         fb_rect(wx, wy, ww, wh, 0xF6F7EB);
         fb_rect(wx, wy, ww, 26, 0x2E86AB);
@@ -1234,24 +1987,26 @@ static int draw_fb(int verbose) {
         fb_logo(28, FB_H - 18, 28, 0);
         if (start_menu_open) {
             const char *items[] = { "Terminal", "Dyski", "Siec",
-                "Agenci", "Ochrona", "Pliki", "Snake", "Brave",
-                "Zadania", "Urzadzenia", "Zainstaluj", "MC",
-                "Archiwa", "Atom", "Programy", "Remmina", "PuTTY" };
-            int mh = 17 * 26 + 44;
+                "Agenci", "Ochrona", "Pliki", "Snake", "Szachy",
+                "Brave", "Zadania", "Urzadzenia", "Zainstaluj", "MC",
+                "Archiwa", "Atom", "Programy", "Remmina", "PuTTY",
+                "Gemini", "Grok", "Muse", "ChatGPT", "Proton Mail",
+                "GIMP", "VLC", "GOM Audio", "Zegar", "Ustawienia", "Rufus" };
+            int mh = 29 * 23 + 44;
             fb_rect(0, FB_H - 36 - mh, 230, mh, 0x10222E);
             fb_rect(0, FB_H - 36 - mh, 230, 40, 0x000000);
             fb_logo(30, FB_H - 36 - mh + 20, 32, 0);
             fb_text(52, FB_H - 36 - mh + 6, "ArmaniOS", 0xFFFFFF);
             fb_text(52, FB_H - 36 - mh + 22,
                     "kernel " KERNEL_NAME " " KERNEL_VERSION, 0x90A4AE);
-            for (int i = 0; i < 17; i++)
-                fb_text(18, FB_H - 36 - mh + 48 + i * 26,
+            for (int i = 0; i < 29; i++)
+                fb_text(18, FB_H - 36 - mh + 48 + i * 23,
                         items[i], 0xFFFFFF);
         }
         /* tylko uruchomione programy: aktywny jasny, zminimalizowany
            szary, zasloniety ciemny; nieuruchomionych ikon tu nie ma */
         int tx = 64;
-        for (int i = 1; i <= 19; i++) if (win_state[i]) {
+        for (int i = 1; i <= 31; i++) if (win_state[i]) {
             char lbl[40]; lbl[0] = 0;
             scat(lbl, app_short(i), 40);
             if (win_state[i] == 2) scat(lbl, ":min", 40);
@@ -1265,13 +2020,17 @@ static int draw_fb(int verbose) {
             fb_text(tx + 8, FB_H - 26, lbl, 0xFFFFFF);
             tx += tw + 6;
         }
-        char tb[96]; taskbar_right(tb, 96);
-        int tbx = FB_W - 8 * slen(tb) - 10;
-        /* ikona glosnika w pasku, tuz przed [Dzwiek] [Siec] data/godzina;
-           klik otwiera mikser (komenda: mikser / sound gui) */
+        /* prawa strona paska w kolejnosci (4.6): ikona glosnika,
+           [Dzwiek: ..%], ikona aktywnego lacza, [LAN]/[Wi-Fi]/
+           [Modem USB], data i czas; klik ikony lacza albo nazwy
+           otwiera Siec, klik glosnika/[Dzwiek] otwiera mikser */
+        char snd_part[32], link_part[32], kbd_part[32], dt_part[32];
+        int spk_x, snd_x, net_x, link_x, kbd_x, dt_x;
+        taskbar_layout(&spk_x, &snd_x, &net_x, &link_x, &kbd_x,
+                       &dt_x, snd_part, link_part, kbd_part, dt_part);
         {
             struct sound_info snd; drivers_sound_info(&snd);
-            int ix = tbx - 34, iy = FB_H - 29;
+            int ix = spk_x, iy = FB_H - 29;
             fb_rect(ix, iy + 7, 6, 8, 0xFFFFFF);
             fb_rect(ix + 6, iy + 4, 5, 14, 0xFFFFFF);
             fb_rect(ix + 11, iy + 2, 4, 18, 0xFFFFFF);
@@ -1285,7 +2044,13 @@ static int draw_fb(int verbose) {
                             6 + b * 6, 0x7EE787);
             }
         }
-        fb_text(tbx, FB_H - 26, tb, 0x7EE787);
+        fb_text(snd_x, FB_H - 26, snd_part, 0x7EE787);
+        /* ikona lacza miedzy [Dzwiek] a nazwa polaczenia [LAN] */
+        fb_net_link_icon(net_x, FB_H - 29);
+        fb_text(link_x, FB_H - 26, link_part, 0x7EE787);
+        /* uklad klawiatury [PL]/[EN-US] (klik: Ustawienia) */
+        fb_text(kbd_x, FB_H - 26, kbd_part, 0xFFD54F);
+        fb_text(dt_x, FB_H - 26, dt_part, 0x7EE787);
     } else {
         fb_rect(0, FB_H - 4, FB_W, 4, 0x2E86AB); /* ukryty pasek */
     }
@@ -1322,7 +2087,9 @@ void desktop_mouse_click(int x, int y) {
     if (app_open && win_state[app_open] != 2) {
         int maxed = win_state[app_open] == 3 || app_open == 7 ||
                     app_open == 13 || app_open == 1 ||
-                    app_open == 14;
+                    app_open == 14 || app_open == 20 || app_open == 29 ||
+                    app_open == 30 || app_open == 31 ||
+                    (app_open >= 26 && app_open <= 28);
         int wx = maxed ? 84 : 140, wy = maxed ? 36 : 110;
         int ww = maxed ? 920 : 590;
         for (int b = 0; b < 3; b++) {
@@ -1449,6 +2216,44 @@ void desktop_mouse_click(int x, int y) {
                 return;
             }
         }
+        /* Zegar: klik wiersza strefy = sudo timezone set <strefa>
+           (bez root odmowa z podpowiedzia, jak inne ustawienia) */
+        if (app_open == 29) {
+            int awx = maxed ? 84 : 140, awy = maxed ? 36 : 110;
+            int row = (y - (awy + 36)) / 20;
+            int zi = row - 4;   /* wiersze stref od linii 4 GUI */
+            if (x >= awx + 10 && zi >= 0 &&
+                zi < drivers_timezone_count()) {
+                char cmd[64]; cmd[0] = 0;
+                scat(cmd, "sudo timezone set ", 64);
+                scat(cmd, drivers_timezone_name_at(zi), 64);
+                kputs("mysz: klik strefy czasowej w ustawieniach "
+                      "zegara\n");
+                shell_execute(cmd);
+                draw_fb(0);
+                return;
+            }
+        }
+        /* Ustawienia: klik wiersza jezyka/ukladu = sudo set */
+        if (app_open == 30) {
+            int awx = maxed ? 84 : 140, awy = maxed ? 36 : 110;
+            int row = (y - (awy + 36)) / 20;
+            char cmd[64]; cmd[0] = 0;
+            if (x >= awx + 10 && row >= 3 && row < 5) {
+                scat(cmd, "sudo language set ", 64);
+                scat(cmd, locale_language_code_at(row - 3), 64);
+            } else if (x >= awx + 10 && row >= 7 && row < 11) {
+                scat(cmd, "sudo keyboard set ", 64);
+                scat(cmd, locale_keyboard_code_at(row - 7), 64);
+            }
+            if (cmd[0]) {
+                kputs("mysz: klik wiersza w ustawieniach "
+                      "(jezyk/klawiatura)\n");
+                shell_execute(cmd);
+                draw_fb(0);
+                return;
+            }
+        }
         /* Atom: Open Terminal Here w menu kontekstowym */
         if (app_open == 13 && x >= 84 + 250 && x < 84 + 500 &&
             y >= 36 + 270 && y < 36 + 270 + 32) {
@@ -1458,13 +2263,41 @@ void desktop_mouse_click(int x, int y) {
             return;
         }
     }
-    /* ikona dzwieku w pasku obok sieci i zegara: klik = mikser */
+    /* prawa strona paska (4.6): glosnik + [Dzwiek], ikona lacza,
+       [LAN]/[Wi-Fi]/[Modem USB], data/czas. Klik ikony lacza
+       albo nazwy polaczenia = Siec (GUI); klik glosnika albo
+       [Dzwiek] = mikser. */
     if (y >= FB_H - 36) {
-        char tb[96]; taskbar_right(tb, 96);
-        int tbx = FB_W - 8 * slen(tb) - 10;
-        if (x >= tbx - 36 && x < tbx + 8 * 15) {
+        char snd_part[32], link_part[32], kbd_part[32], dt_part[32];
+        int spk_x, snd_x, net_x, link_x, kbd_x, dt_x;
+        taskbar_layout(&spk_x, &snd_x, &net_x, &link_x, &kbd_x,
+                       &dt_x, snd_part, link_part, kbd_part, dt_part);
+        if ((x >= net_x && x < link_x) ||
+            (x >= link_x && x < link_x + 8 * slen(link_part))) {
+            kputs("mysz: klik ikony lacza w pasku - Siec (");
+            kputs(net_link_name(net_link_type()));
+            kputs(")\n");
+            desktop_open_app(2);
+            draw_fb(0);
+            return;
+        }
+        if (x >= spk_x && x < net_x) {
             kputs("mysz: klik ikony dzwieku w pasku - mikser\n");
             desktop_open_app(19);
+            draw_fb(0);
+            return;
+        }
+        if (x >= kbd_x && x < kbd_x + 8 * slen(kbd_part)) {
+            kputs("mysz: klik ukladu klawiatury w pasku - "
+                  "Ustawienia (jezyk i klawiatura)\n");
+            desktop_open_app(30);
+            draw_fb(0);
+            return;
+        }
+        if (x >= dt_x) {
+            kputs("mysz: klik daty/czasu w pasku - ustawienia "
+                  "zegara (strefa czasowa)\n");
+            desktop_open_app(29);
             draw_fb(0);
             return;
         }
@@ -1480,12 +2313,14 @@ void desktop_mouse_click(int x, int y) {
         return;
     }
     if (start_menu_open && x < 230) {
-        static const int menu_app[17] = { 0, 1, 2, 3, 6, 4, 5, 7,
-                                          8, 9, 10, 11, 12, 13, 14, 17, 18 };
-        int mh = 17 * 26 + 44;
+        static const int menu_app[29] = { 0, 1, 2, 3, 6, 4, 5, 20, 7,
+                                          8, 9, 10, 11, 12, 13, 14, 17, 18,
+                                          21, 22, 23, 24, 25, 26, 27, 28, 29,
+                                          30, 31 };
+        int mh = 29 * 23 + 44;
         int top = FB_H - 36 - mh + 44;
-        if (y >= top && y < top + 17 * 26) {
-            int idx = (y - top) / 26;
+        if (y >= top && y < top + 29 * 23) {
+            int idx = (y - top) / 23;
             start_menu_open = 0;
             kputs("mysz: menu logo - otwieram aplikacje\n");
             if (menu_app[idx] == 0) app_open = 0;
@@ -1516,6 +2351,57 @@ void desktop_mouse_click(int x, int y) {
         kputs(which == 17 ? "mysz: klik ikony Remmina\n"
                           : "mysz: klik ikony PuTTY\n");
         desktop_open_app(which);
+        draw_fb(0);
+        return;
+    }
+    /* ikona Szachy (druga kolumna, pod PuTTY) */
+    if (x >= 80 && x < 140 && y >= 308 && y < 364) {
+        kputs("mysz: klik ikony Szachy\n");
+        desktop_open_app(20);
+        draw_fb(0);
+        return;
+    }
+    /* ikony aplikacji AI (druga kolumna, pod Szachami) */
+    if (x >= 80 && x < 140 && y >= 364 && y < 588) {
+        int which = 21 + (y - 364) / 56;
+        kputs("mysz: klik ikony aplikacji AI\n");
+        desktop_open_app(which);
+        draw_fb(0);
+        return;
+    }
+    /* ikona Proton Mail (druga kolumna, pod aplikacjami AI) */
+    if (x >= 80 && x < 140 && y >= 588 && y < 644) {
+        kputs("mysz: klik ikony Proton Mail\n");
+        desktop_open_app(25);
+        draw_fb(0);
+        return;
+    }
+    /* ikony GIMP/VLC/GOM Audio (trzecia kolumna) */
+    if (x >= 148 && x < 208 && y >= 492 && y < 660) {
+        int which = 26 + (y - 492) / 56;
+        kputs("mysz: klik ikony multimedialnej (GIMP/VLC/GOM)\n");
+        desktop_open_app(which);
+        draw_fb(0);
+        return;
+    }
+    /* ikona Ustawienia (obok Zegara) */
+    if (x >= 220 && x < 280 && y >= 660 && y < 716) {
+        kputs("mysz: klik ikony Ustawienia - jezyk i klawiatura\n");
+        desktop_open_app(30);
+        draw_fb(0);
+        return;
+    }
+    /* ikona Rufus (obok Ustawien) */
+    if (x >= 292 && x < 352 && y >= 660 && y < 716) {
+        kputs("mysz: klik ikony Rufus - bootowalny nosnik USB\n");
+        desktop_open_app(31);
+        draw_fb(0);
+        return;
+    }
+    /* ikona Zegar (trzecia kolumna, pod GOM Audio) */
+    if (x >= 148 && x < 208 && y >= 660 && y < 716) {
+        kputs("mysz: klik ikony Zegar - ustawienia strefy czasowej\n");
+        desktop_open_app(29);
         draw_fb(0);
         return;
     }
@@ -1562,12 +2448,22 @@ static void cmd_ifconfig(void) {
     if (net.mac_valid) { char m[24]; mac_str(m, &net); kputs(m); }
     else kputs("(MAC nieodczytany)");
     kputs("  ("); kputs(net.name); kputs(")\n");
-    kputs("        inet: brak adresu IP - kernel nie ma stacku "
-          "TCP/IP ani DHCP\n");
+    if (netstack_configured()) {
+        char ab[24], gb[24], db[24];
+        netstack_addr_str(ab, 24); netstack_gw_str(gb, 24);
+        netstack_dns_str(db, 24);
+        kputs("        inet "); kputs(ab);
+        kputs("  brama "); kputs(gb);
+        kputs("  dns "); kputs(db); kputs(" (DHCP)\n");
+    } else kputs("        inet: brak adresu IP (dhclient / net dhcp)\n");
     kputs("        link: ");
     kputs(!net_admin_up ? "DOWN (wylaczony: net up)\n"
                         : net.link ? "UP (fizycznie)\n" : "DOWN\n");
-    kputs("        RX/TX pakiety: 0 (brak sterownika TX/RX)\n");
+    { unsigned long long rx, tx; drivers_net_stats(&rx, &tx);
+      char nb[24];
+      kputs("        RX pakiety: "); num_str(nb, rx, 10, 0); kputs(nb);
+      kputs("  TX pakiety: "); num_str(nb, tx, 10, 0); kputs(nb);
+      kputs("\n"); }
 }
 static void cmd_iwconfig(void) {
     struct radio_info wlan; drivers_wlan_info(&wlan);
@@ -1583,11 +2479,11 @@ static void cmd_iwconfig(void) {
 }
 static void cmd_nmap(const char *args) {
     struct net_info net; drivers_net_info(&net);
-    kputs("nmap (wbudowana biblioteka ArmaniOS, bez stacku TCP/IP)\n");
+    kputs("nmap (wbudowana biblioteka ArmaniOS, stack TCP/IP)\n");
     if (args && args[0]) {
         kputs("Cel: "); kputs(args); kputs("\n");
-        kputs("Skan sieci niedostepny: brak stacku TCP/IP, adresu IP "
-              "i routingu - nie udaje skanu internetu.\n");
+        kputs("Test osiagalnosci (ICMP): ping "); kputs(args);
+        kputs("\n");
     }
     kputs("Skan uslug lokalnych kernela (localhost):\n");
     kputs("PORT     STATE  SERVICE\n");
@@ -1598,7 +2494,7 @@ static void cmd_nmap(const char *args) {
     kputs("hood     open   program startowy HOOD\n");
     kputs("eth0     ");
     kputs(net.present ? (net.link && net_admin_up
-          ? "link   karta obecna, brak IP\n" : "down   karta obecna\n")
+          ? "link   karta obecna, stack TCP/IP\n" : "down   karta obecna\n")
           : "absent brak karty sieciowej\n");
 }
 static void cmd_net(const char *args) {
@@ -1611,36 +2507,99 @@ static void cmd_net(const char *args) {
             kputs(net.name);
             kputs(net_admin_up ? ", admin UP" : ", admin DOWN");
             kputs(net.link ? ", link UP" : ", link DOWN");
-            kputs(", IP: brak (brak stacku/DHCP)\n");
+            { char ab[24]; netstack_addr_str(ab, 24);
+              kputs(", IP: "); kputs(ab); kputs("\n"); }
         }
+        { int lt = net_link_type();
+          struct radio_info wlan; drivers_wlan_info(&wlan);
+          struct usb_info usb; drivers_usb_info(&usb);
+          kputs("  aktywne lacze: "); kputs(net_link_name(lt));
+          kputs(" ("); kputs(net_link_iface(lt)); kputs(")");
+          kputs(net_link_override >= 0 ? " [symulacja]" : " [auto]");
+          kputs(" - ikona w pasku miedzy [Dzwiek] a nazwa polaczenia: [");
+          kputs(lt == LINK_NONE ? "Siec: brak/DOWN" :
+                net_link_name(lt));
+          if (net_link_override >= 0 && lt != LINK_NONE) kputs("*");
+          kputs("], klik otwiera Siec\n");
+          kputs("  wlan0: ");
+          kputs(wlan.present ? wlan.name : "brak karty Wi-Fi");
+          kputs(wlan.present ? " (wykryta, brak stacku 802.11 - "
+                               "nieaktywna)\n" : "\n");
+          kputs("  modem USB: ");
+          kputs(usb.present ? usb.name : "brak kontrolera USB");
+          kputs(" (kernel nie enumeruje modemow USB - "
+                "nieaktywny)\n");
+          kputs("  symulacja ikony: net link wifi|usb|lan|off, "
+                "powrot: net link auto\n"); }
         kputs("  lo: UP, 127.0.0.1\n");
-        kputs("  internet: niedostepny (brak stacku TCP/IP)\n");
+        kputs(netstack_configured() ? "  internet: stack TCP/IP aktywny (ping/curl)\n" : "  internet: po DHCP (net dhcp)\n");
         kputs("  ntp: " NTP_SERVER " (UMK Torun)\n");
         kputs("  transport: "); kputs(net_transport_name()); kputs(" (net transport http|https|tor)\n");
-        kputs("Komendy: net status|list|up|down|dhcp|ntp|gui|transport\n");
+        kputs("Komendy: net status|list|up|down|dhcp|dns <ip>|ntp|gui|transport|link auto|lan|wifi|usb|off\n");
         return;
     }
     if (streq(args, "list")) { cmd_ifconfig(); return; }
     if (streq(args, "up")) {
-        net_admin_up = 1;
+        net_admin_up = 1; netstack_set_admin(1);
         kputs("net: eth0 administracyjnie WLACZONY\n");
         return;
     }
     if (streq(args, "down")) {
-        net_admin_up = 0;
+        net_admin_up = 0; netstack_set_admin(0);
         kputs("net: eth0 administracyjnie WYLACZONY\n");
         return;
     }
+    if (starts(args, "dns ")) {
+        if (netstack_set_dns(args + 4)) {
+            kputs("net: serwer DNS ustawiony na ");
+            kputs(args + 4); kputs("\n");
+        } else kputs("net dns: zly adres IP\n");
+        return;
+    }
     if (streq(args, "dhcp")) {
-        kputs("net dhcp: niedostepne - brak stacku UDP/IP, adresu "
-              "nie przydzielono (stub uczciwy)\n");
+        netstack_dhcp();
         return;
     }
     if (streq(args, "ntp")) { cmd_ntp(0); return; }
     if (streq(args, "gui")) { cmd_app_window(2); return; }
+    if (streq(args, "link") || starts(args, "link ") ||
+        streq(args, "simulate") || starts(args, "simulate ")) {
+        const char *v = starts(args, "link") ? args + 4 : args + 8;
+        while (*v == ' ') v++;
+        if (!*v || streq(v, "status")) {
+            kputs("net link: aktywne lacze ");
+            kputs(net_link_name(net_link_type()));
+            kputs(net_link_override >= 0 ? " (symulacja)\n"
+                                         : " (auto)\n");
+            kputs("net link auto|lan|wifi|usb|off - symulacja "
+                  "ikony paska (Wi-Fi/modem USB bez stacku/"
+                  "enumeracji dzialaja tylko jako symulacja)\n");
+            return;
+        }
+        if (streq(v, "auto")) net_link_override = -1;
+        else if (streq(v, "lan") || streq(v, "ethernet"))
+            net_link_override = LINK_LAN;
+        else if (streq(v, "wifi") || streq(v, "wi-fi") ||
+                 streq(v, "wlan")) net_link_override = LINK_WIFI;
+        else if (streq(v, "usb") || streq(v, "modem") ||
+                 streq(v, "usb-modem")) net_link_override = LINK_USB;
+        else if (streq(v, "off") || streq(v, "none") ||
+                 streq(v, "brak")) net_link_override = LINK_NONE;
+        else {
+            kputs("net link: nieznany typ (auto|lan|wifi|usb|off)\n");
+            return;
+        }
+        kputs("net link: ikona paska = [");
+        kputs(net_link_name(net_link_type()));
+        if (net_link_override >= 0 &&
+            net_link_type() != LINK_NONE) kputs("*");
+        kputs(net_link_override >= 0 ? "] (symulacja)\n"
+                                     : "] (auto)\n");
+        return;
+    }
     if (streq(args, "transport")) { net_transport_handle(0); return; }
     if (starts(args, "transport ")) { net_transport_handle(args + 10); return; }
-    kputs("net: nieznana opcja (status|list|up|down|dhcp|ntp|gui|transport)\n");
+    kputs("net: nieznana opcja (status|list|up|down|dhcp|ntp|gui|transport|link)\n");
 }
 
 
@@ -1650,7 +2609,7 @@ static int cmd_window(const char *args) {
         kputs("Okna aplikacji (przyciski: [ _ ] MINIMALIZUJ, "
               "[ [] ] MAKSYMALIZUJ, [ X ] ZAMKNIJ):\n");
         int any = 0;
-        for (int i = 1; i <= 19; i++) if (win_state[i]) {
+        for (int i = 1; i <= 31; i++) if (win_state[i]) {
             any = 1;
             kputs("  "); kputs(app_title(i)); kputs(": ");
             kputs(win_state_name(win_state[i]));
@@ -1673,8 +2632,8 @@ static int cmd_window(const char *args) {
     int which = *p ? app_by_name(p) : app_open;
     if (which <= 0) {
         kputs("window: brak aktywnego okna / nieznana aplikacja "
-              "(dyski|siec|agenci|pliki|snake|bezpieczenstwo|brave|"
-              "zadania|urzadzenia)\n");
+              "(dyski|siec|agenci|pliki|snake|szachy|bezpieczenstwo|brave|"
+              "zadania|urzadzenia|gemini|grok|Muse|chatgpt|protonmail|gimp|vlc|gom|zegar|ustawienia|rufus)\n");
         return 1;
     }
     if (streq(action, "close") || streq(action, "zamknij")) {
@@ -1802,6 +2761,34 @@ int desktop_handle(const char *line) {
     if (streq(line, "disks") || streq(line, "dyski")) {
         cmd_app_window(1); return 1;
     }
+    if (streq(line, "clock") || streq(line, "timezone") ||
+        streq(line, "timedatectl") || streq(line, "zegar") ||
+        streq(line, "strefa")) { cmd_clock(0); return 1; }
+    if (starts(line, "clock ")) { cmd_clock(line + 6); return 1; }
+    if (starts(line, "timezone ")) { cmd_clock(line + 9); return 1; }
+    if (starts(line, "timedatectl ")) {
+        cmd_clock(line + 12); return 1;
+    }
+    if (starts(line, "zegar ")) { cmd_clock(line + 6); return 1; }
+    if (streq(line, "language") || streq(line, "jezyk")) {
+        cmd_language(0); return 1;
+    }
+    if (starts(line, "language ")) { cmd_language(line + 9); return 1; }
+    if (starts(line, "jezyk ")) { cmd_language(line + 6); return 1; }
+    if (streq(line, "keyboard") || streq(line, "klawiatura")) {
+        cmd_keyboard(0); return 1;
+    }
+    if (starts(line, "keyboard ")) { cmd_keyboard(line + 9); return 1; }
+    if (starts(line, "klawiatura ")) {
+        cmd_keyboard(line + 11); return 1;
+    }
+    if (streq(line, "ustawienia") || streq(line, "settings")) {
+        cmd_settings(0); return 1;
+    }
+    if (starts(line, "ustawienia ")) {
+        cmd_settings(line + 11); return 1;
+    }
+    if (starts(line, "settings ")) { cmd_settings(line + 9); return 1; }
     if (streq(line, "ntp") || streq(line, "ntp status")) {
         cmd_ntp(0); return 1;
     }

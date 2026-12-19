@@ -2,7 +2,7 @@
    lista dyskow z INT 13h, ladowanie kernela z dysku (LBA 33)
    pod 0x100000 i skok do wejscia 32-bit kernela.
    Uklad dysku live: LBA0 MBR/stage1, LBA1..32 stage2,
-   LBA33.. kernel, LBA2048 partycja ESP (UEFI). */
+   LBA33.. kernel, LBA4096 partycja ESP (UEFI). */
 .code16
 .section .text
 .global _start

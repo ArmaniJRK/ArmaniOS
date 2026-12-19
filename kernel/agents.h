@@ -37,4 +37,10 @@ int agents_gui_lines(char lines[][72], int max_lines);
    Zwraca 1, jesli filtr poprawny. */
 int agents_gui_set_filter(const char *name);
 
+/* Szachy/samonauka (chess.c): lista agentow, stan i uprawnienie
+   odczyt do gry agent-agent oraz wpis do logu audytu. */
+int agents_chess_list(char names[][24], int max);
+int agents_chess_info(const char *name, int *enabled, int *can_read);
+void agents_chess_audit(const char *name, const char *result);
+
 #endif

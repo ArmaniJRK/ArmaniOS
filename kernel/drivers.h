@@ -9,7 +9,7 @@
    starszej lub rownej wersji jest odrzucana jako duplikat. */
 
 #define KERNEL_NAME "ROBIN"
-#define KERNEL_VERSION "3.4"
+#define KERNEL_VERSION "4.9"
 
 void kputs(const char *s);
 
@@ -59,6 +59,14 @@ void drivers_usb_info(struct usb_info *out);
 /* macchanger: nadpisanie MAC eth0 w rejestrze kernela
    (mac=0 przywraca adres staly karty). Zwraca 1 = OK. */
 int drivers_set_mac(const unsigned char mac[6]);
+/* Warstwa ramkowa NIC (3.7): e1000 TX/RX (x86_64), virtio-net
+   mmio TX/RX (ARM/ARM64), polling. Dla stacku TCP/IP. */
+int drivers_net_hw_init(void);
+int drivers_net_send(const unsigned char *frame, int len);
+int drivers_net_recv(unsigned char *buf, int max); /* 0 = brak ramki */
+unsigned long long drivers_net_ms(void);
+void drivers_net_debug(char *out, int max);
+void drivers_net_stats(unsigned long long *rx, unsigned long long *tx);
 int drivers_mac_permanent(unsigned char mac[6]);
 void drivers_wlan_info(struct radio_info *out);
 unsigned long long drivers_uptime_seconds(void);
@@ -85,8 +93,29 @@ int drivers_disk_read_sector_drive(int drive, unsigned lba,
                                    unsigned char buf[512]);
 int drivers_disk_write_sector_drive(int drive, unsigned lba,
                                     const unsigned char buf[512]);
-/* "2026-12-19 00:53" z RTC, 0 = RTC niedostepny. */
+/* "2026-12-19 00:53" czasu lokalnego w wybranej strefie
+   (RTC/NTP trzymaja UTC, pasek pokazuje czas lokalny),
+   0 = RTC niedostepny. */
 int drivers_datetime_str(char *dst, int max);
+
+/* --- strefa czasowa zegara (4.7) ---
+   Domyslnie Europe/Warsaw. RTC (CMOS/PL031) i NTP daja UTC;
+   czas lokalny = UTC + przesuniecie strefy z regula czasu
+   letniego (DST) dla stref, ktore go maja. Wybor zyje w RAM
+   (live), zmiana: clock/timezone (sudo), GUI Zegar. */
+int drivers_timezone_count(void);
+const char *drivers_timezone_name_at(int i);
+const char *drivers_timezone_name(void);       /* wybrana */
+int drivers_timezone_set(const char *name);    /* 1 = ustawiono */
+int drivers_timezone_offset_minutes(void);     /* biezace, z DST */
+int drivers_timezone_offset_at(int i);         /* dla listy stref */
+const char *drivers_timezone_abbr(void);       /* CET/CEST/UTC... */
+const char *drivers_timezone_abbr_at(int i);
+int drivers_timezone_is_dst(void);
+int drivers_utc_epoch(unsigned *epoch);        /* RTC albo NTP */
+void drivers_set_utc_epoch(unsigned epoch);    /* synchronizacja NTP */
+int drivers_format_epoch(char *dst, int max, unsigned epoch,
+                         int local); /* "YYYY-MM-DD HH:MM:SS" */
 
 #endif
 
@@ -108,6 +137,11 @@ struct sound_info {
 void drivers_sound_info(struct sound_info *out);
 int drivers_sound_set_volume(int volume);   /* -1 = tylko odczyt */
 int drivers_sound_set_mute(int muted);
+/* Dzwiek startowy (4.3): prywatny glos Armaniego z private/
+   (poza publicznym repo), AC97 DMA + poll z petli glownej.
+   Komenda: startup-sound on|off|play|stop|status. */
+void drivers_startup_sound_boot(void);
+void drivers_startup_sound_poll(void);
 /* Raport wykrytego sprzetu i dobranych sterownikow (live/instalator). */
 int drivers_hardware_lines(char lines[][72], int max);
 void drivers_hardware_summary(char *dst, int max);

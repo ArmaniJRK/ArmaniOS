@@ -16,6 +16,7 @@
 #include "users.h"
 #include "getit.h"
 #include "programs.h"
+#include "libs.h"
 
 typedef long long i64;
 typedef unsigned long long u64;
@@ -535,11 +536,12 @@ static struct Val call_named(const char *mod,const char *name,
             char b[128];b[0]=0;
             if(nargs>=1)val_str(args[0],b,sizeof(b));
             if(streq(name,"version"))return vstr(KERNEL_VERSION);
-            if(streq(name,"libs")){
+            if(streq(name,"libs")&&nargs<1){
+                /* biblioteki systemowe (komenda libs) */
                 struct Val l=vlist();
-                for(int i=0;i<agentlib_count()&&list_len[l.idx]<32;i++)
+                for(int i=0;i<libs_count()&&list_len[l.idx]<32;i++)
                     lists[l.idx][list_len[l.idx]++]=
-                        vstr(agentlib_get(i)->name);
+                        vstr(libs_get(i)->name);
                 return l;
             }
             if(streq(name,"help")){
@@ -548,6 +550,160 @@ static struct Val call_named(const char *mod,const char *name,
             if(streq(name,"shell"))return vint(shell_execute(b)?0:1);
             const struct agent_lib *lib=agentlib_find(name);
             if(lib)return vint(shell_cmd_str(lib->base,b));
+        }
+
+        if(streq(mod,"hashlib")&&nargs>=1){
+            char b[256];val_str(args[0],b,sizeof(b));
+            char hex[65];
+            if(streq(name,"sha256")){
+                lib_sha256_hex((const unsigned char*)b,slen(b),hex);
+                return vstr(hex);
+            }
+            if(streq(name,"md5")){
+                lib_md5_hex((const unsigned char*)b,slen(b),hex);
+                return vstr(hex);
+            }
+            if(streq(name,"sha1")){
+                unsigned char d[20];
+                lib_sha1((const unsigned char*)b,slen(b),d);
+                lib_hex(d,20,hex,sizeof(hex));
+                return vstr(hex);
+            }
+            if(streq(name,"sha256_file")){
+                static unsigned char fb[8192];
+                char path[128];
+                if(starts(b,"/mnt/jrk/"))scpy(path,b,sizeof(path));
+                else{scpy(path,"/mnt/jrk/",sizeof(path));
+                     scat(path,b,sizeof(path));}
+                int len=fs_jrk_read_bin(path,fb,sizeof(fb));
+                if(len<0)return vstr("");
+                lib_sha256_hex(fb,len,hex);
+                return vstr(hex);
+            }
+        }
+        if(streq(mod,"base64")&&nargs>=1){
+            char b[256];val_str(args[0],b,sizeof(b));
+            if(streq(name,"b64encode")){
+                char out[384];
+                if(lib_base64_encode((const unsigned char*)b,
+                                     slen(b),out,sizeof(out))<0)
+                    return vstr("");
+                return vstr(out);
+            }
+            if(streq(name,"b64decode")){
+                unsigned char out[256];
+                int n=lib_base64_decode(b,out,sizeof(out)-1);
+                if(n<0)return vstr("");
+                out[n]=0;
+                return vstr((const char*)out);
+            }
+        }
+        if(streq(mod,"sqlite3")){
+            /* libsqlite KV: set/get/delete/count/save/load */
+            char b[128];b[0]=0;
+            if(nargs>=1)val_str(args[0],b,sizeof(b));
+            if(streq(name,"set")&&nargs>=2){
+                char v[128];val_str(args[1],v,sizeof(v));
+                return vint(lib_kv_set(b,v));
+            }
+            if(streq(name,"get")){
+                char v[128];
+                if(lib_kv_get(b,v,sizeof(v)))return vstr(v);
+                return vnone();
+            }
+            if(streq(name,"delete"))return vint(lib_kv_del(b));
+            if(streq(name,"count"))return vint(lib_kv_count());
+            if(streq(name,"save"))
+                return vint(lib_kv_save(b[0]?b:
+                                        "/mnt/jrk/libsqlite.db"));
+            if(streq(name,"load"))
+                return vint(lib_kv_load(b[0]?b:
+                                        "/mnt/jrk/libsqlite.db"));
+        }
+        if(streq(mod,"urllib")&&nargs>=1){
+            char b[192];val_str(args[0],b,sizeof(b));
+            if(streq(name,"get")||streq(name,"urlopen")){
+                static char body[4096];
+                int status=0;
+                int len=starts(b,"https://")
+                    ? lib_ssl_https_get(b,body,sizeof(body),&status)
+                    : lib_net_http_get(b,body,sizeof(body),&status);
+                if(len<0){
+                    kputs("urllib: blad pobrania (siec? net dhcp)\n");
+                    return vstr("");
+                }
+                body[len<4095?len:4095]=0;
+                return vstr(body);
+            }
+        }
+        if(streq(mod,"ssl")){
+            if(streq(name,"version"))return vstr(lib_ssl_version());
+            if(streq(name,"get")&&nargs>=1){
+                char b[192];val_str(args[0],b,sizeof(b));
+                static char body[4096];
+                int status=0;
+                int len=lib_ssl_https_get(b,body,sizeof(body),
+                                          &status);
+                if(len<0)return vstr("");
+                body[len<4095?len:4095]=0;
+                return vstr(body);
+            }
+        }
+        if(streq(mod,"socket")){
+            if(streq(name,"open")&&nargs>=2){
+                char b[128];val_str(args[0],b,sizeof(b));
+                return vint(lib_socket_open(b,(int)args[1].i));
+            }
+            if(streq(name,"send")&&nargs>=1){
+                char b[256];val_str(args[0],b,sizeof(b));
+                return vint(lib_socket_send(
+                    (const unsigned char*)b,slen(b)));
+            }
+            if(streq(name,"recv")){
+                static unsigned char rb[1024];
+                int n=lib_socket_recv(rb,sizeof(rb)-1,2000);
+                if(n<=0)return vstr("");
+                rb[n]=0;
+                return vstr((const char*)rb);
+            }
+            if(streq(name,"close")){lib_socket_close();return vnone();}
+        }
+        if(streq(mod,"xml")&&nargs>=1){
+            char b[256];val_str(args[0],b,sizeof(b));
+            char out[128];
+            if(streq(name,"root")){
+                if(lib_xml_root(b,out,sizeof(out)))return vstr(out);
+                return vstr("");
+            }
+            if(streq(name,"valid"))return vint(lib_xml_valid(b));
+            if(nargs>=2){
+                char tag[64];val_str(args[1],tag,sizeof(tag));
+                if(streq(name,"text")){
+                    if(lib_xml_text(b,tag,out,sizeof(out)))
+                        return vstr(out);
+                    return vstr("");
+                }
+                if(streq(name,"count"))
+                    return vint(lib_xml_count(b,tag));
+            }
+        }
+        if(streq(mod,"image")&&nargs>=1){
+            char b[128];val_str(args[0],b,sizeof(b));
+            if(streq(name,"info")){
+                static unsigned char fb[8192];
+                char path[160];
+                if(starts(b,"/mnt/jrk/"))scpy(path,b,sizeof(path));
+                else{scpy(path,"/mnt/jrk/",sizeof(path));
+                     scat(path,b,sizeof(path));}
+                int len=fs_jrk_read_bin(path,fb,sizeof(fb));
+                if(len<0)return vstr("");
+                struct lib_image_info info;
+                if(!lib_image_parse(fb,len,&info))return vstr("?");
+                char out[64];
+                lib_snprintf(out,sizeof(out),"%s %dx%d",
+                             info.format,info.width,info.height);
+                return vstr(out);
+            }
         }
         if(pip_is_installed(mod)){
             if(streq(name,"__version__")||streq(name,"version"))
@@ -700,6 +856,10 @@ static int exec_stmt(char *line,int idx,int end,int indent,struct Val *ret,int *
                    streq(name,"time")||streq(name,"os")||
                    streq(name,"sys")||streq(name,"json")||
                    streq(name,"string")||streq(name,"armanios")||
+                   streq(name,"hashlib")||streq(name,"base64")||
+                   streq(name,"sqlite3")||streq(name,"urllib")||
+                   streq(name,"socket")||streq(name,"ssl")||
+                   streq(name,"xml")||streq(name,"image")||
                    pip_is_installed(name))
                     var_set(name,vmod(name));
                 else py_err("ModuleNotFoundError",name);
@@ -914,7 +1074,8 @@ static const char *demo_src =
     "    print(i, i*i, math.sqrt(i*i))\n";
 static int cmd_python_repl(void){
     kputs("Python ArmaniOS 1.3 (podzbior, biblioteki: math random "
-          "time os sys json string armanios)\n");
+          "time os sys json string hashlib base64 sqlite3 urllib "
+          "socket ssl xml image armanios)\n");
     kputs("Wpisz kod, 'exit()' konczy REPL.\n");
     py_reset();
     char line[128];
@@ -970,7 +1131,9 @@ int python_handle(const char *line){
         kputs("python - REPL; python -c \"kod\"; python plik.py "
               "(JRK /mnt/jrk lub /home/armani/demo.py)\n");
         kputs("Biblioteki: math random time os sys json string "
-              "armanios (biblioteki agenta: agents lib)\n");
+              "hashlib base64 sqlite3 urllib socket ssl xml image "
+              "armanios (biblioteki agenta: agents lib, systemowe: "
+              "libs list)\n");
         return 1;
     }
     if(starts(line,"python -c ")){

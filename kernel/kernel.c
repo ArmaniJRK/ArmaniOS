@@ -11,6 +11,7 @@
 #include "users.h"
 #include "vfs.h"
 #include "snake.h"
+#include "chess.h"
 #include "fs.h"
 #include "tasks.h"
 #include "python.h"
@@ -29,6 +30,15 @@
 #include "agentlib.h"
 #include "remote.h"
 #include "busybox.h"
+#include "aiapps.h"
+#include "netstack.h"
+#include "tornet.h"
+#include "tordaemon.h"
+#include "libs.h"
+#include "vt.h"
+#include "protonmail.h"
+#include "media.h"
+#include "rufus.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -74,7 +84,7 @@ static void print_info(void) {
     kputs("\n");
     kputs("konsola: serial/UART, pulpit: desktop (ikony aplikacji, monitor po prawej), drzewo folderow w RAM: tree /\n");
     kputs("filesystem: JRK (domyslny, ramdysk /mnt/jrk) + wykrywanie znanych FS (blkid)\n");
-    kputs("zadania: model kooperacyjny (ps/taskmgr); brak stacku TCP/IP\n");
+    kputs("zadania: model kooperacyjny (ps/taskmgr); stack TCP/IP: DHCP/DNS/TCP/HTTP\n");
     kputs("ssh/sshd: sesja loopback (ssh armani@localhost), sshd domyslnie wylaczony\n");
     kputs("crypto: szyfrowanie systemu domyslnie (ChaCha20, JRK), hashcat/john audyt wlasny\n");
     kputs("shell: armash (/bin/armash, domyslny, na wzor bash); Atom: atom\n");
@@ -101,17 +111,19 @@ static void print_help(void) {
     kputs("  busybox --list - applety BusyBox (ls/cat/cp/grep/sed/awk/sh)\n");
     kputs("  menu/start   - menu aplikacji spod logo na pasku (zamiast START)\n");
     kputs("  monitor/top  - monitor zasobow\n");
-    kputs("  ifconfig/iwconfig/nmap/net - narzedzia sieciowe (net help: net)\n");
+    kputs("  ip/ping/ping6/ipv6/curl/wget/tls/tornet - TCP/IP+IPv6, HTTPS TLS 1.3, Tor SOCKS5\n");
     kputs("  testdisk/gparted/disks - dyski GUI w stylu Acronis Disk Director (disks -help)\n");
     kputs("  programy/sklep - GUI listy programow getit i python-pip; pip list|install\n");
     kputs("  ntp - serwer czasu UMK Torun (ntp.zegar.umk.pl); taskbar - pasek samoukrywajacy\n");
     kputs("  ls/cd/pwd/tree/cat - drzewo folderow w RAM (tree /)\n");
     kputs("  which <prog>, echo $PATH - sciezka programow /bin:/usr/bin\n");
     kputs("  pliki - menedzer plikow GUI; snake - gra Snake\n");
+    kputs("  szachy/chess - szachy terminal+GUI, agenci graja i ucza sie (szachy -help)\n");
     kputs("  blkid/fs list - systemy plikow; mkfs.jrk/fsck.jrk/mount - JRK\n");
-    kputs("  brave [adres] - przegladarka GUI (strony lokalne)\n");
+    kputs("  brave [adres] - przegladarka GUI (lokalne, http/https, .onion przez Tor)\n");
     kputs("  ps/kill/taskmgr - menedzer zadan GUI z opcja [Kill proces]; devmgr - urzadzenia\n");
     kputs("  net transport http|https|tor - transport sieciowy\n");
+    kputs("  sudo tor start|stop, tor status|catalog|circuit - daemon Tor (SOCKS5 127.0.0.1:9050)\n");
     kputs("  python [-c kod|plik.py] - natywny Python (biblioteki math/os/sys/json/armanios)\n");
     kputs("  window close|minimize|maximize|restore - przyciski okien [X][_][[]]\n");
     kputs("  aircrack-ng/ettercap/wifite - audyt wlasnej sieci (obrona)\n");
@@ -127,8 +139,14 @@ static void print_help(void) {
     kputs("  ./skrypt.sh / skrypt.sh - skrypty .sh jako program shella (shebang #!/bin/armash)\n");
     kputs("  agents providers - dostawcy agentow AI do wyboru (OpenAI/Claude/Gemini/...)\n");
     kputs("  bluetoothctl/iw/iwconfig/ifconfig - Bluetooth, Wi-Fi, Ethernet\n");
+    kputs("  gemini/grok/claude/chatgpt - aplikacje AI GUI (login/login-google/register/chat)\n");
+    kputs("  pendrive list|mount|install INSTALUJ - pendrive USB i instalacja systemu\n");
+    kputs("  protonmail - Proton Mail GUI (skrzynka, czytanie, pisanie, sesja lokalna)\n");
+    kputs("  gimp/vlc/gom - edytor grafiki, odtwarzacz wideo i audio GUI; codecs - rejestr kodekow\n");
+    kputs("  rufus/armanirufus - bootowalny nosnik USB GUI (MBR/GPT, BIOS/UEFI, sudo write ZAPISZ)\n");
     kputs("  remmina/putty - zdalny pulpit i SSH GUI; usb-modeswitch/macchanger/adb\n");
     kputs("  sound/alsamixer/aplay - dzwiek AC97/HDA/PC speaker; hardware - wykryty sprzet\n");
+    kputs("  startup-sound on|off|play|status - glos Armaniego przy starcie (domyslnie wlaczony)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
     kputs("  halt         - zatrzymaj CPU\n");
@@ -152,7 +170,13 @@ int shell_execute_raw(const char *line) {
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;
+    if (chess_handle(line)) return 1;
     if (users_handle(line)) return 1;
+    if (netstack_handle(line)) return 1;
+    if (tordaemon_handle(line)) return 1;
+    if (tornet_handle(line)) return 1;
+    if (libs_handle(line)) return 1;
+    if (vt_handle(line)) return 1;
     if (streq(line, "help")) { print_help(); return 1; }
     if (streq(line, "info")) { print_info(); return 1; }
     if (starts(line, "echo ")) { kputs(line + 5); kputs("\n"); return 1; }
@@ -171,6 +195,10 @@ int shell_execute_raw(const char *line) {
     if (editor_handle(line)) return 1;
     if (atom_handle(line)) return 1;
     if (input_handle(line)) return 1;
+    if (aiapps_handle(line)) return 1;
+    if (protonmail_handle(line)) return 1;
+    if (media_handle(line)) return 1;
+    if (rufus_handle(line)) return 1;
     if (win32_handle(line)) return 1;
     if (exe_handle(line)) return 1;
     if (installer_handle(line)) return 1;
@@ -214,6 +242,7 @@ void kernel_main(void) {
         if (!in) kputs("input: brak PS/2 na tej architekturze - wejscie tylko serial\n");
     }
     drivers_init();
+    drivers_startup_sound_boot();  /* glos Armaniego przy starcie */
     desktop_boot_splash();  /* logo + pasek postepu */
     agents_init();
     security_init();
@@ -233,6 +262,7 @@ void kernel_main(void) {
             int c = serial_poll();
             if (c < 0) c = input_poll_char();
             if (c < 0) {
+                drivers_startup_sound_poll();
                 int mx, my;
                 if (input_mouse_click(&mx, &my))
                     desktop_mouse_click(mx, my);

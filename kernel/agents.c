@@ -298,6 +298,17 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "agents perm") || starts(line, "agents exec") ||
         starts(line, "agents provider ") ||
         starts(line, "agents apikey") ||
+        starts(line, "vt apikey") ||
+        starts(line, "virustotal-cli apikey") ||
+        starts(line, "protonmail login") ||
+        starts(line, "proton login") ||
+        starts(line, "protonmail logout") ||
+        starts(line, "proton logout") ||
+        starts(line, "protonmail send") ||
+        starts(line, "proton send") ||
+        starts(line, "protonmail wyslij") ||
+        starts(line, "vt upload") ||
+        starts(line, "virustotal-cli upload") ||
         starts(line, "@agent") ||
         streq(line, "su") || starts(line, "su ") ||
         streq(line, "sudo") || starts(line, "sudo ") ||
@@ -310,13 +321,30 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "putty connect") ||
         starts(line, "putty load") ||
         streq(line, "ssh") || starts(line, "ssh ") ||
-        streq(line, "snake"))
+        streq(line, "snake") ||
+        streq(line, "szachy") || streq(line, "chess") ||
+        streq(line, "agents learn reset") ||
+        starts(line, "timezone set") ||
+        starts(line, "clock set") ||
+        starts(line, "timedatectl set") ||
+        starts(line, "zegar set") ||
+        starts(line, "language set") ||
+        starts(line, "jezyk set") ||
+        starts(line, "keyboard set") ||
+        starts(line, "klawiatura set") ||
+        starts(line, "ustawienia jezyk ") ||
+        starts(line, "settings language "))
         return 0;  /* zarzadzanie agentami, konta, gra: tylko czlowiek */
     if (streq(line, "halt") || streq(line, "reboot"))
         return PERM_POWER;
     if (starts(line, "security") || starts(line, "update") ||
         starts(line, "sshd") || starts(line, "ssh-keygen") ||
         starts(line, "hashcat") || starts(line, "john") ||
+        streq(line, "vt") || starts(line, "vt ") ||
+        streq(line, "virustotal-cli") ||
+        starts(line, "virustotal-cli ") ||
+        starts(line, "protonmail") || starts(line, "proton ") ||
+        streq(line, "proton") ||
         starts(line, "crypto") ||
         starts(line, "ssh-copy-id"))
         return PERM_SECURITY;
@@ -325,10 +353,29 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "apt install") || starts(line, "apt remove") ||
         starts(line, "apt upgrade"))
         return PERM_GETIT;
+    /* daemon Tor: start/stop/upstream tylko czlowiek sudo
+       (agent odrzucany takze w tordaemon.c) */
+    if (starts(line, "tor start") || starts(line, "tor stop") ||
+        starts(line, "tor restart") || starts(line, "tor upstream") ||
+        starts(line, "tordaemon start") || starts(line, "tordaemon stop") ||
+        starts(line, "tordaemon restart") ||
+        starts(line, "tordaemon upstream"))
+        return PERM_SECURITY;
+    if (starts(line, "ping ") || starts(line, "ping6 ") ||
+        starts(line, "curl ") || starts(line, "wget ") ||
+        starts(line, "nslookup ") || starts(line, "host ") ||
+        starts(line, "dig ") || starts(line, "tls ") ||
+        starts(line, "tornet ") || starts(line, "tor ") ||
+        starts(line, "tordaemon ") ||
+        streq(line, "ipv6") || starts(line, "ipv6 ") ||
+        starts(line, "brave http") || starts(line, "brave https") ||
+        streq(line, "dhclient") || streq(line, "udhcpc"))
+        return PERM_NET;
     if (streq(line, "net up") || streq(line, "net down") ||
-        streq(line, "net dhcp") || starts(line, "net transport ") ||
+        streq(line, "net dhcp") || starts(line, "net dns ") || starts(line, "net transport ") ||
         streq(line, "nmcli up") || streq(line, "nmcli down") ||
-        streq(line, "nmcli dhcp") || starts(line, "nmcli transport "))
+        streq(line, "nmcli dhcp") || starts(line, "nmcli transport ") ||
+        starts(line, "net link ") || starts(line, "nmcli link "))
         return PERM_NET;
     if (starts(line, "aircrack-ng password") ||
         starts(line, "ettercap password") ||
@@ -813,6 +860,7 @@ static void agents_help(void) {
     kputs("agents apikey <dostawca> [clear] - klucz API bez echa, "
           "tylko RAM (root/sudo)\n");
     kputs("agents ask <pytanie>    - zapytaj dostawce (stub: brak TCP/IP)\n");
+    kputs("agents learn status|raport|reset - samonauka agentow (szachy, wagi TD)\n");
 }
 
 /* Walidacja komendy agenta: metaznaki shella i znaki sterujace
@@ -910,13 +958,17 @@ static int agents_builtin_run(const char *name) {
             kputs(pr->name); kputs(" / ");
             kputs(provider_model(pr)); kputs("\n");
         }
-        kputs("  NIE wyslano: brak stacku TCP/IP, prawdziwe API "
-              "niedostepne (stub uczciwy).\n");
+        kputs("  NIE wyslano: API dostawcy wymaga HTTPS/TLS "
+              "(stack TCP/IP jest, TLS to kolejny etap).\n");
     } else if (streq(name, "administrator")) {
         agent_exec(a, "security status");
+        /* analiza probki VirusTotal: ma uprawnienie security */
+        agent_exec(a, "vt file probka-test.txt");
     } else if (streq(name, "obserwator")) {
         agent_exec(a, "info");
         agent_exec(a, "getit install calc"); /* odmowa: brak getit */
+        /* odmowa: analiza probek vt wymaga uprawnienia security */
+        agent_exec(a, "vt file probka-test.txt");
     } else if (streq(name, "instalacyjny")) {
         agent_exec(a, "installer summary");
         kputs("agent instalacyjny: instalacja wymaga potwierdzenia "
@@ -1180,8 +1232,8 @@ int agents_handle(const char *line) {
             kputs("  brak klucza API (sudo agents apikey ");
             kputs(pr->id); kputs(")\n");
         }
-        kputs("  NIE wyslano: kernel nie ma stacku TCP/IP, wiec "
-              "prawdziwe wywolanie API jest niedostepne (stub "
+        kputs("  NIE wyslano: API wymaga HTTPS/TLS (stack TCP/IP "
+              "jest, TLS to kolejny etap; stub "
               "uczciwy, bez udawanej odpowiedzi).\n");
         kputs("  Dziala: agent serial (@agent <komenda>) i lokalny "
               "(agent local raport).\n");
@@ -1314,7 +1366,8 @@ int agents_handle(const char *line) {
             return 1;
         }
         if (streq(ag->kind, "network")) {
-            kputs("agent network: brak sieci (stub), nie wykonuje\n");
+            kputs("agent network: transport sieciowy agenta nie jest "
+                  "jeszcze wpiety w stack (stub), nie wykonuje\n");
             return 1;
         }
         agent_exec(ag, cmd);
@@ -1350,9 +1403,9 @@ int agents_handle(const char *line) {
             return 1;
         }
         if (streq(ag->kind, "network") && enable) {
-            audit("czlowiek", ROLE_ADMIN, line, "stub: brak sieci");
-            kputs("agent network: brak sieci w ArmaniOS - interfejs "
-                  "zarezerwowany, nie wlaczam (stub)\n");
+            audit("czlowiek", ROLE_ADMIN, line, "stub: transport agenta");
+            kputs("agent network: stack TCP/IP jest, ale transport "
+                  "agenta nie jest wpiety - nie wlaczam (stub)\n");
             return 1;
         }
         if (enable) {
@@ -1451,4 +1504,24 @@ void agents_init(void) {
           "wylaczony domyslnie; lista: agents builtin; GUI: agents gui\n");
     audit("kernel", ROLE_ADMIN, "agents_init", "OK");
     (void)kputnum;
+}
+
+/* ================= szachy / samonauka (chess.c) ================= */
+int agents_chess_list(char names[][24], int max) {
+    int n = 0;
+    for (int i = 0; i < MAX_AGENTS && n < max; i++)
+        if (agents[i].used) scpy(names[n++], agents[i].name, 24);
+    return n;
+}
+int agents_chess_info(const char *name, int *enabled, int *can_read) {
+    struct agent *ag = find_agent(name);
+    if (!ag) return 0;
+    *enabled = ag->enabled;
+    /* gra agent-agent przez uprawnienia: wlaczony + odczyt */
+    *can_read = (ag->perms & PERM_READ) != 0;
+    return 1;
+}
+void agents_chess_audit(const char *name, const char *result) {
+    struct agent *ag = find_agent(name);
+    audit(name, ag ? ag->role : ROLE_ADMIN, "szachy", result);
 }

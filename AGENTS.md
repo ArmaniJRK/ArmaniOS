@@ -34,7 +34,7 @@ w `kernel/help.c`, wołane przed bramką uprawnień.
   na etap. Sterowniki i pakiety: newest-wins, bez dublowania.
 - Budowanie bez ostrzeżeń na x86_64, ARM i ARM64 (`make`),
   testy w QEMU na trzech architekturach przed commitem.
-- Uczciwie raportować ograniczenia (brak stacku TCP/IP,
+- Uczciwie raportować ograniczenia (brak TLS/HTTPS,
   stan w RAM, QEMU only) — nie udawać działających funkcji.
 - Nic nie pushować bez polecenia Armaniego; commity lokalne.
 
@@ -45,3 +45,14 @@ w `kernel/help.c`, wołane przed bramką uprawnień.
 - `README.md` utrzymujemy jako **całość**: przy zmianie
   aktualizujemy właściwą sekcję tematyczną, nie dopisujemy
   osobnej sekcji co commit.
+
+## CHANGELOG i README
+
+Zasada Armaniego: **do repo dodajemy plik `CHANGELOG.md`
+ze wszystkimi zmianami od początku i dopisujemy wpis
+po każdym commicie** (na górze pliku, z datą, wersją
+kernela ROBIN i hashem commita, gdy znany). **Plik
+`README.md` zawsze tworzymy od nowa, uwzględniając
+system jako całość** — tematycznie, z aktualną wersją
+i ograniczeniami, bez dopisywania osobnej sekcji
+co commit.

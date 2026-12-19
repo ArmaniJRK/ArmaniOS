@@ -354,14 +354,16 @@ static void transport_status(void){
  if(transport==0)
   kputs("  HTTP: jawny, port 80 - nieszyfrowany (niezalecany)\n");
  else if(transport==1)
-  kputs("  HTTPS: TLS, port 443 - szyfrowany (domyslny)\n");
+  kputs("  HTTPS: TLS 1.3, port 443 - szyfrowany (domyslny, "
+        "certyfikat niezweryfikowany: brak CA)\n");
  else{
-  kputs("  Tor: tryb prywatny, obwod guard -> middle -> exit\n");
-  kputs("  obwod Tor: NIEUSTANOWIONY (brak stacku TCP/IP)\n");
+  kputs("  Tor: tryb prywatny przez biblioteke tornet (SOCKS5)\n");
+  kputs("  obwod guard->middle->exit buduje demon Tor; "
+        "stan: tornet circuit\n");
  }
- kputs("  polaczenie: niedostepne - brak stacku TCP/IP, transportu "
-       "nie udaje (konfiguracja prawdziwa)\n");
- kputs("  uzywa go: brave, net, ntp (po dodaniu stacku)\n");
+ kputs("  polaczenie: HTTP i HTTPS (TLS 1.3) na stacku TCP/IP; "
+       "Tor przez SOCKS5 demona\n");
+ kputs("  uzywa go: brave (https/.onion), curl --tor, tornet\n");
 }
 int net_transport_handle(const char*args){
  if(!args||!args[0]||streq(args,"status")){transport_status();return 1;}

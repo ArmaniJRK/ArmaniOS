@@ -156,7 +156,8 @@ struct package {
 static void cmd_kali(const char *args) {
     (void)args;
     kputs("Pakiet z repozytorium Kali Linux (zrodlo kali w getit "
-          "sources). Pobieranie niedostepne: brak stacku TCP/IP, "
+          "sources). Pobieranie pakietow nie jest jeszcze wpiete "
+          "w stack TCP/IP (HTTP dziala: curl), "
           "pakiet jest wpisem indeksu, nie pobrana zawartoscia.\n");
 }
 
@@ -322,7 +323,8 @@ static void getit_help(void) {
     kputs("  getit install <plik.deb> - instalator .deb (sudo)\n");
     kputs("  apt = alias getit (apt install ./plik.deb)\n");
     kputs("  dpkg -i/-l/-r/--info/--example - pakiety .deb\n");
-    kputs("Uwaga: brak sieci i dysku - repozytorium jest wbudowane\n");
+    kputs("Uwaga: repozytorium jest wbudowane w kernel; pobieranie\n");
+    kputs("pakietow przez stack TCP/IP to kolejny etap.\n");
     kputs("w kernel, a zainstalowane pakiety trzymane sa w RAM\n");
     kputs("i znikaja po reboot.\n");
 }

@@ -132,8 +132,14 @@ static const char *bin_programs[] = {
     "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib",
     "security", "update", "desktop", "gui", "monitor", "top",
     "ifconfig", "iwconfig", "nmap", "net", "nmcli",
+    "ip", "ping", "ping6", "ipv6", "nslookup", "host", "dig",
+    "curl", "wget", "tls", "tornet", "tor", "tordaemon",
+    "dhclient", "udhcpc", "netstat", "ss", "firewall", "iptables",
     "testdisk", "gparted", "disks", "ntp", "taskbar", "logo", "menu", "start",
-    "pliki", "files", "snake", "terminal",
+    "clock", "timezone", "timedatectl", "zegar",
+    "language", "jezyk", "keyboard", "klawiatura",
+    "ustawienia", "settings",
+    "pliki", "files", "snake", "szachy", "chess", "terminal",
     "blkid", "fs", "mkfs.jrk", "fsck.jrk", "mount", "umount",
     "zapisz", "touch", "mkdir", "rm", "brave", "przegladarka",
     "ps", "kill", "taskmgr", "devmgr", "urzadzenia", "menedzer-zadan",
@@ -150,9 +156,13 @@ static const char *bin_programs[] = {
     "win32", "dos", "dosbox-stub", "przyklad-win32",
     "remmina", "putty", "usb-modeswitch", "usbmodeswitch",
     "macchanger", "adb",
-    "sound", "alsamixer", "aplay", "speaker-test",
+    "sound", "alsamixer", "aplay", "speaker-test", "startup-sound",
     "hardware", "sprzet", "lshw", "mikser", "dzwiek",
-    "busybox", "uname",
+    "libs", "sha256sum", "md5sum", "vt", "virustotal-cli",
+    "busybox", "uname", "gemini", "grok", "Muse", "chatgpt", "pendrive",
+    "protonmail", "proton",
+    "gimp", "vlc", "gom", "gom-audio", "gomaudio", "codecs", "kodeki",
+    "rufus", "armanirufus",
     "halt", "reboot",
 };
 #define NBIN (int)(sizeof(bin_programs) / sizeof(bin_programs[0]))
@@ -239,7 +249,39 @@ static int is_admin_command(const char *line) {
         starts(line, "devmgr disable") || starts(line, "devmgr enable") ||
         starts(line, "devmgr inf ") || starts(line, "devmgr rescan") ||
         starts(line, "net transport http") || starts(line, "net transport https") ||
-        starts(line, "net transport tor")) return 1;
+        starts(line, "net transport tor") ||
+        starts(line, "tornet proxy ") ||
+        starts(line, "tor proxy ") ||
+        starts(line, "tor start") || starts(line, "tor stop") ||
+        starts(line, "tor restart") ||
+        starts(line, "tor upstream ") ||
+        starts(line, "tordaemon start") ||
+        starts(line, "tordaemon stop") ||
+        starts(line, "tordaemon restart") ||
+        starts(line, "tordaemon upstream ")) return 1;
+    if (starts(line, "pendrive install") ||
+        starts(line, "pendrive instaluj")) return 1;
+    if (starts(line, "rufus write") || starts(line, "rufus start") ||
+        starts(line, "rufus zapisz") ||
+        starts(line, "armanirufus write") ||
+        starts(line, "armanirufus start") ||
+        starts(line, "armanirufus zapisz")) return 1;
+    if (starts(line, "timezone set") ||
+        starts(line, "timezone set-timezone") ||
+        starts(line, "clock set") ||
+        starts(line, "clock set-timezone") ||
+        starts(line, "clock timezone ") ||
+        starts(line, "timedatectl set-timezone") ||
+        starts(line, "timedatectl set ") ||
+        starts(line, "zegar set")) return 1;
+    if (starts(line, "language set") ||
+        starts(line, "jezyk set") ||
+        starts(line, "keyboard set") ||
+        starts(line, "klawiatura set") ||
+        starts(line, "ustawienia jezyk ") ||
+        starts(line, "ustawienia keyboard ") ||
+        starts(line, "settings language ") ||
+        starts(line, "settings keyboard ")) return 1;
     if (starts(line, "installer run") ||
         starts(line, "instalator run")) return 1;
     /* instalacja .exe: sudo + potwierdzenie INSTALUJ */

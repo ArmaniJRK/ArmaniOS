@@ -7,6 +7,8 @@
 #include "arch.h"
 #include "desktop.h"
 #include "crypto.h"
+#include "netstack.h"
+#include "tornet.h"
 
 typedef unsigned int u32; typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -479,8 +481,10 @@ void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed)){
 }
 
 /* ---------- Brave (GUI, strony lokalne) ---------- */
-static char brave_url[64]="brave://welcome";
+static char brave_url[128]="brave://welcome";
 static int brave_tabs=1;
+static char brave_page[4096];   /* cialo strony http (RAM) */
+static int brave_status;
 const char *brave_current_url(void){return brave_url;}
 int brave_tab_count(void){return brave_tabs;}
 int brave_gui_lines(char lines[][72],int max){
@@ -493,7 +497,7 @@ int brave_gui_lines(char lines[][72],int max){
     scpy(lines[i],"< > (odswiez) [Shields] ",72);scat(lines[i],brave_url,72);i++;
     scpy(lines[i],"Ikony: [Shields] [Rewards] [VPN] [menu]  Transport: ",72);
     scat(lines[i],net_transport_name(),72);
-    scat(lines[i],net_transport_is_tor()?" (Tor, obwod nieustanowiony)":"",72);i++;
+    scat(lines[i],net_transport_is_tor()?" (Tor przez tornet SOCKS5)":"",72);i++;
     if(streq(brave_url,"brave://welcome")||streq(brave_url,"about:armanios")){
         scpy(lines[i++],"        [pomaranczowa glowa lwa Brave]",72);
         scpy(lines[i++],"        Privacy. By Default.",72);
@@ -501,14 +505,27 @@ int brave_gui_lines(char lines[][72],int max){
         scpy(lines[i++],"Brave as default and browse. Privately.",72);
         scpy(lines[i++],"        [ Set Brave as default browser ]",72);
         scpy(lines[i++],"        Skip",72);
-        scpy(lines[i++],"Strony lokalne: brave://welcome, about:armanios,",72);
-        scpy(lines[i++],"file:///etc/os-release (brak sieci: brak stacku TCP/IP)",72);
+        scpy(lines[i++],"Strony: brave://welcome, about:armanios, http/https,",72);
+        scpy(lines[i++],"file:///etc/os-release, http://host/ (stack TCP/IP)",72);
     }else if(starts(brave_url,"file://")){
         scpy(lines[i],"Plik lokalny: ",72);scat(lines[i],brave_url+7,72);i++;
         scpy(lines[i++],"(tresc: cat <plik> w terminalu)",72);
+    }else if(starts(brave_url,"http://")||starts(brave_url,"https://")){
+        scpy(lines[i],"HTTP ",72);
+        { char nb[12]; num(nb,(u64)brave_status); scat(lines[i],nb,72); }
+        scat(lines[i],starts(brave_url,"https://")?" (TLS 1.3, cert. niezweryfikowany)":" (stack TCP/IP)",72); i++;
+        /* pierwsze linie ciala strony */
+        const char *p=brave_page;
+        while(*p&&i<max-1){
+            int n=0; lines[i][0]=0;
+            while(p[n]&&p[n]!='\n'&&n<70)n++;
+            for(int k=0;k<n;k++)lines[i][k]=p[k]=='\r'?' ':p[k];
+            lines[i][n]=0; i++;
+            p+=n; if(*p=='\n')p++;
+        }
     }else{
-        scpy(lines[i++],"Brak sieci: brak stacku TCP/IP, strony http/https",72);
-        scpy(lines[i++],"niedostepne (uczciwie, bez udawania internetu).",72);
+        scpy(lines[i++],"Adresy: http://, https:// (TLS 1.3), .onion (Tor)",72);
+        scpy(lines[i++],"Strony lokalne: brave://welcome, file:///etc/os-release",72);
     }
     scpy(lines[i++],"Komendy: brave <adres>, brave tab, brave gui",72);
     return i<max?i:max;
@@ -517,9 +534,36 @@ static int cmd_brave(const char *args){
     if(args&&streq(args,"tab")){brave_tabs++;kputs("brave: nowa zakladka\n");}
     else if(args&&args[0]&&!streq(args,"gui")){
         scpy(brave_url,args,sizeof(brave_url));
-        if(starts(args,"http://")||starts(args,"https://"))
-            kputs("brave: brak sieci (brak stacku TCP/IP) - strony "
-                  "lokalne: brave://welcome, file:///etc/os-release\n");
+        if(starts(args,"http://")||starts(args,"https://")){
+            brave_status=0; brave_page[0]=0;
+            int https=starts(args,"https://");
+            /* .onion albo transport tor: przez biblioteke tornet */
+            int onion=0;
+            for(int i=0;args[i];i++)
+                if(starts(args+i,".onion/")||starts(args+i,".onion:")||
+                   (starts(args+i,".onion")&&!args[i+6]))onion=1;
+            int via_tor=onion||net_transport_is_tor();
+            int n=via_tor
+                ?(https?tornet_https_get(args,brave_page,
+                                         (int)sizeof(brave_page),
+                                         &brave_status)
+                       :tornet_http_get(args,brave_page,
+                                        (int)sizeof(brave_page),
+                                        &brave_status))
+                :(https?netstack_https_get(args,brave_page,
+                                           (int)sizeof(brave_page),
+                                           &brave_status)
+                       :netstack_http_get(args,brave_page,
+                                          (int)sizeof(brave_page),
+                                          &brave_status));
+            if(n<0)kputs(via_tor
+                ?"brave: nie udalo sie pobrac przez Tor "
+                 "(demon Tor SOCKS5? tornet circuit)\n"
+                :"brave: nie udalo sie pobrac strony "
+                 "(DNS/TCP/TLS/timeout)\n");
+            else if(via_tor)
+                kputs("brave: pobrano przez Tor (tornet SOCKS5)\n");
+        }
     }
     desktop_open_app(7);
     char lines[16][72];int n=brave_gui_lines(lines,16);

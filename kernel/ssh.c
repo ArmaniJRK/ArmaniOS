@@ -160,7 +160,7 @@ static int cmd_sshd(const char *arg) {
         if (!host_key_ready) gen_host_key();
         sshd_running = 1;
         kputs("sshd: start, nasluch port 22 (loopback/serial, "
-              "brak sieci TCP/IP)\n");
+              "stack TCP/IP jest, SSH na drucie to kolejny etap)\n");
         kputs("sshd: fingerprint klucza hosta ");
         kputs(host_fingerprint);
         kputs("\n");
@@ -303,7 +303,8 @@ static int cmd_ssh(const char *arg) {
         kputs("uzycie: ssh [user@]host [komenda]\n");
         kputs("  dziala: ssh armani@localhost [komenda] "
               "(transport loopback)\n");
-        kputs("  hosty zewnetrzne: brak sieci TCP/IP - niedostepne\n");
+        kputs("  hosty zewnetrzne: stack TCP/IP jest, ale protokolu "
+              "SSH na drucie jeszcze nie ma\n");
         return 1;
     }
     /* parsowanie: [user@]host [komenda...] */
@@ -331,9 +332,9 @@ static int cmd_ssh(const char *arg) {
         kputs("ssh: connect to host ");
         kputs(host);
         kputs(" port 22: Network is unreachable\n");
-        kputs("(brak stacku TCP/IP - dziala tylko ssh "
+        kputs("(SSH na drucie to kolejny etap - dziala tylko ssh "
               "user@localhost przez loopback)\n");
-        security_event("ssh: proba polaczenia zewnetrznego (brak sieci)");
+        security_event("ssh: proba polaczenia zewnetrznego (brak SSH na drucie)");
         return 1;
     }
     if (!users_exists(user)) {
@@ -416,7 +417,7 @@ int ssh_cat_file(const char *path) {
         kputs("# sshd_config ArmaniOS (RAM) - zalazek, nie OpenSSH\n");
         kputs("Port 22\n");
         kputs("ListenAddress 127.0.0.1\n");
-        kputs("# transport: loopback/serial, brak stacku TCP/IP\n");
+        kputs("# transport: loopback/serial; SSH na drucie: kolejny etap\n");
         kputs("PasswordAuthentication yes\n");
         kputs("PubkeyAuthentication yes\n");
         kputs("PermitRootLogin yes\n");

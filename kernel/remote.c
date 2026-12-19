@@ -217,10 +217,11 @@ static void connect_profile(const char *tool, struct profile *p) {
         return;
     }
     kputs(tool); kputs(": polaczenie "); kputs(p->proto);
-    kputs(" niedostepne - kernel nie ma stacku TCP/IP, adresu IP "
-          "ani routingu (profil zapisany, nic nie udaje polaczenia)\n");
+    kputs(" niedostepne - stack TCP/IP jest (dhclient), ale "
+          "protokol tego polaczenia nie jest jeszcze wpiety "
+          "(profil zapisany, nic nie udaje polaczenia)\n");
     security_event("remmina/putty: odmowa polaczenia sieciowego "
-                   "(brak stacku TCP/IP)");
+                   "(protokol nie wpiety w stack)");
 }
 
 static int cmd_remmina(const char *args) {
@@ -345,9 +346,9 @@ static int cmd_putty(const char *args) {
     if (streq(sub, "telnet")) {
         token(args, 1, a, sizeof(a));
         kputs("putty telnet "); kputs(a[0] ? a : "<host>");
-        kputs(": niedostepne - brak stacku TCP/IP (telnet wymaga "
-              "polaczenia TCP/23, kernel go nie ma)\n");
-        security_event("putty: odmowa telnet (brak stacku TCP/IP)");
+        kputs(": stack TCP/IP jest, ale klient telnet nie jest "
+              "jeszcze wpiety (kolejny etap)\n");
+        security_event("putty: odmowa telnet (klient nie wpiety)");
         return 1;
     }
     if (streq(sub, "serial")) {
@@ -585,7 +586,7 @@ static int cmd_adb(const char *args) {
     if (streq(sub, "connect")) {
         token(args, 1, a, sizeof(a));
         kputs("adb connect "); kputs(a[0] ? a : "<host:port>");
-        kputs(": niedostepne - brak stacku TCP/IP\n");
+        kputs(": niedostepne - adb po sieci nie jest wpiete w stack\n");
         return 1;
     }
     if (streq(sub, "shell") || streq(sub, "install") ||

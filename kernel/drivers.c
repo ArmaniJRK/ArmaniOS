@@ -15,6 +15,22 @@
 #include "arch.h"
 #include "input.h"
 #include "bootinfo.h"
+/* Prywatny dzwiek startowy (glos Armaniego): private/ jest w
+   .gitignore, wiec asset nie trafia do publicznego repo. Bez
+   pliku kernel buduje sie normalnie i raportuje jego brak. */
+#if defined(__has_include)
+# if __has_include("../private/startup_voice.h")
+#  include "../private/startup_voice.h"
+#  define STARTUP_VOICE_PRESENT 1
+# endif
+#endif
+#ifndef STARTUP_VOICE_PRESENT
+# define STARTUP_VOICE_PRESENT 0
+# define STARTUP_VOICE_RATE 22050
+# define STARTUP_VOICE_SAMPLES 0
+static const unsigned char startup_voice_adpcm[1]
+    __attribute__((unused)) = {0};
+#endif
 
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -626,8 +642,8 @@ static int probe_ata(char *detail, int max) {
     return 1;
 }
 /* --- Karta sieciowa: wykrycie PCI + MAC (e1000/rtl8139/virtio) ---
-   Brak stacku TCP/IP: inicjalizacja ogranicza sie do odczytu MAC
-   i statusu linku. Zadnych pakietow nie wysylamy. */
+   TX/RX ramek e1000/virtio-net na koncu pliku (3.7), stack
+   TCP/IP w kernel/netstack.c. */
 static struct net_info g_net;
 static int probe_net(char *detail, int max) {
     g_net.present = 0; g_net.link = 0; g_net.mac_valid = 0;
@@ -671,7 +687,7 @@ static int probe_net(char *detail, int max) {
         scat(detail, g_net.name, max);
         scat(detail, g_net.mac_valid ? ", MAC odczytany" : ", MAC nieodczytany", max);
         scat(detail, g_net.link ? ", link UP" : ", link DOWN/nieznany", max);
-        scat(detail, " (brak stacku TCP/IP)", max);
+        scat(detail, " (TX/RX ramek: stack TCP/IP)", max);
         return 1;
     }
     scpy(detail, "brak karty sieciowej na PCI", max);
@@ -916,7 +932,7 @@ static int probe_ne2000(char *detail, int max) {
         struct pci_dev *p = &pci_devs[i];
         if (p->vendor == 0x10EC && p->device == 0x8029) {
             scpy(detail, "NE2000 PCI (Realtek RTL8029 10ec:8029, "
-                         "wykrycie; TX/RX: brak stacku)", max);
+                         "wykrycie; TX/RX NE2000: kolejny etap)", max);
             return 1;
         }
     }
@@ -924,7 +940,7 @@ static int probe_ne2000(char *detail, int max) {
     u8 cr = inb(0x300);
     if (cr != 0xFF && (cr & 0x38) == 0x20) {
         scpy(detail, "NE2000 ISA 0x300 (sygnatura CR, wykrycie; "
-                     "TX/RX: brak stacku)", max);
+                     "TX/RX NE2000: kolejny etap)", max);
         return 1;
     }
     scpy(detail, "brak NE2000 PCI/ISA 0x300", max);
@@ -1150,7 +1166,7 @@ static int probe_net(char *detail, int max) {
         g_net.mac_valid = 1;
         g_net.link = 1;
         scpy(detail, "virtio-net (mmio), MAC odczytany, link UP "
-                     "(brak stacku TCP/IP)", max);
+                     "(TX/RX ramek: stack TCP/IP)", max);
         return 1;
     }
     scpy(detail, "brak virtio-net (dodaj -device virtio-net-device)", max);
@@ -1242,7 +1258,7 @@ void drivers_init(void) {
     register_driver("ps2kbd", "input", (1u << 16) | 1, probe_ps2);
     register_driver("ps2mouse", "input", (1u << 16) | 0, probe_ps2mouse);
     register_driver("ata", "disk", (1u << 16) | 0, probe_ata);
-    register_driver("ethernet", "net", (1u << 16) | 1, probe_net);
+    register_driver("ethernet", "net", (2u << 16) | 0, probe_net);
     register_driver("bluetooth", "radio", (1u << 16) | 0, probe_bluetooth);
     register_driver("wlan", "radio", (1u << 16) | 0, probe_wlan);
     register_driver("sound", "audio", (1u << 16) | 0, probe_sound);
@@ -1261,7 +1277,7 @@ void drivers_init(void) {
     register_driver("timer", "timer", (1u << 16) | 0, probe_timer);
     register_driver("rtc", "rtc", (1u << 16) | 0, probe_rtc);
     register_driver("disk", "disk", (1u << 16) | 0, probe_disk);
-    register_driver("ethernet", "net", (1u << 16) | 1, probe_net);
+    register_driver("ethernet", "net", (2u << 16) | 0, probe_net);
     register_driver("bluetooth", "radio", (1u << 16) | 0, probe_bluetooth);
     register_driver("wlan", "radio", (1u << 16) | 0, probe_wlan);
     register_driver("sound", "audio", (1u << 16) | 0, probe_sound);
@@ -1362,50 +1378,237 @@ static void cmd_lsmod(void) {
           "duplikaty odrzucane.\n");
 }
 
-static void print_date(void) {
+
+/* ---------- strefa czasowa zegara (4.7) ----------
+   RTC (CMOS x86_64 / PL031 ARM) i NTP trzymaja UTC. Zegar
+   systemu pokazuje czas lokalny wybranej strefy; domyslnie
+   Europe/Warsaw (CET/CEST, regula EU). Lista stref z regulami
+   czasu letniego: EU (ostatnia niedziela III-X), US (2. niedziela
+   III - 1. niedziela XI), AU/NZ (polkula poludniowa). Wybor
+   zyje w RAM (system live), zmiana przez GUI Zegar albo
+   'sudo timezone set <strefa>' / 'sudo clock set <strefa>'. */
+enum { DST_NONE = 0, DST_EU = 1, DST_US = 2, DST_AU = 3, DST_NZ = 4 };
+struct tz_zone {
+    const char *name;
+    int std_min;              /* przesuniecie standardowe, minuty */
+    int dst_min;              /* przesuniecie letnie (=std: brak) */
+    int rule;                 /* DST_* */
+    const char *abbr_std, *abbr_dst;
+};
+static const struct tz_zone tz_zones[] = {
+    { "Europe/Warsaw",      60, 120, DST_EU, "CET",  "CEST" },
+    { "Europe/Berlin",      60, 120, DST_EU, "CET",  "CEST" },
+    { "Europe/Paris",       60, 120, DST_EU, "CET",  "CEST" },
+    { "Europe/London",       0,  60, DST_EU, "GMT",  "BST"  },
+    { "Europe/Kyiv",       120, 180, DST_EU, "EET",  "EEST" },
+    { "Europe/Moscow",     180, 180, DST_NONE, "MSK", "MSK" },
+    { "UTC",                 0,   0, DST_NONE, "UTC", "UTC" },
+    { "Africa/Johannesburg",120,120, DST_NONE, "SAST","SAST" },
+    { "Asia/Dubai",        240, 240, DST_NONE, "GST", "GST"  },
+    { "Asia/Kolkata",      330, 330, DST_NONE, "IST", "IST"  },
+    { "Asia/Singapore",    480, 480, DST_NONE, "SGT", "SGT"  },
+    { "Asia/Tokyo",        540, 540, DST_NONE, "JST", "JST"  },
+    { "Australia/Sydney",  600, 660, DST_AU, "AEST", "AEDT" },
+    { "Pacific/Auckland",  720, 780, DST_NZ, "NZST", "NZDT" },
+    { "America/New_York", -300,-240, DST_US, "EST",  "EDT"  },
+    { "America/Chicago",  -360,-300, DST_US, "CST",  "CDT"  },
+    { "America/Denver",   -420,-360, DST_US, "MST",  "MDT"  },
+    { "America/Los_Angeles",-480,-420,DST_US,"PST",  "PDT"  },
+    { "America/Sao_Paulo",-180,-180, DST_NONE, "BRT", "BRT"  },
+};
+#define NTZ ((int)(sizeof(tz_zones) / sizeof(tz_zones[0])))
+static int tz_current = 0;    /* Europe/Warsaw domyslnie */
+static unsigned tz_synced_epoch;      /* czas UTC z NTP (RAM) */
+static unsigned long long tz_synced_uptime;
+static int tz_synced;
+
+/* Dni od 1970-01-01 dla daty cywilnej (algorytm Hinnanta). */
+static int tz_days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    int yoe = y - era * 400;
+    int mp = m > 2 ? m - 3 : m + 9;
+    int doy = (153 * mp + 2) / 5 + d - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+static void tz_civil_from_days(int z, int *y, int *m, int *d) {
+    z += 719468;
+    int era = (z >= 0 ? z : z - 146096) / 146097;
+    int doe = z - era * 146097;
+    int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int yy = yoe + era * 400;
+    int doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int mp = (5 * doy + 2) / 153;
+    *d = doy - (153 * mp + 2) / 5 + 1;
+    *m = mp < 10 ? mp + 3 : mp - 9;
+    *y = yy + (*m <= 2);
+}
+/* Dzien tygodnia: 0=niedziela (1970-01-01 byl czwartek). */
+static int tz_weekday(int days) {
+    int w = (days + 4) % 7;
+    return w < 0 ? w + 7 : w;
+}
+/* Epoch UTC poczatku/konca DST w danym roku dla strefy. */
+static unsigned tz_transition(const struct tz_zone *z, int year,
+                              int start) {
+    int month, day, hour_utc;
+    switch (z->rule) {
+    case DST_EU:   /* ostatnia niedziela III / X, 01:00 UTC */
+        month = start ? 3 : 10;
+        day = 31;
+        while (tz_weekday(tz_days_from_civil(year, month, day)) != 0)
+            day--;
+        hour_utc = 1;
+        break;
+    case DST_US:   /* 2. niedziela III 02:00 std / 1. niedziela XI 02:00 dst */
+        month = start ? 3 : 11;
+        day = 1;
+        while (tz_weekday(tz_days_from_civil(year, month, day)) != 0)
+            day++;
+        if (start) day += 7;
+        hour_utc = 2 - (start ? z->std_min : z->dst_min) / 60;
+        break;
+    case DST_AU:   /* 1. niedziela X 02:00 std / 1. niedziela IV 03:00 dst */
+        month = start ? 10 : 4;
+        day = 1;
+        while (tz_weekday(tz_days_from_civil(year, month, day)) != 0)
+            day++;
+        hour_utc = (start ? 2 : 3) -
+                   (start ? z->std_min : z->dst_min) / 60;
+        break;
+    default:       /* DST_NZ: ostatnia niedziela IX 02:00 std /
+                      1. niedziela IV 03:00 dst */
+        if (start) {
+            month = 9; day = 30;
+            while (tz_weekday(tz_days_from_civil(year, month, day)) != 0)
+                day--;
+        } else {
+            month = 4; day = 1;
+            while (tz_weekday(tz_days_from_civil(year, month, day)) != 0)
+                day++;
+        }
+        hour_utc = (start ? 2 : 3) -
+                   (start ? z->std_min : z->dst_min) / 60;
+        break;
+    }
+    return (unsigned)tz_days_from_civil(year, month, day) * 86400u +
+           (unsigned)(hour_utc * 3600);
+}
+static int tz_is_dst_at(const struct tz_zone *z, unsigned epoch) {
+    if (z->rule == DST_NONE || z->dst_min == z->std_min) return 0;
+    int y, m, d;
+    tz_civil_from_days((int)(epoch / 86400u), &y, &m, &d);
+    unsigned start = tz_transition(z, y, 1);
+    unsigned end = tz_transition(z, y, 0);
+    if (start < end)          /* polkula polnocna */
+        return epoch >= start && epoch < end;
+    return epoch >= start || epoch < end;  /* poludniowa */
+}
+int drivers_utc_epoch(unsigned *epoch) {
+    if (tz_synced) {
+        *epoch = tz_synced_epoch +
+                 (unsigned)(drivers_uptime_seconds() -
+                            tz_synced_uptime);
+        return 1;
+    }
 #ifdef ARCH_X86_64
     int y, mo, d, h, mi, s;
-    if (!rtc_fields(&y, &mo, &d, &h, &mi, &s)) {
+    if (!rtc_fields(&y, &mo, &d, &h, &mi, &s)) return 0;
+    *epoch = (unsigned)tz_days_from_civil(y, mo, d) * 86400u +
+             (unsigned)(h * 3600 + mi * 60 + s);
+    return 1;
+#else
+    *epoch = rtc_epoch();
+    return *epoch > 1000000000u;
+#endif
+}
+void drivers_set_utc_epoch(unsigned epoch) {
+    tz_synced_epoch = epoch;
+    tz_synced_uptime = drivers_uptime_seconds();
+    tz_synced = 1;
+}
+int drivers_timezone_count(void) { return NTZ; }
+const char *drivers_timezone_name_at(int i) {
+    return i >= 0 && i < NTZ ? tz_zones[i].name : "?";
+}
+const char *drivers_timezone_name(void) {
+    return tz_zones[tz_current].name;
+}
+int drivers_timezone_set(const char *name) {
+    for (int i = 0; i < NTZ; i++)
+        if (streq(name, tz_zones[i].name)) { tz_current = i; return 1; }
+    return 0;
+}
+static int tz_offset_at_idx(int i, unsigned epoch, int *is_dst) {
+    const struct tz_zone *z = &tz_zones[i];
+    int dst = tz_is_dst_at(z, epoch);
+    if (is_dst) *is_dst = dst;
+    return dst ? z->dst_min : z->std_min;
+}
+int drivers_timezone_offset_at(int i) {
+    unsigned epoch = 0;
+    drivers_utc_epoch(&epoch);
+    return i >= 0 && i < NTZ ? tz_offset_at_idx(i, epoch, 0) : 0;
+}
+int drivers_timezone_offset_minutes(void) {
+    return drivers_timezone_offset_at(tz_current);
+}
+int drivers_timezone_is_dst(void) {
+    unsigned epoch = 0; int dst = 0;
+    drivers_utc_epoch(&epoch);
+    tz_offset_at_idx(tz_current, epoch, &dst);
+    return dst;
+}
+const char *drivers_timezone_abbr_at(int i) {
+    if (i < 0 || i >= NTZ) return "?";
+    unsigned epoch = 0; int dst = 0;
+    drivers_utc_epoch(&epoch);
+    tz_offset_at_idx(i, epoch, &dst);
+    return dst ? tz_zones[i].abbr_dst : tz_zones[i].abbr_std;
+}
+const char *drivers_timezone_abbr(void) {
+    return drivers_timezone_abbr_at(tz_current);
+}
+int drivers_format_epoch(char *dst, int max, unsigned epoch, int local) {
+    dst[0] = 0;
+    int off = local ? tz_offset_at_idx(tz_current, epoch, 0) : 0;
+    int shifted = (int)epoch + off * 60;
+    int days = shifted / 86400;
+    int rem = shifted - days * 86400;
+    if (rem < 0) { rem += 86400; days--; }
+    int y, mo, d;
+    tz_civil_from_days(days, &y, &mo, &d);
+    char nb[12];
+    int hh = rem / 3600, mm = (rem % 3600) / 60, ss = rem % 60;
+    num_str(nb, (u64)y, 10, 0); scat(dst, nb, max); scat(dst, "-", max);
+    if (mo < 10) scat(dst, "0", max);
+    num_str(nb, (u64)mo, 10, 0); scat(dst, nb, max); scat(dst, "-", max);
+    if (d < 10) scat(dst, "0", max);
+    num_str(nb, (u64)d, 10, 0); scat(dst, nb, max); scat(dst, " ", max);
+    if (hh < 10) scat(dst, "0", max);
+    num_str(nb, (u64)hh, 10, 0); scat(dst, nb, max); scat(dst, ":", max);
+    if (mm < 10) scat(dst, "0", max);
+    num_str(nb, (u64)mm, 10, 0); scat(dst, nb, max); scat(dst, ":", max);
+    if (ss < 10) scat(dst, "0", max);
+    num_str(nb, (u64)ss, 10, 0); scat(dst, nb, max);
+    return 1;
+}
+
+static void print_date(void) {
+    unsigned epoch;
+    if (!drivers_utc_epoch(&epoch)) {
         kputs("RTC niedostepny\n");
         return;
     }
-    char nb[12];
-    num_str(nb, (u64)y, 10, 0); kputs(nb); kputs("-");
-    num_str(nb, (u64)mo, 10, 2); kputs(nb); kputs("-");
-    num_str(nb, (u64)d, 10, 2); kputs(nb); kputs(" ");
-    num_str(nb, (u64)h, 10, 2); kputs(nb); kputs(":");
-    num_str(nb, (u64)mi, 10, 2); kputs(nb); kputs(":");
-    num_str(nb, (u64)s, 10, 2); kputs(nb);
-    kputs(" (RTC CMOS, NTP: ntp.zegar.umk.pl - brak synchronizacji, brak stacku UDP)\n");
-#else
-    u32 epoch = rtc_epoch();
-    u32 days = 0, rem = epoch;
-    while (rem >= 86400) { rem -= 86400; days++; }
-    int y = 1970;
-    for (;;) {
-        int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        u32 dy = leap ? 366 : 365;
-        if (days < dy) break;
-        days -= dy; y++;
-    }
-    static const int mdays[12] =
-        {31,28,31,30,31,30,31,31,30,31,30,31};
-    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    int mo = 0;
-    for (;;) {
-        int dm = mdays[mo] + (mo == 1 && leap ? 1 : 0);
-        if (days < (u32)dm) break;
-        days -= (u32)dm; mo++;
-    }
-    char nb[12];
-    num_str(nb, (u64)y, 10, 0); kputs(nb); kputs("-");
-    num_str(nb, (u64)(mo + 1), 10, 2); kputs(nb); kputs("-");
-    num_str(nb, (u64)(days + 1), 10, 2); kputs(nb); kputs(" ");
-    { u32 h = 0, r = rem; while (r >= 3600) { r -= 3600; h++; } num_str(nb, h, 10, 2); } kputs(nb); kputs(":");
-    { u32 r = rem; while (r >= 3600) r -= 3600; u32 mi = 0; while (r >= 60) { r -= 60; mi++; } num_str(nb, mi, 10, 2); } kputs(nb); kputs(":");
-    { u32 r = rem; while (r >= 60) r -= 60; num_str(nb, r, 10, 2); } kputs(nb);
-    kputs(" UTC (RTC PL031, NTP: ntp.zegar.umk.pl - brak synchronizacji)\n");
-#endif
+    char dt[32], utc[32];
+    drivers_format_epoch(dt, 32, epoch, 1);
+    drivers_format_epoch(utc, 32, epoch, 0);
+    kputs(dt); kputs(" "); kputs(drivers_timezone_abbr());
+    kputs(" ("); kputs(drivers_timezone_name()); kputs(")\n");
+    kputs("UTC: "); kputs(utc);
+    kputs(" (RTC/NTP w UTC; strefa: clock gui, zmiana: "
+          "sudo timezone set <strefa>; NTP: ntp sync)\n");
 }
 
 static void print_uptime(void) {
@@ -1548,6 +1751,292 @@ static int ac97_play_tone(void) {
     return done;
 }
 #endif
+
+/* ---------- dzwiek startowy: glos Armaniego (4.3) ----------
+   Prywatny asset IMA ADPCM mono 22050 Hz (private/, poza repo),
+   dekodowany w kernelu, resampling do 48 kHz stereo i kolejka
+   DMA AC97 uzupelniana z petli glownej (poll), wiec boot i shell
+   nie blokuja sie na czas nagrania. Domyslnie wlaczony;
+   startup-sound off|on|play|status, mute tez zatrzymuje. */
+static int startup_enabled = 1;
+static int startup_playing;
+static int startup_finished;
+#ifdef ARCH_X86_64
+/* Pelny ring BDL AC97 ma 32 wpisy: LVI musi isc w kolo przez
+   31->0, inaczej DMA po ostatnim buforze wchodzi w puste wpisy. */
+#define VOICE_BUFS 32
+#define VOICE_FRAMES 2048
+static short voice_buf[VOICE_BUFS][VOICE_FRAMES * 2]
+    __attribute__((aligned(16)));
+static const short adpcm_step[89] = {
+    7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,
+    60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,
+    307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,
+    1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,
+    4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,
+    12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
+static const signed char adpcm_idx[8] = {-1,-1,-1,-1,2,4,6,8};
+static int voice_pred, voice_index;
+static unsigned voice_decoded;      /* indeks ostatniej probki s1 */
+static int voice_s0, voice_s1;
+static unsigned voice_out_frame;    /* ramki 48 kHz wygenerowane */
+static int voice_next_bd;           /* najstarszy bufor do refill */
+static int voice_queued;            /* bufory w kolejce DMA */
+static int voice_eof_filled;
+static int voice_decode_next(void) {
+    unsigned i = voice_decoded + 1;
+    if (i >= (unsigned)STARTUP_VOICE_SAMPLES) return 0;
+    unsigned char b = startup_voice_adpcm[i / 2];
+    int n = (i & 1) ? (b >> 4) : (b & 15);
+    int step = adpcm_step[voice_index];
+    int diff = step >> 3;
+    if (n & 4) diff += step;
+    if (n & 2) diff += step >> 1;
+    if (n & 1) diff += step >> 2;
+    voice_pred += (n & 8) ? -diff : diff;
+    if (voice_pred > 32767) voice_pred = 32767;
+    if (voice_pred < -32768) voice_pred = -32768;
+    voice_index += adpcm_idx[n & 7];
+    if (voice_index < 0) voice_index = 0;
+    if (voice_index > 88) voice_index = 88;
+    voice_decoded = i;
+    return voice_pred;
+}
+static unsigned voice_total_frames(void) {
+    return (unsigned)(((unsigned long long)STARTUP_VOICE_SAMPLES *
+                       48000u) / STARTUP_VOICE_RATE);
+}
+/* Wypelnia bufor bd; zwraca liczbe ramek (0 = koniec nagrania). */
+static int voice_fill(int bd) {
+    unsigned total = voice_total_frames();
+    int frames = 0;
+    for (int f = 0; f < VOICE_FRAMES; f++) {
+        if (voice_out_frame >= total) break;
+        unsigned long long pos =
+            (unsigned long long)voice_out_frame * STARTUP_VOICE_RATE;
+        unsigned src = (unsigned)(pos / 48000u);
+        unsigned frac = (unsigned)(pos % 48000u);
+        while (voice_decoded < src + 1) {
+            voice_s0 = voice_s1;
+            voice_s1 = voice_decode_next();
+        }
+        int v = voice_s0 + (int)(((long long)(voice_s1 - voice_s0) *
+                                  (long long)frac) / 48000);
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        voice_buf[bd][f * 2] = (short)v;
+        voice_buf[bd][f * 2 + 1] = (short)v;
+        voice_out_frame++;
+        frames++;
+    }
+    ac97_bdl[bd].addr = (u32)(unsigned long)voice_buf[bd];
+    ac97_bdl[bd].len = (u16)(frames * 2);
+    ac97_bdl[bd].flags = 0x8000;    /* IOC */
+    return frames;
+}
+static int ac97_init_pcm(void) {
+    if (!g_sound.present || !streq(g_sound.kind, "AC97")) return 0;
+    if (!(g_sound.bar0 & 1) || !(g_sound.bar1 & 1)) return 0;
+    u16 nam = (u16)(g_sound.bar0 & ~0x3u);
+    outw(nam + 0x00, 0);            /* reset miksera */
+    for (volatile unsigned i = 0; i < 100000; i++) { }
+    ac97_set_volume();
+    u16 ext = inw(nam + 0x28);     /* extended audio ID */
+    if (ext & 1) {                  /* VRA: zmienna czestotliwosc */
+        outw(nam + 0x2A, (u16)(inw(nam + 0x2A) | 1));
+        outw(nam + 0x2C, 48000);    /* PCM front DAC rate */
+    }
+    return 1;
+}
+static void voice_dma_start(int last_bd) {
+    u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+    outb(nabm + 0x1B, 0x02);        /* PCM out: reset kanalu */
+    for (int i = 0; i < 100000 && (inb(nabm + 0x1B) & 0x02); i++) { }
+    outw(nabm + 0x16, 0x001C);      /* wyczysc status */
+    outl(nabm + 0x10, (u32)(unsigned long)ac97_bdl);
+    outb(nabm + 0x15, (u8)last_bd); /* LVI */
+    outb(nabm + 0x1B, 0x01);        /* RUN */
+}
+static void startup_sound_stop(void) {
+    if (startup_playing && (g_sound.bar1 & 1)) {
+        u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+        outb(nabm + 0x1B, 0x00);
+    }
+    startup_playing = 0;
+}
+static int startup_sound_play(void) {
+    if (!STARTUP_VOICE_PRESENT || !STARTUP_VOICE_SAMPLES) return 0;
+    if (g_sound.muted || g_sound.volume == 0) return 0;
+    startup_sound_stop();
+    if (!ac97_init_pcm()) return 0;
+    voice_pred = 0; voice_index = 0;
+    voice_decoded = 0; voice_s0 = 0; voice_s1 = 0;
+    /* probka 0: dekoder od stanu zerowego */
+    voice_decoded = (unsigned)-1;
+    voice_s0 = voice_decode_next();
+    voice_s1 = voice_decode_next();
+    voice_out_frame = 0;
+    voice_eof_filled = 0;
+    voice_queued = 0;
+    int last = 0;
+    for (int i = 0; i < 32; i++) {
+        ac97_bdl[i].addr = 0; ac97_bdl[i].len = 0; ac97_bdl[i].flags = 0;
+    }
+    for (int bd = 0; bd < VOICE_BUFS; bd++) {
+        if (!voice_fill(bd)) { voice_eof_filled = 1; break; }
+        last = bd;
+        voice_queued++;
+    }
+    if (!voice_queued) return 0;
+    voice_next_bd = 0;
+    startup_finished = 0;
+    startup_playing = 1;
+    voice_dma_start(last);
+    return 1;
+}
+void drivers_startup_sound_poll(void) {
+    if (!startup_playing) return;
+    if (!startup_enabled || g_sound.muted || g_sound.volume == 0) {
+        startup_sound_stop();
+        return;
+    }
+    if (!(g_sound.bar1 & 1)) { startup_playing = 0; return; }
+    u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+    u16 sr = inw(nabm + 0x16);
+    if (sr & 0x0001) {              /* DCH: DMA zatrzymane */
+        if (voice_eof_filled) {
+            startup_playing = 0;
+            startup_finished = 1;
+            outb(nabm + 0x1B, 0x00);
+            return;
+        }
+        /* underrun (poll za rzadko): kolejka od nowa od biezacej
+           pozycji dekodera, bez powtarzania od poczatku */
+        voice_queued = 0;
+        int last = 0;
+        for (int bd = 0; bd < VOICE_BUFS; bd++) {
+            if (!voice_fill(bd)) { voice_eof_filled = 1; break; }
+            last = bd;
+            voice_queued++;
+        }
+        if (!voice_queued) {
+            startup_playing = 0;
+            startup_finished = 1;
+            return;
+        }
+        voice_next_bd = 0;
+        voice_dma_start(last);
+        return;
+    }
+    int civ = inb(nabm + 0x14) & 31;    /* biezacy bufor DMA */
+    int guard = 0;
+    while (voice_queued > 0 && voice_next_bd != civ && guard++ < 32) {
+        int bd = voice_next_bd;
+        voice_next_bd = (voice_next_bd + 1) % VOICE_BUFS;
+        voice_queued--;
+        if (voice_eof_filled) continue;
+        if (voice_fill(bd)) {
+            outb(nabm + 0x15, (u8)bd);  /* LVI: nowy ostatni */
+            voice_queued++;
+        } else {
+            voice_eof_filled = 1;
+        }
+    }
+}
+#else
+static void startup_sound_stop(void) { startup_playing = 0; }
+static int startup_sound_play(void) { return 0; }
+void drivers_startup_sound_poll(void) { }
+#endif
+void drivers_startup_sound_boot(void) {
+    if (!startup_enabled) {
+        kputs("startup-sound: wylaczony (startup-sound on)\n");
+        return;
+    }
+    if (!STARTUP_VOICE_PRESENT) {
+        kputs("startup-sound: brak prywatnego zasobu glosu "
+              "(private/startup_voice.h, tools/make_startup_voice.py)\n");
+        return;
+    }
+    if (startup_sound_play()) {
+        kputs("startup-sound: glos Armaniego przy starcie systemu "
+              "(AC97, startup-sound off wycisza)\n");
+    } else {
+        kputs("startup-sound: glos gotowy, ale brak AC97 albo "
+              "wyciszenie - nic nie gra (uczciwie)\n");
+    }
+}
+static void startup_sound_status(void) {
+    kputs("startup-sound: ");
+    kputs(startup_enabled ? "wlaczony" : "wylaczony");
+    kputs(", domyslnie wlaczony przy boot\n");
+    if (STARTUP_VOICE_PRESENT) {
+        kputs("  zasob: prywatny glos Armaniego, ");
+        kputnum((u64)(STARTUP_VOICE_SAMPLES / STARTUP_VOICE_RATE));
+        kputs(" s, ADPCM mono ");
+        kputnum((u64)STARTUP_VOICE_RATE);
+        kputs(" Hz (private/, poza publicznym repo)\n");
+    } else {
+        kputs("  zasob: brak private/startup_voice.h "
+              "(tools/make_startup_voice.py <plik-audio>)\n");
+    }
+    kputs("  stan: ");
+    if (startup_playing) {
+#ifdef ARCH_X86_64
+        unsigned total = voice_total_frames();
+        unsigned pct = total ? voice_out_frame * 100u / total : 0;
+        kputs("odtwarzanie przez AC97, okolo ");
+        kputnum((u64)pct);
+        kputs("%\n");
+#else
+        kputs("odtwarzanie\n");
+#endif
+    } else if (startup_finished) kputs("zakonczone\n");
+    else kputs("nie gra\n");
+    kputs("  komendy: startup-sound on|off|play|stop|status; "
+          "mute: sound mute\n");
+}
+static int startup_sound_handle(const char *line) {
+    if (!streq(line, "startup-sound") &&
+        !starts(line, "startup-sound ")) return 0;
+    const char *arg = line + 13;
+    while (*arg == ' ') arg++;
+    if (!*arg || streq(arg, "status")) {
+        startup_sound_status();
+        return 1;
+    }
+    if (streq(arg, "on")) {
+        startup_enabled = 1;
+        if (!startup_playing && startup_sound_play())
+            kputs("startup-sound: wlaczony i odtwarza glos Armaniego\n");
+        else
+            kputs("startup-sound: wlaczony (przy nastepnym boot; "
+                  "brak AC97/wyciszenie/zasobu = cisza)\n");
+        return 1;
+    }
+    if (streq(arg, "off")) {
+        startup_enabled = 0;
+        startup_sound_stop();
+        kputs("startup-sound: wylaczony i zatrzymany\n");
+        return 1;
+    }
+    if (streq(arg, "play")) {
+        startup_enabled = 1;
+        if (startup_sound_play())
+            kputs("startup-sound: odtwarzam glos Armaniego przez AC97\n");
+        else
+            kputs("startup-sound: nie gra (brak AC97, wyciszenie "
+                  "albo brak prywatnego zasobu)\n");
+        return 1;
+    }
+    if (streq(arg, "stop")) {
+        startup_sound_stop();
+        kputs("startup-sound: zatrzymany (nadal wlaczony przy boot)\n");
+        return 1;
+    }
+    kputs("uzycie: startup-sound on|off|play|stop|status\n");
+    return 1;
+}
 static void sound_status(void) {
     kputs("sound: ");
     if (g_sound.present) {
@@ -1595,6 +2084,7 @@ static int parse_small_int(const char *s) {
     return any && !*s ? v : -1;
 }
 static int sound_handle(const char *line) {
+    if (startup_sound_handle(line)) return 1;
     if (streq(line, "sound") || streq(line, "sound status") ||
         streq(line, "aplay") || streq(line, "aplay -l") ||
         streq(line, "alsamixer")) {
@@ -1930,45 +2420,15 @@ int drivers_disk_write_sector_drive(int drive, unsigned lba,
 #endif
 }
 int drivers_datetime_str(char *dst, int max) {
+    /* Pasek/monitor: czas lokalny wybranej strefy "YYYY-MM-DD HH:MM". */
+    unsigned epoch;
     dst[0] = 0;
-#ifdef ARCH_X86_64
-    int y, mo, d, h, mi, s;
-    if (!rtc_fields(&y, &mo, &d, &h, &mi, &s)) return 0;
-    char nb[12];
-    num_str(nb, (u64)y, 10, 0); scat(dst, nb, max); scat(dst, "-", max);
-    num_str(nb, (u64)mo, 10, 2); scat(dst, nb, max); scat(dst, "-", max);
-    num_str(nb, (u64)d, 10, 2); scat(dst, nb, max); scat(dst, " ", max);
-    num_str(nb, (u64)h, 10, 2); scat(dst, nb, max); scat(dst, ":", max);
-    num_str(nb, (u64)mi, 10, 2); scat(dst, nb, max);
+    if (!drivers_utc_epoch(&epoch)) return 0;
+    char full[32];
+    drivers_format_epoch(full, 32, epoch, 1);
+    full[16] = 0;               /* bez sekund */
+    scpy(dst, full, max);
     return 1;
-#else
-    u32 epoch = rtc_epoch(), days = 0, rem = epoch;
-    while (rem >= 86400) { rem -= 86400; days++; }
-    int y = 1970;
-    for (;;) {
-        int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        u32 dy = leap ? 366 : 365;
-        if (days < dy) break;
-        days -= dy; y++;
-    }
-    static const int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    int mo = 0;
-    for (;;) {
-        int dm = mdays[mo] + (mo == 1 && leap ? 1 : 0);
-        if (days < (u32)dm) break;
-        days -= (u32)dm; mo++;
-    }
-    char nb[12]; u32 h = 0, r = rem;
-    while (r >= 3600) { r -= 3600; h++; }
-    u32 mi = 0; while (r >= 60) { r -= 60; mi++; }
-    num_str(nb, (u64)y, 10, 0); scat(dst, nb, max); scat(dst, "-", max);
-    num_str(nb, (u64)(mo + 1), 10, 2); scat(dst, nb, max); scat(dst, "-", max);
-    num_str(nb, (u64)(days + 1), 10, 2); scat(dst, nb, max); scat(dst, " ", max);
-    num_str(nb, h, 10, 2); scat(dst, nb, max); scat(dst, ":", max);
-    num_str(nb, mi, 10, 2); scat(dst, nb, max);
-    return 1;
-#endif
 }
 
 /* --- menedzer urzadzen (1.1) --- */
@@ -2009,4 +2469,317 @@ int drivers_set_enabled(const char *name, int on) {
         return 1;
     }
     return 0;
+}
+
+/* ==================================================================
+   Warstwa ramkowa NIC (kernel ROBIN 3.7): prawdziwy TX/RX ramek
+   Ethernet dla stacku TCP/IP (kernel/netstack.c).
+   x86_64: Intel e1000 (PCI MMIO, pierscienie DMA, polling).
+   ARM/ARM64: virtio-net mmio (legacy v1 i modern v2, kolejki
+   RX/TX, polling). Bufory DMA w .bss kernela; adres fizyczny =
+   wirtualny (mapowanie tozsamosciowe na obu architekturach).
+   ================================================================== */
+#define NIC_RX_N 16
+#define NIC_TX_N 8
+#define NIC_BUF 2048
+static int nic_ready;
+static unsigned long long nic_rx_pkts, nic_tx_pkts;
+
+unsigned long long drivers_net_ms(void) {
+#ifdef ARCH_X86_64
+    /* TSC przyblizenie 2 GHz - wystarcza na timeouty stacku */
+    return (rdtsc() - tsc_start) / 2000000ULL;
+#else
+    if (!timer_freq) return 0;
+    u64 ticks = timer_now() - timer_start;
+    u64 secs = 0;
+    while (ticks >= timer_freq) { ticks -= timer_freq; secs++; }
+    /* reszta: ticks < freq; ms = ticks*1000/freq bez 64-bit dzielenia
+       przez duza liczbe: freq zwykle 62.5 MHz, ticks*1000 miesci sie */
+    u64 ms = 0, rem = ticks;
+    u64 step = timer_freq / 1000;
+    if (step) while (rem >= step) { rem -= step; ms++; }
+    return secs * 1000 + ms;
+#endif
+}
+void drivers_net_stats(unsigned long long *rx, unsigned long long *tx) {
+    *rx = nic_rx_pkts; *tx = nic_tx_pkts;
+}
+
+#ifdef ARCH_X86_64
+/* --- e1000 --- */
+struct e1000_rx_desc {
+    u64 addr; u16 len; u16 csum; u8 status; u8 errors; u16 special;
+} __attribute__((packed));
+struct e1000_tx_desc {
+    u64 addr; u16 len; u8 cso; u8 cmd; u8 status; u8 css; u16 special;
+} __attribute__((packed));
+static volatile u32 *e1000_mmio;
+static struct e1000_rx_desc e1000_rx[NIC_RX_N] __attribute__((aligned(16)));
+static struct e1000_tx_desc e1000_tx[NIC_TX_N] __attribute__((aligned(16)));
+static u8 e1000_rx_buf[NIC_RX_N][NIC_BUF] __attribute__((aligned(16)));
+static u8 e1000_tx_buf[NIC_TX_N][NIC_BUF] __attribute__((aligned(16)));
+static int e1000_rx_cur, e1000_tx_cur;
+#define E1000_REG(off) (e1000_mmio[(off) / 4])
+
+static int e1000_init(void) {
+    for (int i = 0; i < pci_count; i++) {
+        struct pci_dev *p = &pci_devs[i];
+        if (p->class_code != 0x02 || p->subclass != 0x00) continue;
+        if (p->vendor != 0x8086 || (p->bar[0] & 1)) continue;
+        /* wlacz dostep do pamieci + bus mastering (DMA) */
+        u32 cmd = pci_read(p->bus, p->slot, p->func, 0x04);
+        pci_write(p->bus, p->slot, p->func, 0x04, cmd | 0x6);
+        e1000_mmio = (volatile u32 *)(unsigned long)(p->bar[0] & ~0xFu);
+        E1000_REG(0xD8) = 0xFFFFFFFFu;          /* IMC: bez przerwan */
+        E1000_REG(0x00) |= (1u << 26);          /* CTRL.RST */
+        unsigned long long t0 = drivers_net_ms();
+        while ((E1000_REG(0x00) & (1u << 26)) &&
+               drivers_net_ms() - t0 < 100) { }
+        E1000_REG(0xD8) = 0xFFFFFFFFu;
+        E1000_REG(0x00) |= (1u << 6) | (1u << 5); /* SLU + ASDE */
+        for (int m = 0; m < 128; m++) E1000_REG(0x5200 + 4 * m) = 0;
+        /* MAC z rejestru kernela (macchanger tez dziala) */
+        u32 ral = (u32)g_net.mac[0] | ((u32)g_net.mac[1] << 8) |
+                  ((u32)g_net.mac[2] << 16) | ((u32)g_net.mac[3] << 24);
+        u32 rah = (u32)g_net.mac[4] | ((u32)g_net.mac[5] << 8) |
+                  (1u << 31);
+        E1000_REG(0x5400) = ral; E1000_REG(0x5404) = rah;
+        for (int d = 0; d < NIC_RX_N; d++) {
+            e1000_rx[d].addr = (u64)(unsigned long)e1000_rx_buf[d];
+            e1000_rx[d].status = 0;
+        }
+        for (int d = 0; d < NIC_TX_N; d++) {
+            e1000_tx[d].addr = (u64)(unsigned long)e1000_tx_buf[d];
+            e1000_tx[d].status = 1;
+        }
+        E1000_REG(0x2800) = (u32)(unsigned long)e1000_rx;   /* RDBAL */
+        E1000_REG(0x2804) = 0;                              /* RDBAH */
+        E1000_REG(0x2808) = NIC_RX_N * 16;                  /* RDLEN */
+        E1000_REG(0x2810) = 0;                              /* RDH */
+        E1000_REG(0x2818) = NIC_RX_N - 1;                   /* RDT */
+        E1000_REG(0x3800) = (u32)(unsigned long)e1000_tx;   /* TDBAL */
+        E1000_REG(0x3804) = 0;                              /* TDBAH */
+        E1000_REG(0x3808) = NIC_TX_N * 16;                  /* TDLEN */
+        E1000_REG(0x3810) = 0;                              /* TDH */
+        E1000_REG(0x3818) = 0;                              /* TDT */
+        e1000_rx_cur = 0; e1000_tx_cur = 0;
+        /* RCTL: EN|BAM|UPE|MPE|SECRC, bufor 2048 */
+        E1000_REG(0x0100) = (1u << 1) | (1u << 3) | (1u << 4) |
+                            (1u << 15) | (1u << 26);
+        /* TCTL: EN|PSP|CT=0x10|COLD=0x40 */
+        E1000_REG(0x0400) = (1u << 1) | (1u << 3) | (0x10u << 4) |
+                            (0x40u << 12);
+        E1000_REG(0x0410) = 10 | (8u << 10) | (6u << 20);   /* TIPG */
+        g_net.link = (E1000_REG(0x08) & 0x2) != 0;
+        return 1;
+    }
+    return 0;
+}
+static int nic_hw_init(void) { return e1000_init(); }
+static int nic_send_raw(const u8 *frame, int len) {
+    if (len > NIC_BUF) return 0;
+    int d = e1000_tx_cur;
+    for (int i = 0; i < len; i++) e1000_tx_buf[d][i] = frame[i];
+    e1000_tx[d].len = (u16)len;
+    e1000_tx[d].cso = 0; e1000_tx[d].css = 0; e1000_tx[d].special = 0;
+    e1000_tx[d].cmd = 0x0B;             /* EOP | IFCS | RS */
+    e1000_tx[d].status = 0;
+    __sync_synchronize();
+    e1000_tx_cur = (d + 1) % NIC_TX_N;
+    E1000_REG(0x3818) = (u32)e1000_tx_cur;      /* TDT */
+    unsigned long long t0 = drivers_net_ms();
+    while (!(e1000_tx[d].status & 1)) {
+        if (drivers_net_ms() - t0 > 1000) return 0;
+    }
+    return 1;
+}
+static int nic_recv_raw(u8 *buf, int max) {
+    int d = e1000_rx_cur;
+    if (!(e1000_rx[d].status & 1)) return 0;    /* DD */
+    int len = e1000_rx[d].len;
+    if (len > max) len = max;
+    for (int i = 0; i < len; i++) buf[i] = e1000_rx_buf[d][i];
+    e1000_rx[d].status = 0;
+    __sync_synchronize();
+    E1000_REG(0x2818) = (u32)d;                 /* RDT: oddaj bufor */
+    e1000_rx_cur = (d + 1) % NIC_RX_N;
+    return len;
+}
+#else
+/* --- virtio-net mmio (legacy v1 + modern v2) --- */
+#define VQ_N 8
+struct vring_desc { u64 addr; u32 len; u16 flags; u16 next; };
+struct vring_avail { u16 flags; u16 idx; u16 ring[VQ_N]; u16 used_event; };
+struct vring_used_elem { u32 id; u32 len; };
+struct vring_used { u16 flags; u16 idx; struct vring_used_elem ring[VQ_N]; };
+struct virtq {
+    struct vring_desc desc[VQ_N];
+    struct vring_avail avail;
+    u8 pad[4096 - sizeof(struct vring_desc) * VQ_N -
+           sizeof(struct vring_avail)];
+    struct vring_used used;
+} __attribute__((aligned(4096)));
+static struct virtq vq_rx, vq_tx;
+static u8 vnet_rx_buf[VQ_N][NIC_BUF] __attribute__((aligned(16)));
+static u8 vnet_tx_buf[VQ_N][NIC_BUF] __attribute__((aligned(16)));
+static u64 vnet_base;
+static int vnet_modern;
+static u16 vq_rx_used_seen, vq_tx_used_seen;
+/* virtio_net_hdr: legacy 10 B, modern (VERSION_1) 12 B
+   (z num_buffers) - QEMU oczekuje 12 przy transporcie v2. */
+static int vnet_hdr(void) { return vnet_modern ? 12 : 10; }
+
+static void vnet_w32(u32 off, u32 v) {
+    *(volatile u32 *)(unsigned long)(vnet_base + off) = v;
+}
+static u32 vnet_r32(u32 off) {
+    return *(volatile u32 *)(unsigned long)(vnet_base + off);
+}
+static void vq_setup(int q, struct virtq *vq) {
+    for (int i = 0; i < VQ_N; i++) {
+        vq->desc[i].addr = 0; vq->desc[i].len = 0;
+        vq->desc[i].flags = 0; vq->desc[i].next = 0;
+    }
+    vq->avail.flags = 0; vq->avail.idx = 0;
+    vq->used.flags = 0; vq->used.idx = 0;
+    vnet_w32(0x30, (u32)q);                     /* QueueSel */
+    u32 maxq = vnet_r32(0x34);                  /* QueueNumMax */
+    (void)maxq;
+    vnet_w32(0x38, VQ_N);                       /* QueueNum */
+    if (!vnet_modern) {
+        vnet_w32(0x3C, 4096);                   /* QueueAlign */
+        vnet_w32(0x40, (u32)((unsigned long)vq >> 12)); /* QueuePFN */
+    } else {
+        vnet_w32(0x44, 0);                      /* QueueReady=0 */
+        u64 d = (unsigned long)vq->desc;
+        u64 a = (unsigned long)&vq->avail;
+        u64 u = (unsigned long)&vq->used;
+        vnet_w32(0x80, (u32)d); vnet_w32(0x84, (u32)(d >> 32));
+        vnet_w32(0x90, (u32)a); vnet_w32(0x94, (u32)(a >> 32));
+        vnet_w32(0xA0, (u32)u); vnet_w32(0xA4, (u32)(u >> 32));
+        vnet_w32(0x44, 1);                      /* QueueReady=1 */
+    }
+}
+static void vq_push(struct virtq *vq, int q, int desc_id) {
+    vq->avail.ring[vq->avail.idx % VQ_N] = (u16)desc_id;
+    __sync_synchronize();
+    vq->avail.idx++;
+    __sync_synchronize();
+    vnet_w32(0x50, (u32)q);                     /* QueueNotify */
+}
+static int virtio_net_init(void) {
+    for (int i = 0; i < 32; i++) {
+        if (virtio_found[i] != 1) continue;
+        vnet_base = VIRTIO_BASE + (u64)i * 0x200;
+        u32 ver = vnet_r32(0x04);               /* Version */
+        vnet_modern = (ver >= 2);
+        vnet_w32(0x70, 0);                      /* Status: reset */
+        vnet_w32(0x70, 1);                      /* ACKNOWLEDGE */
+        vnet_w32(0x70, 1 | 2);                  /* + DRIVER */
+        if (!vnet_modern) {
+            (void)vnet_r32(0x10);               /* HostFeatures */
+            vnet_w32(0x20, 0);                  /* GuestFeatures: brak */
+            vnet_w32(0x28, 4096);               /* GuestPageSize */
+        } else {
+            vnet_w32(0x14, 0); (void)vnet_r32(0x10);
+            vnet_w32(0x24, 0); vnet_w32(0x20, 0);
+            vnet_w32(0x24, 1); vnet_w32(0x20, 1); /* VERSION_1 */
+            vnet_w32(0x70, 1 | 2 | 8);          /* FEATURES_OK */
+            if (!(vnet_r32(0x70) & 8)) return 0;
+        }
+        vq_setup(0, &vq_rx);
+        vq_setup(1, &vq_tx);
+        for (int d = 0; d < VQ_N; d++) {
+            vq_rx.desc[d].addr = (u64)(unsigned long)vnet_rx_buf[d];
+            vq_rx.desc[d].len = NIC_BUF;
+            vq_rx.desc[d].flags = 2;            /* WRITE */
+            vq_push(&vq_rx, 0, d);
+        }
+        vq_rx_used_seen = 0; vq_tx_used_seen = 0;
+        vnet_w32(0x70, 1 | 2 | (vnet_modern ? 8 : 0) | 4); /* DRIVER_OK */
+        g_net.link = 1;
+        return 1;
+    }
+    return 0;
+}
+static int nic_hw_init(void) { return virtio_net_init(); }
+static int nic_send_raw(const u8 *frame, int len) {
+    int hdr = vnet_hdr();
+    if (len + hdr > NIC_BUF) return 0;
+    static int tx_desc;
+    int d = tx_desc; tx_desc = (tx_desc + 1) % VQ_N;
+    for (int i = 0; i < hdr; i++) vnet_tx_buf[d][i] = 0;
+    for (int i = 0; i < len; i++) vnet_tx_buf[d][hdr + i] = frame[i];
+    vq_tx.desc[d].addr = (u64)(unsigned long)vnet_tx_buf[d];
+    vq_tx.desc[d].len = (u32)(hdr + len);
+    vq_tx.desc[d].flags = 0;
+    __sync_synchronize();
+    vq_push(&vq_tx, 1, d);
+    unsigned long long t0 = drivers_net_ms();
+    while (vq_tx.used.idx == vq_tx_used_seen) {
+        if (drivers_net_ms() - t0 > 1000) return 0;
+    }
+    vq_tx_used_seen = vq_tx.used.idx;
+    return 1;
+}
+static int nic_recv_raw(u8 *buf, int max) {
+    if (vq_rx.used.idx == vq_rx_used_seen) return 0;
+    struct vring_used_elem *e =
+        &vq_rx.used.ring[vq_rx_used_seen % VQ_N];
+    int d = (int)e->id;
+    int hdr = vnet_hdr();
+    int len = (int)e->len - hdr;
+    if (len < 0) len = 0;
+    if (len > max) len = max;
+    for (int i = 0; i < len; i++) buf[i] = vnet_rx_buf[d][hdr + i];
+    vq_rx_used_seen++;
+    __sync_synchronize();
+    vq_push(&vq_rx, 0, d);                      /* oddaj bufor */
+    return len;
+}
+#endif
+
+/* API warstwy ramkowej dla stacku TCP/IP. */
+int drivers_net_hw_init(void) {
+    if (nic_ready) return 1;
+    if (!g_net.present) return 0;
+    nic_ready = nic_hw_init();
+    return nic_ready;
+}
+void drivers_net_debug(char *out, int max) {
+    out[0] = 0;
+#if defined(__x86_64__)
+    scpy(out, "e1000 mmio", max);
+#else
+    char nb[24];
+    scat(out, "virtio-net mmio v", max);
+    num_str(nb, vnet_modern ? 2 : 1, 10, 0); scat(out, nb, max);
+    scat(out, " status=", max);
+    num_str(nb, vnet_base ? vnet_r32(0x70) : 0, 10, 0); scat(out, nb, max);
+    scat(out, " qmax=", max);
+    if (vnet_base) { vnet_w32(0x30, 1); num_str(nb, vnet_r32(0x34), 10, 0); }
+    else num_str(nb, 0, 10, 0);
+    scat(out, nb, max);
+    scat(out, " tx avail/used=", max);
+    num_str(nb, vq_tx.avail.idx, 10, 0); scat(out, nb, max);
+    scat(out, "/", max);
+    num_str(nb, vq_tx.used.idx, 10, 0); scat(out, nb, max);
+    scat(out, " rx avail/used=", max);
+    num_str(nb, vq_rx.avail.idx, 10, 0); scat(out, nb, max);
+    scat(out, "/", max);
+    num_str(nb, vq_rx.used.idx, 10, 0); scat(out, nb, max);
+#endif
+}
+int drivers_net_send(const unsigned char *frame, int len) {
+    if (!drivers_net_hw_init()) return 0;
+    if (!nic_send_raw(frame, len)) return 0;
+    nic_tx_pkts++;
+    return 1;
+}
+int drivers_net_recv(unsigned char *buf, int max) {
+    if (!drivers_net_hw_init()) return 0;
+    int n = nic_recv_raw(buf, max);
+    if (n > 0) nic_rx_pkts++;
+    return n;
 }

@@ -11,6 +11,7 @@
 #include "users.h"
 #include "ssh.h"
 #include "help.h"
+#include "locale.h"
 
 typedef unsigned long long u64;
 
@@ -61,7 +62,8 @@ static const char *dirs[] = {
 /* Pliki wirtualne (poza /bin i /usr/bin, ktore sa dynamiczne). */
 static const char *files[] = {
     "/etc/os-release", "/etc/hostname", "/etc/passwd",
-    "/etc/sudoers", "/etc/ntp.conf",
+    "/etc/sudoers", "/etc/ntp.conf", "/etc/localtime",
+    "/etc/locale.conf", "/etc/vconsole.conf",
     "/etc/ssh/sshd_config", "/etc/ssh/ssh_host_key.pub",
     "/home/armani/.ssh/authorized_keys",
     "/home/armani/.ssh/id_armanios.pub",
@@ -81,6 +83,7 @@ static const char *files[] = {
     "/usr/share/applications/bezpieczenstwo.desktop",
     "/usr/share/applications/pliki.desktop",
     "/usr/share/applications/snake.desktop",
+    "/usr/share/applications/szachy.desktop",
     "/usr/share/applications/brave.desktop",
     "/usr/share/applications/zadania.desktop",
     "/usr/share/applications/urzadzenia.desktop",
@@ -88,6 +91,8 @@ static const char *files[] = {
     "/usr/share/applications/mc.desktop",
     "/usr/share/applications/archiwa.desktop",
     "/usr/share/applications/instalator.desktop",
+    "/usr/share/applications/zegar.desktop",
+    "/usr/share/applications/ustawienia.desktop",
 };
 #define NFILES (int)(sizeof(files) / sizeof(files[0]))
 
@@ -351,6 +356,25 @@ static void cat_file(const char *path) {
         kputs("# NTP: Uniwersytet Mikolaja Kopernika w Toruniu\n");
         kputs("server ntp.zegar.umk.pl\n");
         kputs("server zegar.umk.pl\n");
+        kputs("# NTP daje UTC; zegar pokazuje strefe z /etc/localtime\n");
+        return;
+    }
+    if (streq(path, "/etc/localtime")) {
+        kputs(drivers_timezone_name()); kputs("\n");
+        return;
+    }
+    if (streq(path, "/etc/locale.conf")) {
+        kputs("LANG="); kputs(locale_language_locale()); kputs("\n");
+        kputs("# jezyk systemu: "); kputs(locale_language_name());
+        kputs(" ("); kputs(locale_language_code());
+        kputs("); zmiana: sudo language set pl|en, GUI: ustawienia\n");
+        return;
+    }
+    if (streq(path, "/etc/vconsole.conf")) {
+        kputs("KEYMAP="); kputs(locale_keyboard_code()); kputs("\n");
+        kputs("# uklad klawiatury: "); kputs(locale_keyboard_name());
+        kputs("; te same uklady dla jezyka pl i en; ");
+        kputs("zmiana: sudo keyboard set <uklad>\n");
         return;
     }
     if (streq(path, "/home/armani/czytaj.txt")) {
@@ -437,6 +461,7 @@ static void cat_file(const char *path) {
         else if (streq(tmp, "bezpieczenstwo")) kputs("security status");
         else if (streq(tmp, "pliki")) kputs("pliki");
         else if (streq(tmp, "snake")) kputs("snake");
+        else if (streq(tmp, "szachy")) kputs("szachy gui");
         else if (streq(tmp, "brave")) kputs("brave");
         else if (streq(tmp, "atom")) kputs("atom");
         else if (streq(tmp, "instalator")) kputs("installer");

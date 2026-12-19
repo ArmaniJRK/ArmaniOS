@@ -1,7 +1,7 @@
 # ArmaniOS — kernel ROBIN
 
 ArmaniOS to system operacyjny budowany od zera: jeden kernel
-bare-metal w C o nazwie **ROBIN** (aktualna wersja: **3.4**),
+bare-metal w C o nazwie **ROBIN** (aktualna wersja: **4.9**),
 pulpit graficzny rysowany przez kernel, shell **armash**,
 menedżer pakietów **getit** (alias `apt`), własny system
 plików **JRK**, agenci AI jako administratorzy systemu oraz
@@ -18,8 +18,13 @@ Zasady projektu:
   wersja jest odrzucana jako duplikat;
 - **każdy program ma `-help` i stronę `man`** (zasada w
   `AGENTS.md`, sprawdza `tools/check_help.py`);
-- **uczciwie o ograniczeniach** — czego nie ma (np. stacku
-  TCP/IP), system mówi wprost, zamiast udawać;
+- **uczciwie o ograniczeniach** — czego nie ma, system
+  mówi wprost, zamiast udawać;
+- **`CHANGELOG.md` po każdym commicie** — wpis na górze
+  pliku dla każdego commita, od początku repo;
+- **`README.md` zawsze od nowa jako całość** — opisuje
+  system tematycznie w całości, nie dopisujemy sekcji
+  co commit;
 - testowane w QEMU na trzech architekturach przed commitem,
   commity lokalne, nic nie jest pushowane bez polecenia.
 
@@ -62,7 +67,8 @@ zostanie zainstalowany na dysk.
 
 Pierwsza dystrybucja systemu to bootowalne ISO live
 **ArmaniOS_ROBIN_v.3.4.0.iso** (BIOS El Torito + UEFI, kernel
-ROBIN 3.4). Po uruchomieniu z ISO system działa w wersji live
+ROBIN 3.4; obecny kernel to 4.9, obrazy live przebudowuje
+`make images`). Po uruchomieniu z ISO system działa w wersji live
 z RAM, a graficzny instalator pozwala zainstalować go na dysk.
 Sumę kontrolną SHA256 dystrybucji podaje wydawca razem z plikiem
 ISO; przed użyciem warto ją porównać.
@@ -90,10 +96,15 @@ Ponownie: komenda `logo`. To samo logo jest na pasku zadań
 **zamiast przycisku START** — klik albo komenda `menu`
 (alias `start`) otwiera menu aplikacji.
 
-`uname -a` pokazuje kernel: `ROBIN 3.4 ArmaniOS x86_64`;
+Przy starcie kernela odtwarza się też **dźwięk startowy:
+głos Armaniego** (domyślnie włączony, `startup-sound off`
+wyłącza; szczegóły i prywatność assetu w sekcji „Sprzęt
+i sterowniki”).
+
+`uname -a` pokazuje kernel: `ROBIN 4.9 ArmaniOS x86_64`;
 `uname -s` samą nazwę (`ROBIN`), `-r` wersję, `-m`
 architekturę. Nazwa kernela jest też w `/proc/version`
-i `/etc/os-release` (`KERNEL="ROBIN 3.4"`).
+i `/etc/os-release` (`KERNEL="ROBIN 4.9"`).
 
 ## Pulpit i aplikacje GUI
 
@@ -105,9 +116,11 @@ programy są schowane w drzewie folderów (`/bin`, `/usr/bin`).
 
 Aplikacje pulpitu: Terminal, Zarządzanie dyskami,
 Zarządzanie siecią, Agenci AI, Bezpieczeństwo, Pliki,
-Snake, Brave, Zadania, Urządzenia, Zainstaluj ArmaniOS,
-Midnight Commander, Archiwa, Atom, Programy, nano, msedit,
-Remmina, PuTTY oraz mikser dźwięku (ikona w pasku).
+Snake, Szachy, Brave, Zadania, Urządzenia, Zainstaluj ArmaniOS,
+Midnight Commander, Archiwa, Atom, Programy, nano, msedit, Zegar, Ustawienia,
+Remmina, PuTTY, Gemini, Grok, Muse, ChatGPT, Proton Mail,
+GIMP, VLC, GOM Audio, Rufus oraz mikser
+dźwięku (ikona w pasku).
 
 - **Monitor zasobów po prawej stronie pulpitu** (domyślnie):
   CPU, architektura i kernel ROBIN, RAM kernela, uptime,
@@ -116,8 +129,16 @@ Remmina, PuTTY oraz mikser dźwięku (ikona w pasku).
   show|hide|auto on|auto off`): po lewej logo zamiast START,
   dalej **tylko aktualnie uruchomione programy**
   (aktywny wyróżniony, zminimalizowany `:min`, zasłonięty
-  innym oknem `:zasloniete`), po prawej ikona dźwięku,
-  `[Siec: UP]`, data i godzina z RTC.
+  innym oknem `:zasloniete`), po prawej w kolejności:
+  ikona głośnika i `[Dzwiek: ..%]`, ikona aktywnego łącza
+  internetowego, etykieta `[LAN]` / `[Wi-Fi]` /
+  `[Modem USB]` (albo `[Siec: brak/DOWN]`), układ
+  klawiatury `[PL]` / `[EN-US]`, data i godzina
+  z RTC. Klik układu otwiera Ustawienia (język i klawiatura). Ikona łącza stoi więc między `[Dzwiek]` a nazwą
+  połączenia i zmienia się zależnie od połączenia, które
+  faktycznie działa: wtyczka
+  Ethernet dla LAN, łuki fal dla Wi-Fi, modem z wtykiem USB
+  dla modemu USB; klik ikony albo etykiety otwiera GUI Sieć.
 - **Okna** mają po prawej stronie paska tytułu przyciski
   `[ _ ]` MINIMALIZUJ do paska, `[ [] ]` MAKSYMALIZUJ
   i `[ X ]` ZAMKNIJ; komendy `window
@@ -147,7 +168,7 @@ pokazuje `/bin/armash`.
   install/remove, kill, sshd start/stop, instalator itd.)
   wymagają root albo sudo; odmowa z podpowiedzią i audytem.
 - **PATH=/bin:/usr/bin** domyślnie: `/bin` to programy
-  systemowe kernela (145 programów), `/usr/bin` komendy
+  systemowe kernela (198 programów), `/usr/bin` komendy
   zainstalowanych pakietów getit. `ls /bin`, `which <prog>`,
   `echo $PATH`, wywołanie pełną ścieżką `/bin/<program>`
   działa; program spoza PATH nie uruchomi się (builtiny
@@ -209,8 +230,8 @@ Instalacja/usuwanie wymaga sudo. Źródła (`getit sources`):
 wbudowane ArmaniOS, **repozytorium Kali Linux**
 (`http://http.kali.org/kali kali-rolling ...`) oraz źródła
 sterowników 3rd party producentów — starych źródeł się nie
-usuwa. Bez stacku TCP/IP pobieranie z sieci jest
-niedostępne: źródła i pakiety są indeksem w kernelu,
+usuwa. Pobieranie pakietów z sieci nie jest jeszcze podłączone
+do stacku TCP/IP: źródła i pakiety są indeksem w kernelu,
 instalacja aktywuje program w RAM (`/usr/bin`).
 
 **Programy (sklep) GUI** (`programy`, `getit gui`, ikona na
@@ -264,21 +285,27 @@ agentami jest zawsze tylko dla człowieka/root.
   `@agent:<nazwa> <komenda>`, odpowiedzi
   `@agent-ok`/`@agent-denied`, domyślnie wyłączony — włącza
   człowiek), **dostawca** (wybrany dostawca AI, obserwator;
-  bez stacku TCP/IP prawdziwe API to uczciwy stub),
+  prawdziwe wywołanie API dostawcy to nadal uczciwy stub),
   **administrator** (agent-admin, pełne uprawnienia poza
   zarządzaniem agentami), **obserwator** (tylko odczyt
   statusu i logów), **instalacyjny** (pomaga w instalatorze,
   instalacja zawsze wymaga potwierdzenia człowieka).
-  Do tego **network** (interfejs zarezerwowany, bez sieci
-  nie da się włączyć) i **script** (skrypty w RAM). Każdy
+  Do tego **network** (interfejs sieciowy agentów;
+  komendy sieciowe tylko z uprawnieniem `siec`) i
+  **script** (skrypty w RAM). Każdy
   wbudowany działa przez swoje uprawnienia i audyt.
+  Komendy sieciowe (`ping`, `ping6`, `curl`, `wget`,
+  `tls`, `tornet`, `nslookup`, `dhclient`) agenci
+  wykonują tylko z uprawnieniem `siec`.
 - **Dostawcy do wyboru** (`agents providers`): OpenAI,
   Anthropic Claude, Google Gemini, Meta AI, xAI Grok,
   Mistral, DeepSeek, Qwen, Ollama lokalny, LM Studio,
   własny endpoint. `sudo agents provider <nazwa> [model]`,
   `sudo agents apikey <dostawca>` (klucz tylko w RAM, bez
-  echa, nie logowany), `agents ask`. Bez stacku TCP/IP
-  prawdziwe wywołanie API jest niedostępne i mówi to wprost.
+  echa, nie logowany), `agents ask`. Prawdziwe wywołanie
+  API dostawcy jest niedostępne i mówi to wprost (stack
+  HTTPS istnieje, ale klient API dostawców nie jest
+  podłączony).
 - **Aplikacja GUI „Agenci AI”** (ikona na pulpicie):
   wyświetla **wszystkich agentów** (wbudowanych, dodanych,
   dostawcę, serial, network i script) ze stanem, rolą i
@@ -322,6 +349,53 @@ agentami jest zawsze tylko dla człowieka/root.
   VirtualBox, Hyper-V, Xen, bhyve) i wirtualizację
   zagnieżdżoną, `sandbox` raportuje ograniczenia live/RAM.
 
+## Szachy i samonauka agentów
+
+Szachy (`szachy`, alias `chess`) mają pełną logikę gry:
+ruchy legalne z roszadą, biciem w przelocie i promocją,
+szach/mat/pat oraz remisy (reguła 50 ruchów, trzykrotne
+powtórzenie pozycji, za mało materiału na mata).
+
+- **Terminal**: `szachy` gra interaktywnie (ruch `e2e4` albo
+  prosta notacja `e4`/`Sf3`/`O-O`, `plansza`, `cofnij`,
+  `nowa`, `q`); te same ruchy działają z shella:
+  `szachy ruch e2e4`, `szachy e4`. Ruch nielegalny jest
+  odrzucany bez zmiany planszy.
+- **GUI**: `szachy gui` i ikona **Szachy** na pulpicie
+  otwierają okno z planszą i figurami (framebuffer x86_64,
+  tekstowo na ARM/ARM64), z przyciskami okien i wpisem
+  w pasku zadań tylko dla uruchomionego programu.
+- **Człowiek vs agent**: `szachy vs <agent>` (Ty białe) albo
+  `szachy vs <agent> czarne`; agent odpowiada silnikiem
+  minimax alfa-beta o głębokości 3.
+- **Agent vs agent**: `szachy auto <agent1> <agent2> [max]`
+  gra partię do końca (mat/pat/remis/limit półruchów,
+  głębokość 2), a `szachy turniej` rozgrywa turniej każdy
+  z każdym wśród włączonych agentów i pokazuje tabelę.
+  Gra człowieka jest wolna; agenci grają przez swoje
+  uprawnienia (agent włączony + uprawnienie `odczyt`),
+  a start i koniec partii trafiają do audytu (`agents log`).
+- **Zapis partii**: `szachy partia` pokazuje PGN ostatniej
+  partii; zapis jest w RAM i na JRK
+  (`/mnt/jrk/partia.pgn`), jeśli JRK jest zamontowany.
+- **Samonauka wszystkich agentów**: każdy agent (także
+  dodany i wyłączony) ma własny profil z wagami oceny
+  pozycji — materiał, mobilność, bezpieczeństwo króla
+  i centrum — lekko różnymi na starcie. Po każdej partii
+  wagi aktualizuje prosta reguła TD-podobna: błąd wyniku
+  względem przewidywania z materiału pomnożony przez
+  średnie cechy partii, z ograniczeniami wag. To proste
+  algorytmy w kernelu, **nie sieć neuronowa**; losowość
+  przy ruchach o zbliżonej ocenie i kara za powtarzanie
+  pozycji zapobiegają kręceniu się w kółko. Raport:
+  `szachy nauka` albo `agents learn status|raport`
+  (wagi, partie, wygrane/remisy/przegrane, ostatnia zmiana
+  wag), reset: `agents learn reset` (tylko człowiek).
+  Pamięć strategii żyje w RAM i zapisuje się na JRK
+  (`/mnt/jrk/szachy-nauka.txt`), jeśli zamontowany;
+  wczytuje się przy pierwszym użyciu, o ile RAM nie ma
+  nowszej nauki.
+
 ## Bezpieczeństwo i aktualizacje
 
 Zabezpieczenia wbudowane natywnie w kernel ROBIN
@@ -355,34 +429,247 @@ Zabezpieczenia wbudowane natywnie w kernel ROBIN
   słabych haseł; agenci tylko z uprawnieniem `security`.
   Bez łamania cudzych haseł.
 
+## Aplikacje AI: Gemini, Grok, Muse, ChatGPT
+
+Cztery aplikacje GUI z ikonami na pulpicie i oknami czatu:
+**Google Gemini** (`gemini`), **Grok** (`grok`), **Muse**
+(`Muse`) i **ChatGPT** (`chatgpt`). Każda ma w GUI opcje:
+**zaloguj na istniejące konto** (`<app> login <email>`),
+**zaloguj przez Google** (`<app> login-google <email>`),
+**utwórz nowe konto** (`<app> register <email>`), wylogowanie
+(`logout`), status i czat (`chat <tekst>`). Uczciwie: stack
+TCP/IP jest, ale logowanie u dostawcy i odpowiedzi modelu
+nie są podłączone (klient HTTPS/TLS istnieje, ale
+logowanie i API tych aplikacji nie) — formularze GUI tworzą
+tylko lokalną sesję w RAM, hasła nie są przyjmowane ani
+zapisywane, a klucze API żyją wyłącznie w RAM
+(`agents apikey`). Czat bez zalogowania jest odrzucany,
+po zalogowaniu wiadomość nie jest wysyłana do dostawcy
+i aplikacja mówi to wprost.
+
+## Proton Mail (poczta GUI)
+
+Aplikacja pocztowa **Proton Mail** (`protonmail`, alias
+`proton`) z fioletową ikoną koperty na pulpicie, w menu spod
+logo i w pasku zadań (tylko gdy uruchomiona). Okno GUI
+pokazuje konto, foldery **Odebrane / Wysłane / Szkice /
+Kosz** z liczbą wiadomości i nowych, listę wiadomości
+wybranego folderu oraz przyciski-komendy: **[Zaloguj]**
+(`protonmail login <email>`), **[Nowa]**
+(`protonmail compose <adres> <temat> :: <treść>` — szkic),
+wysyłka lokalna (`protonmail send <adres> <temat> :: <treść>`),
+czytanie (`read <nr>`), zmiana folderu
+(`folder odebrane|wyslane|szkice|kosz`), usuwanie do kosza
+i na stałe (`delete <nr>`), szukanie (`search <tekst>`),
+status i wylogowanie. Skrzynka startuje z lokalnymi
+wiadomościami powitalnymi; wszystko żyje tylko w RAM
+i znika po reboot. Uczciwie: prawdziwe logowanie do
+Proton (SRP, API HTTPS, klucze OpenPGP) i **szyfrowanie
+E2E nie są podłączone** — `protonmail status` i okno GUI
+raportują `E2E OpenPGP: NIEAKTYWNE`, hasła nie są
+przyjmowane ani zapisywane, a wiadomość z `send` trafia
+tylko do lokalnego folderu Wysłane i **nie jest wysyłana
+do Proton**. Agenci AI mogą czytać skrzynkę tylko
+z uprawnieniem `security` (biblioteka `armanios.mail`);
+logowanie, wylogowanie i wysyłka są tylko dla człowieka,
+każda operacja jest audytowana.
+
+## Multimedia: GIMP, VLC, GOM Audio i kodeki
+
+Trzy aplikacje GUI z ikonami na pulpicie (trzecia kolumna),
+w menu spod logo i w pasku zadań tylko gdy uruchomione;
+okna rysuje kernel na framebufferze, komendy działają też
+w terminalu i na ARM/ARM64 (pulpit tekstowy). Zrzuty:
+`docs/gimp.png`, `docs/vlc.png`, `docs/gom.png`.
+
+- **GIMP** (`gimp`) — edytor grafiki: prawdziwe płótno
+  w RAM do 64×48, dwie warstwy (tło + górna z przezroczystością,
+  `layer 0|1|merge`), narzędzia `fill`, `pixel`, `line`,
+  `rect`, `circle`, kolory nazwane i `rrggbb`, rozmiar pędzla,
+  filtry `filter invert|gray|blur`, `undo` (jeden krok),
+  `demo` (przykładowy obrazek), eksport **PPM (P6) i BMP
+  24-bit na JRK** (`gimp save /mnt/jrk/obraz.ppm`) i odczyt
+  PPM P6/P3 (`gimp open`). Uczciwie: to nie jest port GIMP —
+  bez formatu XCF, wtyczek i zaznaczeń; PNG/JPEG tylko
+  nagłówek i wymiary (libpng/libjpeg).
+- **VLC** (`vlc`) — odtwarzacz wideo: lista odtwarzania
+  (`sample`, `open <plik JRK>` z rozpoznaniem kontenera
+  i kodeka po nagłówku), `play|pause|stop|next|prev`,
+  `seek <s|+s|-s>`, `volume`, `rate` (tempo), `subtitles
+  <n|off>`, `audio-track <n>`, pasek postępu i stożek
+  w oknie GUI. Uczciwie: dekoderów wideo (H.264/H.265/VP9/
+  AV1) kernel nie ma — odtwarzanie to oś czasu i raport
+  kodeka, bez klatek; system mówi to przy każdym `play`.
+- **GOM Audio** (`gom`, aliasy `gom-audio`, `gomaudio`) —
+  odtwarzacz audio: lista odtwarzania, `play|pause|stop|
+  next|prev|seek|volume|rate`, equalizer `eq
+  flat|rock|pop|jazz|klasyczna|bas|wokal`, słupki
+  equalizera w oknie GUI. Uczciwie: dekoderów MP3/FLAC/
+  Vorbis/Opus/AAC brak — nagłówek rozpoznawany, odtwarzanie
+  to oś czasu i raport; prawdziwy dźwięk to ton testowy
+  AC97 (`aplay test`) i głos startowy.
+- **Rejestr kodeków** (`codecs`, alias `kodeki`): `codecs
+  list [wideo|audio|obraz]`, `codecs show <kodek>`,
+  `codecs detect <plik JRK>`, `codecs test` (rozpoznawanie
+  nagłówków). Wideo: H.264, H.265/HEVC, VP9, AV1, MPEG-4,
+  Theora; audio: AAC, MP3, FLAC, Vorbis, Opus, AC-3, PCM;
+  obraz: PNG, JPEG, BMP, PPM, GIF, XCF. Status każdego
+  kodeka jest jawny: `pelny` (PPM/BMP — zapis/odczyt),
+  `naglowek` (MP3/FLAC/PCM/PNG/JPEG/GIF — format i metadane)
+  albo `rejestr` (kodek znany, **dekodera brak**). Biblioteki:
+  `libavcodec` i `libavformat` w rejestrze `libs`.
+
 ## Sieć i narzędzia sieciowe
 
-Karta sieciowa jest wykrywana i MAC odczytywany naprawdę
-(e1000 na x86_64, virtio-net na ARM), ale **stacku TCP/IP
-nie ma** — narzędzia mówią to wprost: brak IP, DHCP, DNS,
-TX/RX i routingu. Aplikacja GUI zarządzania połączeniem
-(ikona Sieć) pokazuje kartę, link, transport i NTP.
+ArmaniOS ma własny **stack TCP/IP w kernelu ROBIN**
+(`kernel/netstack.c`, synchroniczny polling, jedno
+połączenie TCP naraz): Ethernet (e1000 na x86_64,
+virtio-net mmio na ARM/ARM64), ARP, IPv4, ICMP, UDP,
+DHCP, DNS A/AAAA (z fallbackiem DNS-over-TCP), TCP klient,
+HTTP GET oraz **HTTPS (TLS 1.3)** i **IPv6**. Firewall
+domyślny: INPUT DROP poza odpowiedziami na nasze
+zapytania/połączenia (plus NDP/RA IPv6), OUTPUT ACCEPT,
+każde połączenie audytowane w `security log`
+(`firewall`/`iptables` pokazuje reguły i liczniki).
 
-- `ifconfig` (lo + eth0, MAC, link), `iwconfig`/`iw`
-  (uczciwie brak Wi-Fi w QEMU), `bluetoothctl`,
-  `net status|list|up|down|dhcp` (alias `nmcli`, DHCP stub),
-  `nmap <cel>` (skan usług lokalnych zamiast udawania
-  skanu sieci);
+- **IPv4**: `dhclient`/`udhcpc` (adres, maska, brama, DNS
+  z DHCP; w QEMU user-net zwykle 10.0.2.15/24, brama
+  10.0.2.2, DNS 10.0.2.3), `ip addr|route|link|neigh`,
+  `ip addr add <adres>/<prefiks> [brama]` (statyczny),
+  `ping [-c n] <host>`, `nslookup|host|dig <nazwa>`,
+  `netstat`/`ss`, `ifconfig`, `net status|list|up|down|dhcp`
+  (alias `nmcli`), GUI Sieć pokazuje kartę, adresy
+  i transport. **Aktywne łącze i ikona w pasku**: `net
+  status` pokazuje typ działającego połączenia (LAN eth0 /
+  Wi-Fi wlan0 / modem USB usb0 albo brak), a ikona przy
+  zegarze i etykieta `[LAN]`/`[Wi-Fi]`/`[Modem USB]`
+  zmieniają się za nim; klik otwiera GUI Sieć. LAN jest
+  wykrywane z linku e1000/virtio-net. Kernel nie ma stacku
+  802.11 ani enumeracji modemów USB, więc wykryta karta
+  Wi-Fi ani kontroler USB nie stają się aktywne same —
+  do testów ikony służy jawna symulacja `net link
+  wifi|usb|lan|off` (etykieta z `*`, np. `[Wi-Fi*]`),
+  a `net link auto` wraca do wykrywania; agenci zmieniają
+  symulację tylko z uprawnieniem `siec`.
+- **IPv6**: adres **link-local** `fe80::/64` z EUI-64
+  (MAC) z DAD, **SLAAC** z Router Advertisement (prefiks
+  /64 + EUI-64, router domyślny, DNS z RDNSS; w QEMU
+  user-net: globalny `fec0::…/64`, router `fe80::2`),
+  **NDP** (Neighbor Solicitation/Advertisement, cache
+  sąsiadów), **ICMPv6** echo. Komendy: `ipv6 [status|rs]`
+  (`rs` wysyła Router Solicitation i czeka na RA),
+  `ip -6 addr|route|neigh`, `ip -6 addr add <adres>/64`,
+  `ping6 [-c n] <adres|host>` (adres, `::1`, link-local
+  albo nazwa przez DNS AAAA). Ograniczenie: TCP/HTTP/TLS/
+  Tor działają po IPv4; IPv6 obejmuje adresy, SLAAC, NDP,
+  ICMPv6 i DNS AAAA (bez TCP po IPv6 i DHCPv6).
+- **HTTP/HTTPS**: `curl [-I] [--tor] <http://|https://…>`,
+  `wget [--tor] <url>` pobierają ciało do RAM. HTTPS to
+  prawdziwy **klient TLS 1.3 w kernelu** (`kernel/tls.c`):
+  X25519 + `TLS_CHACHA20_POLY1305_SHA256`, HKDF,
+  weryfikacja Finished serwera (HMAC), SNI, raport
+  certyfikatu liścia (CN, SAN, odcisk SHA-256) i ostrzeżenie
+  wprost: **certyfikat jest NIEZWERYFIKOWANY** — kernel nie
+  ma magazynu CA, więc szyfrowanie działa, ale tożsamość
+  serwera nie jest potwierdzona (jak `curl -k`). Tylko
+  TLS 1.3 + ChaCha20-Poly1305 + X25519: serwer wymagający
+  TLS 1.2/AES/P-256 odrzuci handshake i system to raportuje.
+  Entropia kluczy: czas + MAC + liczniki (brak sprzętowego
+  RNG w kernelu). `tls <host>[:port]` robi sam handshake
+  z raportem, `tls selftest` sprawdza wektory RFC 7748
+  (X25519) i RFC 8439 (ChaCha20-Poly1305).
+- **Daemon Tor i biblioteka tornet** (`kernel/tordaemon.c/.h`,
+  `kernel/tornet.c/.h`): usługa Tor **w systemie** — programy
+  nie potrzebują zewnętrznego demona. `sudo tor start|stop|
+  restart` (tylko człowiek, audyt), `tor status|bootstrap|
+  catalog|circuit [new]|log|config|socks|selftest`, alias
+  `tordaemon`. Lokalny endpoint **SOCKS5 127.0.0.1:9050**
+  obsługiwany w procesie kernela (stack TCP/IP jest klientem,
+  bez nasłuchującego socketa); tornet, Brave (transport tor
+  i adresy `.onion`) oraz `curl --tor` używają go
+  automatycznie. Bootstrap 0→100% (konfiguracja, katalog,
+  sieć DHCP, wybór obwodu, transport), **katalog
+  przekaźników**: seed startowy z adresami dokumentacyjnymi
+  TEST-NET (nie prawdziwe relay'e, oznaczone wprost) albo
+  odświeżenie z konsensusu `tor catalog refresh
+  <http://host/tor/status-vote/current/consensus>` (parser
+  linii `r/s/w`, pierwsze 32 KiB, podpisy authorities
+  **niezweryfikowane** — brak magazynu kluczy). **Obwód**
+  guard→middle→exit wybierany z katalogu z wagami pasma
+  i wykluczeniem tej samej /16 oraz rodziny. Biblioteka
+  tornet: walidacja **.onion v3** (56 znaków base32, wersja 3,
+  suma SHA3-256), CONNECT po nazwie domeny (DNS i `.onion`
+  rozwiązuje Tor, nie lokalny DNS), HTTP i HTTPS (TLS 1.3)
+  przez tunel: `tornet status|circuit|check <host>|curl
+  <url>|lib|selftest`, zewnętrzne proxy nadal możliwe przez
+  `sudo tornet proxy <host> <port>`. API C:
+  `tordaemon_connect()`, `tor_socks5_connect()`,
+  `tornet_is_onion()`, `tornet_http_get()`,
+  `tornet_https_get()`; agenci: `armanios.tornet(...)` tylko
+  z uprawnieniem `siec` (status/circuit/catalog/curl),
+  start/stop/upstream tylko człowiek z sudo. Uczciwie:
+  **kernel nie implementuje protokołu komórek Tor** (ntor,
+  CREATE2/EXTEND2, relay AES-CTR, weryfikacja konsensusu),
+  więc transport do prawdziwej sieci Tor idzie przez
+  **upstream SOCKS5** daemona (domyślnie host QEMU
+  `10.0.2.2:9050`; zmiana `sudo tor upstream <host> <port>`,
+  wyłączenie `sudo tor upstream none`). Bez upstream daemon
+  **nie łączy się bezpośrednio i nie udaje anonimowości** —
+  CONNECT jest odrzucane z komunikatem.
 - **transport HTTP/HTTPS/Tor**: `net transport
   http|https|tor|status`, domyślnie HTTPS, zmiana wymaga
-  sudo; Tor to tryb prywatny z raportem obwodu
-  guard/middle/exit (nieustanowiony bez stacku). Używa go
-  Brave i aplikacja Sieć;
+  sudo; używa go Brave (https bezpośrednio przez TLS,
+  tor/.onion przez tornet) i aplikacja Sieć.
 - **NTP: serwer UMK w Toruniu** — `ntp.zegar.umk.pl`
   (zegar.umk.pl), Uniwersytet Mikołaja Kopernika, stratum 1,
   Polski Optyczny Zegar Atomowy. `net ntp`, `ntp
-  status|sync`, `date` pokazuje czas RTC i źródło NTP;
-  synchronizacja niedostępna bez UDP/IP;
+  status|sync` (UDP/123 na stacku): synchronizacja ustawia
+  zegar systemowy w RAM czasem UTC z serwera i pokazuje go
+  od razu w wybranej strefie lokalnej.
+- **Ustawienia zegara i strefa czasowa** (GUI **Zegar**:
+  ikona na pulpicie, menu logo, klik daty/czasu w pasku;
+  screenshot `docs/zegar.png`): domyślnie
+  **Europe/Warsaw** (CET/CEST). RTC (CMOS/PL031) i NTP
+  trzymają **UTC**, a pasek zadań, `date`, GUI zegara
+  i `ntp sync` pokazują czas lokalny wybranej strefy.
+  Lista 19 stref z bieżącym przesunięciem i skrótem
+  (m.in. Europe/London, Europe/Kyiv, UTC, Asia/Tokyo,
+  Australia/Sydney, Pacific/Auckland, America/New_York,
+  America/Los_Angeles) z regułami czasu letniego DST
+  EU/US/AU/NZ. Komendy: `clock gui|status|list`,
+  `timezone status|list`, `timedatectl status|
+  list-timezones`, alias `zegar`; zmiana systemowa tylko
+  człowiek z sudo: `sudo timezone set <strefa>` (albo klik
+  wiersza strefy w GUI), agenci mają tylko odczyt.
+  Wybrana strefa jest w `/etc/localtime` i żyje w RAM
+  wersji live (po reboot wraca Europe/Warsaw).
+- **Język i układ klawiatury** (GUI **Ustawienia**: ikona
+  na pulpicie, menu logo, klik `[PL]` w pasku; screenshoty
+  `docs/ustawienia.png`, `docs/instalator-jezyk.png`):
+  języki do wyboru **polski** (`pl`, domyślny, `pl_PL.UTF-8`)
+  i **angielski** (`en`, `en_US.UTF-8`) — w ustawieniach
+  oraz przy instalacji (kroki 1–2 instalatora). Rodzaje
+  układu klawiatury są **takie same dla obu języków**:
+  `pl` (polski programisty, QWERTY), `pl-qwertz` (polski
+  maszynistki, QWERTZ), `en-us` (English US) i `en-gb`
+  (English UK) można wybrać niezależnie od języka.
+  Komendy: `language|jezyk gui|status|list`,
+  `keyboard|klawiatura gui|status|list`, `ustawienia gui`,
+  alias `settings`; zmiana systemowa tylko człowiek z sudo
+  (`sudo language set pl|en`, `sudo keyboard set <układ>`,
+  albo klik wiersza w GUI), agenci mają tylko odczyt.
+  Pasek zadań pokazuje układ (`[PL]`, `[EN-GB]`), sterownik
+  PS/2 mapuje klawisze wg układu (QWERTZ zamienia Y/Z,
+  en-gb ma brytyjskie symbole; polskie znaki AltGr układu
+  `pl` nie mieszczą się w konsoli ASCII shella). Wybór jest
+  w `/etc/locale.conf` i `/etc/vconsole.conf`, żyje w RAM
+  wersji live (po reboot wraca pl + układ pl), a instalator
+  zapisuje go do `instalacja.txt` na JRK.
 - **Remmina GUI** (zdalny pulpit RDP/VNC/SSH/SPICE, lista
   połączeń, ikona na pulpicie) i **PuTTY** (sesje
   SSH/telnet/serial, ikona na pulpicie): SSH działa przez
   transport loopback kernela, RDP/VNC/telnet uczciwie
-  niedostępne bez stacku TCP/IP;
+  niedostępne (brak klientów tych protokołów).
 - terminalowo, **bez ikon na pulpicie**: `usb-modeswitch`
   (reguły modemów Huawei/ZTE/Sierra/Option/Alcatel/
   Qualcomm, switch sudo z audytem), `macchanger`
@@ -398,6 +685,10 @@ TX/RX i routingu. Aplikacja GUI zarządzania połączeniem
   mitm) są odrzucane i audytowane; agenci tylko
   z uprawnieniem `siec` (hasło/checklista: `security`).
   Bez łamania cudzych haseł i przechwytywania cudzego ruchu.
+- Agenci AI używają sieci tylko z uprawnieniem `siec`
+  (`ping`, `ping6`, `curl`, `wget`, `tls`, `tornet`,
+  `ipv6`, Brave z adresem sieciowym); odmowy i połączenia
+  trafiają do audytu (`agents log`, `security log`).
 
 ## SSH
 
@@ -411,7 +702,8 @@ fingerprint klucza hosta, auth hasłem konta (maks. 3 próby)
 albo kluczem z `authorized_keys`, shell z uprawnieniami
 konta (admin dalej wymaga sudo), audyt logowań w
 `security log`. Hosty zewnętrzne: `Network is unreachable`
-(brak stacku TCP/IP). To nie jest OpenSSH na drucie:
+(stack TCP/IP jest, ale protokołu SSH na drucie jeszcze
+nie ma). To nie jest OpenSSH na drucie:
 transport loopback/serial, szyfrowanie transportu jest
 zalążkiem, klucze znikają po reboot.
 
@@ -424,7 +716,9 @@ to wprost). `python` REPL, `python -c "kod"`,
 `python plik.py` (JRK lub wbudowane przykłady). Składnia:
 zmienne, `print`, `if/elif/else`, `while`, `for`,
 `def/return`, listy, słowniki, importy. Biblioteki:
-`math`, `random`, `time`, `os`, `sys`, `json`, `string`
+`math`, `random`, `time`, `os`, `sys`, `json`, `string`,
+`hashlib`, `base64`, `sqlite3`, `urllib`, `socket`, `ssl`,
+`xml`, `image` (na bibliotekach systemowych, sekcja niżej)
 oraz moduł `armanios` do zarządzania systemem (te same
 uprawnienia co shell/agent). Liczby zmiennoprzecinkowe
 w stałym przecinku. Brak klas, wyjątków, generatorów
@@ -437,6 +731,100 @@ Instalacja aktywuje moduł w RAM i zapisuje `.py` na JRK;
 import w natywnym Pythonie działa. Moduły zastępcze dla
 podzbioru Pythona, nie pełne biblioteki; lista także
 w GUI Programy.
+
+## Biblioteki systemowe i VirusTotal CLI
+
+Brakujące potrzebne biblioteki są w kernelu jako rejestr
+z realnymi minimalnymi implementacjami (`kernel/libs.c`,
+API `lib_*` w `kernel/libs.h`) — żadna nie udaje pełnego
+odpowiednika z Linuksa, zakres każdej pokazuje
+`libs show <nazwa>`, a `libs test [nazwa]` uruchamia testy
+z wektorami znanymi (np. SHA-256/MD5 dla „abc", CRC32 dla
+„123456789"). Komenda `libs list` pokazuje rejestr:
+
+- **libc** 1.0 — string/stdlib/stdio-lite (`lib_strlen`,
+  `strcpy`, `strstr`, `memcpy`, `atoi`, `itoa`,
+  `lib_snprintf` tylko `%s %d %u %x %c %%`; bez malloc
+  i plików stdio — pliki przez JRK);
+- **libm** 1.0 — matematyka stałopozycyjna x1000 bez FPU
+  (sqrt, sin, cos, pow całkowite; Python: `math`);
+- **libcrypto** 1.0 — SHA-256, SHA-1, MD5, base64, hex
+  (Python: `hashlib`, `base64`; komendy `sha256sum`,
+  `md5sum` dla pliku JRK albo `-s tekst`; MD5/SHA-1 tylko
+  do identyfikacji, szyfrowanie plików to ChaCha20,
+  transport to libssl);
+- **libz** 1.0 — CRC32 IEEE + kompresja RLE ArmaniOS
+  (to **nie** jest zlib/DEFLATE, nie czyta `.gz`/`.zip`);
+- **libjson** 1.0 — parser JSON z pełną walidacją, odczyt
+  kluczy najwyższego poziomu i generator z escapowaniem
+  (Python: `json`);
+- **libxml** 1.0 — parser podstawowy: element główny,
+  tekst tagu, liczenie tagów, walidacja zagnieżdżenia
+  (Python: `xml`; bez atrybutów/DTD/namespace);
+- **libsqlite** 1.0 — mała baza klucz-wartość w RAM
+  z zapisem na JRK (`/mnt/jrk/libsqlite.db`, format
+  `klucz=wartość`; Python: `sqlite3.set/get/delete/count/
+  save/load`). To **nie** jest SQLite: jedna tabela
+  (64 wiersze), bez JOIN, indeksów i transakcji;
+- **libpng** / **libjpeg** 1.0 — rozpoznanie formatu
+  i wymiary z nagłówków PNG (IHDR), JPEG (SOF), GIF, BMP
+  (Python: `image.info('test.png')` → `PNG 320x200`;
+  bez dekodowania pikseli);
+- **libnet** 1.0 — HTTP GET i gniazda TCP na stacku
+  TCP/IP (Python: `socket`, `urllib`; jedno połączenie
+  TCP naraz, klient, bez serwera);
+- **libssl** 1.0 — HTTPS GET na kliencie TLS 1.3
+  (Python: `ssl`; certyfikat **niezweryfikowany** — brak
+  magazynu CA, tylko GET bez nagłówków);
+- **libtor** 1.0 — daemon Tor i tornet: lokalny SOCKS5
+  127.0.0.1:9050, katalog przekaźników, obwód
+  guard/middle/exit, .onion v3 (`tordaemon_connect`,
+  `tornet_http_get`; komendy `tor`/`tornet`; ograniczenia
+  komórek Tor i upstream jak wyżej);
+- **libusb** 1.0 — wykrywanie kontrolera USB na
+  sterownikach kernela (transfery mass-storage przez
+  `pendrive`, bez ogólnych transferów bulk/control);
+- **libaudio** 1.0 — karta AC97/HDA/PC speaker, głośność
+  i wyciszenie (odtwarzanie tonów: `aplay`);
+- **libavcodec** / **libavformat** 1.0 — kodeki i kontenery
+  multimedialne: rejestr kodeków ze statusem każdego
+  i rozpoznawanie kontenerów po nagłówku (komendy `codecs`,
+  `vlc`, `gom`, `gimp`; szczegóły: sekcja „Multimedia:
+  GIMP, VLC, GOM Audio i kodeki");
+- **libgui** 1.0 — informacja o framebufferze i otwarcie
+  pulpitu GUI (okna/ikony rysuje `desktop.c`, bez własnego
+  toolkitu widgetów);
+- **libagent** 1.0 — rozszerzenie bibliotek agentów:
+  `armanios.libs()` listuje biblioteki systemowe,
+  `armanios.libs('list')` i `armanios.vt('file ...')` idą
+  przez uprawnienia per agent i audyt; zarządzanie
+  agentami dalej tylko człowiek/root.
+
+**VirusTotal CLI** (`vt`, alias `virustotal-cli`, programy
+terminalowe bez ikony pulpitu): analiza próbki **lokalnie
+i offline** — rozmiar, typ (PE/ELF/skrypt/obraz/PDF/ZIP/
+tekst/binaria), SHA-256/SHA-1/MD5, CRC32, entropia,
+sygnatury i podejrzane słowa kluczowe oraz heurystyka
+0–100 z werdyktem. Komendy: `vt file <plik JRK>`,
+`vt hash <md5|sha1|sha256>` (rozpoznaje hashe znane
+lokalnie), `vt report` (ostatni raport z RAM),
+`vt sample` (wbudowana nieszkodliwa próbka testowa
+`probka-test.txt`, zapisywana na JRK po zamontowaniu;
+z celowymi podejrzanymi słowami, to nie jest malware),
+`vt status`. Klucz API ustawia tylko człowiek komendą
+`vt apikey` — wpisywany bez echa, trzymany tylko w RAM,
+nie logowany, znika po reboot. Próbki **nie są wysyłane**
+bez wyraźnej zgody człowieka (`vt upload <plik>
+POTWIERDZAM`); stack sieciowy ma tylko HTTP/HTTPS GET
+bez nagłówka `x-apikey` i bez POST/multipart, więc
+zapytanie i wysyłka do VirusTotal API są uczciwie
+raportowane jako niedostępne zamiast udawane. Agenci AI
+mogą analizować próbki tylko z uprawnieniem `security`
+(przykładowy agent administrator analizuje próbkę
+w `agents builtin administrator`, obserwator dostaje
+odmowę) — odmowy i wykonania trafiają do audytu
+(`agents log`); ustawianie klucza i upload są zawsze
+tylko dla człowieka.
 
 ## Zadania, urządzenia i dyski
 
@@ -489,7 +877,10 @@ w GUI Programy.
 
 Ikona **Zainstaluj ArmaniOS** na pulpicie i podpowiedź
 w menu HOOD. Kreator GUI jak w instalatorach Linux:
-język, dysk docelowy z listy wykrytych (dysk live
+język polski/angielski i układ klawiatury (te same układy
+`pl`/`pl-qwertz`/`en-us`/`en-gb` dla obu języków; komendy
+`installer lang pl|en`, `installer keyboard <układ>`),
+dysk docelowy z listy wykrytych (dysk live
 odrzucany jako cel), partycjonowanie ESP 4 MiB (UEFI) +
 HOOD/kernel (BIOS) + JRK jako domyślny FS, użytkownik
 i hasło, **aktualizowanie getit podczas instalacji**
@@ -508,6 +899,55 @@ kreator tekstowy, instalacja raportuje brak dysku ATA.
 Hasło instalatora nie jest jeszcze zapisywane do kont
 zainstalowanego systemu.
 
+**Pendrive USB**: `pendrive list|status` wykrywa kontroler
+USB i cel mass-storage `/dev/sdb`, `pendrive mount|umount`
+montuje go w `/mnt/usb` (widok RAM), a instalacja systemu
+na pendrive działa przez instalator: `installer pendrive`
+wybiera pendrive jako cel (krok w GUI instalatora),
+`sudo pendrive install INSTALUJ` albo
+`sudo installer run INSTALUJ` zapisuje system sektorami
+ATA PIO z weryfikacją MBR/JRK. Instalacja wymaga sudo
+i potwierdzenia słowem INSTALUJ, ostrzega o kasowaniu
+całej zawartości pendrive'a i jest audytowana; agent AI
+nie instaluje bez potwierdzenia człowieka. Uczciwie:
+enumeracja urządzeń USB hosta nie jest jeszcze
+zaimplementowana — w QEMU cel pendrive to drugi dysk ATA
+`/dev/sdb`, raportowany wprost.
+
+**Rufus (ArmaniRufus)** — program podobny do Rufusa do
+tworzenia bootowalnego nośnika USB (ikona **Rufus** na
+pulpicie, menu logo, okno GUI z polami jak w Rufusie,
+screenshot `docs/rufus.png`; komendy `rufus`/`armanirufus`):
+wybór obrazu (`rufus image armanios-live.iso` — wbudowany
+ArmaniOS Live, albo plik JRK; `rufus sample` tworzy obraz
+testowy), urządzenie docelowe pendrive `/dev/sdb`
+(`rufus device /dev/sdb`; dysk live `/dev/sda` odrzucany),
+schemat partycji **MBR albo GPT** (`rufus scheme mbr|gpt`),
+system docelowy **BIOS, UEFI albo BIOS+UEFI**
+(`rufus firmware bios|uefi|bios+uefi`; GPT wymaga UEFI,
+jak w Rufusie), tryb zapisu DD/ISO (`rufus mode dd|iso`),
+system plików FAT32/NTFS/exFAT (`rufus fs ...`; partycja
+ESP zawsze FAT — wymóg UEFI), etykieta woluminu
+(`rufus label <nazwa>`, zapisywana do BPB partycji ESP),
+rozmiar klastra, szybkie formatowanie i sprawdzanie
+błędnych bloków (`rufus cluster/quick/badblocks`).
+Zapis jest prawdziwy: sektory obrazu kopiowane ATA PIO na
+pendrive, dla GPT budowana jest prawdziwa tablica GPT
+(protective MBR, nagłówek EFI PART z CRC32, wpisy partycji
+ESP i danych, kopia zapasowa na końcu dysku), dla MBR
+flaga boot i sygnatura 55AA, a po zapisie weryfikacja
+odczytu zwrotnego CRC32 źródło–cel (`rufus verify`).
+Start tylko `sudo rufus write ZAPISZ` (sudo + potwierdzenie
+słowem, ostrzeżenie o kasowaniu całej zawartości
+pendrive'a, audyt); agent AI nie zapisuje nośnika bez
+człowieka. Zweryfikowane w QEMU: zapis GPT/UEFI i boot
+nośnika przez OVMF, zapis MBR BIOS+UEFI i boot przez BIOS.
+Uczciwie: w QEMU cel to drugi dysk ATA `/dev/sdb`
+(enumeracja USB hosta niezaimplementowana), obce obrazy
+ISO9660 nie są rozpakowywane (tryb ISO kopiuje obraz live
+z tablicą partycji, DD zapisuje surowo), a na ARM/ARM64
+zapis dysku jest niedostępny i raportowany wprost.
+
 ## Sprzęt i sterowniki
 
 Cały sprzęt jest **wykrywany podczas ładowania systemu
@@ -525,6 +965,23 @@ zastępuje starą, starsza/równa jest odrzucana jako duplikat.
   `alsamixer`, `aplay`, `speaker-test`. **Ikona sterowania
   dźwiękiem w pasku** obok połączenia internetowego oraz
   daty i godziny; klik albo `mikser` otwiera okno miksera.
+- **Dźwięk startowy — głos Armaniego**: przy uruchamianiu
+  systemu odtwarza się notatka głosowa Armaniego (48 s,
+  domyślnie włączona, przez AC97 DMA w tle — boot i shell
+  nie blokują się). Sterowanie:
+  `startup-sound on|off|play|stop|status` (bez ikony
+  pulpitu, `-help`/`man` jak każdy program); wycisza też
+  `sound mute`. Asset jest **prywatny**: wygenerowany
+  `private/startup_voice.h` (IMA ADPCM mono 22050 Hz,
+  dekodowany i resamplowany do 48 kHz stereo w kernelu)
+  leży w katalogu `private/` objętym `.gitignore`, więc
+  **nie trafia do publicznego repo**; regeneracja z pliku
+  audio: `python3 tools/make_startup_voice.py <plik>`
+  (wymaga ffmpeg). Bez assetu system buduje się normalnie
+  i raportuje jego brak. Uwaga: obrazy live/ISO zbudowane
+  z prywatnym assetem zawierają głos — nie publikować ich
+  jako release bez decyzji Armaniego. Na ARM/ARM64 brak
+  AC97, więc dźwięk startowy uczciwie nie gra.
 - **Sprzęt sprzed 30 lat**: most ISA, COM1/LPT1, PS/2,
   ATA/IDE, RTC CMOS, VGA/SVGA, kontroler floppy FDC,
   Sound Blaster 16 ISA (reset DSP + wersja), NE2000
@@ -553,7 +1010,13 @@ zastępuje starą, starsza/równa jest odrzucana jako duplikat.
   Rewards, VPN i menu, strona startowa z gradientem, głową
   lwa i „Privacy. By Default.”, transport HTTP/HTTPS/Tor
   w oknie. Strony lokalne (`brave://welcome`,
-  `file:///etc/os-release`), https uczciwie brak sieci.
+  `about:armanios`, `file:///etc/os-release`) oraz
+  prawdziwe pobieranie `http://` i `https://` (TLS 1.3,
+  certyfikat niezweryfikowany — brak CA, okno mówi to
+  wprost); adresy `.onion` i transport tor idą przez
+  bibliotekę tornet (SOCKS5 do demona Tor). Treść strony
+  pokazuje się jako tekst (bez silnika HTML/JS).
+  Zrzut: `docs/brave-https.png`.
 - **Atom** — edytor/terminal GUI jak na zdjęciu: drzewo
   plików po lewej, zakładki edytora, menu kontekstowe
   z Open Terminal Here, panel terminala armash na dole.
@@ -568,6 +1031,9 @@ zastępuje starą, starsza/równa jest odrzucana jako duplikat.
 - **Snake** — grywalna plansza tekstowa 24×14, WASD/
   strzałki, `q` wyjście, wynik i koniec gry; turowa,
   bo serial jest blokujący. Agent AI nie uruchomi gry.
+- **Szachy** — terminal + GUI, człowiek vs agent, agent vs
+  agent i turniej, PGN oraz samonauka wag agentów
+  (szczegóły: sekcja „Szachy i samonauka agentów").
 - Narzędzia znane z Linuksa: `testdisk`, `gparted`,
   `nmap`, `ifconfig`, `iwconfig`, `hashcat`, `john`,
   `aircrack-ng`, `ettercap`, `wifite`, `mc`, `nano`,
@@ -583,7 +1049,7 @@ i `help` (opis, składnia, opcje, przykład) oraz
 listuje strony, `help <program>` daje krótką pomoc).
 Pomoc działa także dla komend admin (`halt -help` nie
 zatrzymuje systemu) i dla agentów z uprawnieniem odczyt.
-Aktualnie 145 programów w `/bin` i 154 strony man;
+Aktualnie 198 programów w `/bin` i 207 stron man;
 pokrycie sprawdza `python3 tools/check_help.py`.
 
 ## Struktura repozytorium
@@ -597,15 +1063,28 @@ tools/      make_images.py (obrazy live), check_help.py,
             make_font.py
 docs/       screenshoty pulpitu i aplikacji
 Makefile    budowanie kernela i obrazów, uruchamianie QEMU
-AGENTS.md   zasady projektu (m.in. -help/man dla programów)
+AGENTS.md   zasady projektu (m.in. -help/man, CHANGELOG,
+            README od nowa jako całość)
+CHANGELOG.md wszystkie zmiany w repo od początku,
+            wpis po każdym commicie
 ```
 
 ## Czego NIE ma (uczciwie)
 
-- **Brak stacku TCP/IP**: brak IP/DHCP/DNS/TX/RX, więc
-  internet, prawdziwe API dostawców agentów, RDP/VNC,
-  pobieranie pakietów i synchronizacja NTP są niedostępne;
-  konfiguracje i źródła są prawdziwe, połączenia nieudawane.
+- **Sieć jest minimalna**: stack synchroniczny (polling,
+  jedno połączenie TCP naraz, bez serwera TCP), TCP/HTTP/
+  TLS/Tor po IPv4, IPv6 bez TCP/DHCPv6; TLS 1.3 tylko
+  ChaCha20-Poly1305 + X25519 i **bez weryfikacji
+  certyfikatów** (brak magazynu CA, entropia z czasu/MAC);
+  daemon Tor jest w systemie (lokalny SOCKS5, katalog,
+  wybór obwodu), ale kernel nie implementuje komórek Tor
+  (ntor/CREATE2), więc prawdziwy obwód wymaga transportu
+  upstream SOCKS5; bez niego CONNECT jest odrzucane. Prawdziwe API dostawców agentów,
+  logowanie aplikacji AI i Proton Mail (SRP/API/OpenPGP,
+  E2E poczty), RDP/VNC, SSH na drucie
+  i pobieranie pakietów getit z sieci nadal nie są
+  podłączone i mówią to wprost; adresacja i cache
+  ARP/NDP żyją w RAM.
 - **Stan w RAM**: konta, hasła, pakiety, agenci, audyt,
   pliki JRK i ustawienia znikają po reboot wersji live.
 - **Model zadań kooperacyjny**: brak schedulera i prawdziwych
@@ -616,6 +1095,21 @@ AGENTS.md   zasady projektu (m.in. -help/man dla programów)
   nie CPython, SSH to nie OpenSSH na drucie, Win32/DOS to
   nie Wine/DOSBox, .deb tylko nieskompresowany, pip to
   moduły zastępcze. Każdy taki program mówi to wprost.
+- **Multimedia bez dekoderów kompresji**: GIMP maluje
+  i eksportuje PPM/BMP naprawdę, ale bez XCF; VLC i GOM
+  Audio rozpoznają kontenery/kodeki i prowadzą oś czasu,
+  lecz nie dekodują H.264/H.265/VP9/AV1 ani MP3/FLAC/
+  Vorbis/Opus/AAC (status każdego kodeka: `codecs list`).
+- **Biblioteki są minimalne, VirusTotal offline**:
+  libsqlite to baza klucz-wartość (nie SQLite), libz to
+  RLE+CRC32 (nie DEFLATE), libpng/libjpeg czytają tylko
+  nagłówki, a `vt` analizuje lokalnie — zapytanie/wysyłka
+  do VirusTotal API wymagałaby POST i nagłówka `x-apikey`,
+  których stack jeszcze nie ma, więc próbki nie wychodzą
+  z maszyny.
+- **Samonauka agentów jest prosta**: wagi TD aktualizowane
+  po partiach szachów, bez sieci neuronowej i bez uczenia
+  poza szachami; silnik to minimax alfa-beta głębokości 2–3.
 - **Testowane tylko w QEMU** (x86_64 BIOS/UEFI live, ARM
   i ARM64 virt), nie na prawdziwym sprzęcie/USB. ARM/ARM64:
   pulpit tekstowy, brak PS/2, ATA i framebuffera.

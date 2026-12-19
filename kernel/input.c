@@ -5,6 +5,7 @@
    rownolegle z serialem, wiec obie konsoles dzialaja naraz. */
 #include "input.h"
 #include "arch.h"
+#include "locale.h"
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -107,7 +108,10 @@ int input_init(void) {
 int input_kbd_ready(void) { return kbd_ready; }
 int input_mouse_ready(void) { return mouse_ready; }
 
-/* Scancodes set 1 -> znaki (uklad US, jak w QEMU sendkey). */
+/* Scancodes set 1 -> znaki. Baza QWERTY (pl programisty i
+   en-us); pl-qwertz zamienia Y/Z, en-gb ma brytyjskie symbole
+   (Shift+2 = ", Shift+' = @, klawisz \\ = #/~). Polskie znaki
+   AltGr ukladu pl nie mieszcza sie w konsoli ASCII shella. */
 static const char sc_plain[128] = {
     0, 27, '1','2','3','4','5','6','7','8','9','0','-','=', '\b', '\t',
     'q','w','e','r','t','y','u','i','o','p','[',']', '\n', 0, 'a','s',
@@ -148,6 +152,17 @@ static int kbd_byte(u8 sc) {
     if (sc == 0x3A) { caps_lock = !caps_lock; return -1; }
     if (sc & 0x80) return -1;             /* zwolnienie */
     char c = shift_down ? sc_shift[sc] : sc_plain[sc];
+    const char *layout = locale_keyboard_code();
+    if (layout[0] == 'p' && layout[2] == '-') {
+        /* pl-qwertz: Y i Z zamienione miejscami */
+        if (sc == 0x15) c = shift_down ? 'Z' : 'z';
+        else if (sc == 0x2C) c = shift_down ? 'Y' : 'y';
+    } else if (layout[3] == 'g') {
+        /* en-gb: brytyjskie symbole */
+        if (sc == 0x03 && shift_down) c = '"';
+        else if (sc == 0x28 && shift_down) c = '@';
+        else if (sc == 0x2B) c = shift_down ? '~' : '#';
+    }
     if (!c) return -1;
     if (caps_lock && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     else if (caps_lock && shift_down && c >= 'A' && c <= 'Z')
@@ -255,6 +270,9 @@ int input_handle(const char *line) {
     kputs("  klawiatura PS/2: ");
     kputs(input_kbd_ready() ? "gotowa (scancodes set 1 -> shell)\n"
                             : "NIE odpowiada\n");
+    kputs("  uklad klawiatury: "); kputs(locale_keyboard_name());
+    kputs(" ["); kputs(locale_keyboard_short());
+    kputs("] (keyboard list, zmiana: sudo keyboard set <uklad>)\n");
     kputs("  mysz PS/2: ");
     kputs(input_mouse_ready() ? "gotowa (pakiety 3-bajtowe, kursor "
                                 "na framebufferze, klik ikon/okien)\n"
