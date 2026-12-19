@@ -53,7 +53,13 @@ bo clang woła go jako linker):
 make            # kernel x86_64 + ARM + ARM64
 make images     # obrazy live: armanios-live.img i .iso (mtools, xorriso)
 python3 tools/check_help.py   # każdy program ma -help i man
+make test-qemu  # boot do shella i uname -m na x86_64, ARM i ARM64
 ```
+
+`make test-qemu` wymaga QEMU (`qemu-system-x86`, `qemu-system-arm`).
+Każda architektura uruchamiana jest z limitem 30 s; test sprawdza
+banner startowy, gotowość shella i odpowiedź na `uname -m`.
+Limit można zmienić przez `make test-qemu QEMU_TIMEOUT=60`.
 
 Uruchamianie w QEMU (wyjście z konsoli szeregowej: Ctrl+A, x):
 
