@@ -148,6 +148,13 @@ nano, msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
 Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus oraz
 mikser dźwięku (ikona w pasku).
 
+- **Spójne okna aplikacji:** wspólny pasek tytułu z przyciskami
+  minimalizacji, maksymalizacji i zamknięcia; kolor akcentu zależy
+  od aplikacji, a aktywne okno ma wyraźną ramkę. Panele tekstowe
+  otrzymały wyróżniony wiersz nagłówka i naprzemienne tło wierszy.
+  Brave i Atom zachowują własny układ przeglądarki i edytora.
+  Grafika działa na framebufferze x86_64; ARM/ARM64 pozostają
+  w trybie tekstowym.
 - **Tapeta pulpitu:** biały węgorz z zielonymi oczami na
   ciemnozielonym tle, domyślnie włączona; bitmapa 256×192 RGB565
   (`kernel/wallpaper_bitmap.h`, generowana

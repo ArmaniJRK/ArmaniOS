@@ -2,6 +2,11 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## Ujednolicenie interfejsów aplikacji GUI — 2026-12-19 (bez podbicia wersji, kernel ROBIN 5.6)
+
+- Dodano wspólne rysowanie pasków tytułu i przycisków okien, kolor akcentu aplikacji oraz ramkę aktywnego okna. W widokach listowych wprowadzono wyróżniony pierwszy wiersz i naprzemienne tła; zachowano osobny układ Brave i Atom. Zmieniono wyłącznie warstwę rysowania, nie zachowanie aplikacji.
+- Weryfikacja: kompilacja x86_64/ARM/ARM64 i `make test-qemu` przechodzą.
+
 ## Testy QEMU dla trzech architektur — 2026-12-19 (bez podbicia wersji, kernel ROBIN 5.6)
 
 - Dodano `make test-qemu` i `tools/test_qemu.py`: uruchamia x86_64, ARM i ARM64 w QEMU, sprawdza banner architektury, gotowość shella i wynik `uname -m`, z limitem czasu i diagnostyką wyjścia szeregowego. GitLab CI instaluje QEMU i uruchamia test po kontroli `-help`/`man`. Zweryfikowano lokalnie: wszystkie trzy testy QEMU przechodzą.

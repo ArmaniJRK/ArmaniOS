@@ -1583,6 +1583,42 @@ static void fb_circle(int cx, int cy, int r, u32 color) {
             if (i * i + j * j <= r * r) fb_rect(cx + i, cy + j, 1, 1, color);
 }
 
+static u32 fb_app_accent(int which) {
+    switch (which) {
+    case 1: return 0x1565C0;
+    case 3: return 0x6A1B9A;
+    case 7: return 0xFB542B;
+    case 13: return 0x528BFF;
+    case 14: return 0x2E7D32;
+    case 20: return 0x2E86AB;
+    case 26: return 0x5D4037;
+    case 27: return 0xF57C00;
+    case 28: return 0x1565C0;
+    default: return 0x2E86AB;
+    }
+}
+static void fb_window_header(int x, int y, int w, int h,
+                             int which, const char *title) {
+    fb_rect(x, y, w, h, fb_app_accent(which));
+    fb_rect(x, y + h - 1, w, 1, 0x263238);
+    fb_text(x + 10, y + (h - 16) / 2, title, 0xFFFFFF);
+    const char *btns[3] = { "_", "[]", "X" };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    for (int b = 0; b < 3; b++) {
+        int bx = x + w - 108 + b * 36;
+        int by = y + (h - 20) / 2;
+        fb_rect(bx, by, 32, 20, btn_bg[b]);
+        fb_rect(bx, by, 32, 1, 0x78909C);
+        fb_text(bx + (b == 1 ? 8 : 12), by + 2, btns[b], 0xFFFFFF);
+    }
+}
+static void fb_window_outline(int x, int y, int w, int h, u32 accent) {
+    fb_rect(x, y, w, 1, accent);
+    fb_rect(x, y + h - 1, w, 1, accent);
+    fb_rect(x, y, 1, h, accent);
+    fb_rect(x + w - 1, y, 1, h, accent);
+}
+
 /* Ikona aktywnego lacza w pasku (4.2), 28x22 w (x,y): LAN =
    wtyczka Ethernet z kablem, Wi-Fi = luki fal + kropka, modem
    USB = pendrive/modem z wtykiem USB i kreskami zasiegu,
@@ -1865,16 +1901,9 @@ static void fb_draw_atom(int wx, int wy, int ww, int wh) {
    dyskow po lewej, graficzny pasek partycji z kolorami,
    tabela partycji i wlasciwosci. */
 static void fb_draw_disks(int wx, int wy, int ww, int wh) {
-    fb_rect(wx, wy, ww, wh, 0xF0F0F0);
-    fb_rect(wx, wy, ww, 28, 0x1565C0);
-    fb_text(wx + 10, wy + 6, "Zarzadzanie dyskami - Acronis Disk Director (ArmaniOS)", 0xFFFFFF);
-    { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-      for (int b = 0; b < 3; b++) {
-          int bx = wx + ww - 108 + b * 36;
-          fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
-          fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
-      } }
+    fb_rect(wx, wy, ww, wh, 0xF6F7EB);
+    fb_window_header(wx, wy, ww, 28, 1,
+                     "Zarzadzanie dyskami - Acronis Disk Director (ArmaniOS)");
     const char *ops[] = { "Utworz", "Usun", "Formatuj", "Rozmiar",
                           "Przenies", "Konwertuj", "Zastosuj", "Cofnij" };
     for (int i = 0; i < 8; i++) {
@@ -1938,15 +1967,8 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
    szary dostepny. */
 static void fb_draw_programy(int wx, int wy, int ww, int wh) {
     fb_rect(wx, wy, ww, wh, 0xF6F7EB);
-    fb_rect(wx, wy, ww, 28, 0x2E7D32);
-    fb_text(wx + 10, wy + 6, "Programy - instalacja/aktualizacja (getit + python-pip)", 0xFFFFFF);
-    { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-      for (int b = 0; b < 3; b++) {
-          int bx = wx + ww - 108 + b * 36;
-          fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
-          fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
-      } }
+    fb_window_header(wx, wy, ww, 28, 14,
+                     "Programy - instalacja/aktualizacja (getit + python-pip)");
     int colw = (ww - 36) / 2;
     fb_rect(wx + 12, wy + 42, colw, wh - 96, 0xFFFFFF);
     fb_rect(wx + 24 + colw, wy + 42, colw, wh - 96, 0xFFFFFF);
@@ -2000,15 +2022,7 @@ static void fb_draw_programy(int wx, int wy, int ww, int wh) {
    wspolrzedne, status partii i podpowiedzi komend. */
 static void fb_draw_chess(int x, int y, int w, int h) {
     fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
-    fb_text(x + 10, y + 5, "Szachy (GUI)", 0xFFFFFF);
-    const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-    for (int b = 0; b < 3; b++) {
-        int bx = x + w - 108 + b * 36;
-        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
-        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
-    }
+    fb_window_header(x, y, w, 26, 20, "Szachy (GUI)");
     char pieces[64], status[96], detail[96];
     chess_gui_board(pieces, status, sizeof(status),
                     detail, sizeof(detail));
@@ -2067,15 +2081,7 @@ static void fb_draw_chess(int x, int y, int w, int h) {
 static void fb_draw_media(int which, int x, int y, int w, int h) {
     u32 bg = which == 26 ? 0x3E2723 : which == 27 ? 0x212121 : 0x10222E;
     fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
-    fb_text(x + 10, y + 5, app_title(which), 0xFFFFFF);
-    const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-    for (int b = 0; b < 3; b++) {
-        int bx = x + w - 108 + b * 36;
-        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
-        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
-    }
+    fb_window_header(x, y, w, 26, which, app_title(which));
     if (which == 26) {
         /* pasek narzedzi + paleta po lewej, plotno w srodku */
         fb_rect(x + 16, y + 44, 92, 420, 0x4E342E);
@@ -2147,15 +2153,7 @@ static void fb_draw_media(int which, int x, int y, int w, int h) {
    schemat, system docelowy), pasek postepu i przycisk START. */
 static void fb_draw_rufus(int x, int y, int w, int h) {
     fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
-    fb_text(x + 10, y + 5, app_title(31), 0xFFFFFF);
-    const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-    for (int b = 0; b < 3; b++) {
-        int bx = x + w - 108 + b * 36;
-        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
-        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
-    }
+    fb_window_header(x, y, w, 26, 31, app_title(31));
     /* pendrive po lewej */
     fb_rect(x + 70, y + 60, 60, 44, 0xB0BEC5);
     fb_rect(x + 82, y + 72, 12, 20, 0x37474F);
@@ -2251,16 +2249,8 @@ static void fb_draw_agents(int x, int y, int w, int h) {
     struct agents_gui_state st;
     agents_gui_get_state(&st);
     fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x6A1B9A);
-    fb_text(x + 10, y + 5, "Agenci AI (GUI) - dropdowny i +/-",
-            0xFFFFFF);
-    const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-    for (int b = 0; b < 3; b++) {
-        int bx = x + w - 108 + b * 36;
-        fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
-        fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
-    }
+    fb_window_header(x, y, w, 26, 3,
+                     "Agenci AI (GUI) - dropdowny i +/-");
     /* lewy panel: filtr (dropdown) + lista agentow */
     fb_rect(x + 24, y + 48, 520, 560, 0xFFFFFF);
     fb_rect(x + 24, y + 48, 520, 3, 0x6A1B9A);
@@ -2591,23 +2581,25 @@ static int draw_fb(int verbose) {
             fb_draw_agents(84, 36, 920, 660);
         } else {
         fb_rect(wx, wy, ww, wh, 0xF6F7EB);
-        fb_rect(wx, wy, ww, 26, 0x2E86AB);
-        fb_text(wx + 10, wy + 5, app_title(app_open), 0xFFFFFF);
-        /* przyciski: minimalizuj / maksymalizuj / zamknij */
-        const char *btns[3] = { "_", "[]", "X" };
-        const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
-        for (int b = 0; b < 3; b++) {
-            int bx = wx + ww - 108 + b * 36;
-            fb_rect(bx, wy + 3, 32, 20, btn_bg[b]);
-            fb_text(bx + (b == 1 ? 8 : 12), wy + 5, btns[b], 0xFFFFFF);
-        }
+        fb_window_header(wx, wy, ww, 26, app_open, app_title(app_open));
         char lines[24][72]; int ln = app_lines(app_open, lines);
         int maxrows = maxed ? 30 : 15;
         for (int i = 0; i < ln && i < maxrows; i++) {
+            int ry = wy + 32 + i * 20;
+            u32 row_bg = i == 0 ? 0xE3F2FD :
+                         i % 2 ? 0xFFFFFF : 0xF1F4F6;
+            fb_rect(wx + 8, ry, ww - 16, 19, row_bg);
+            fb_rect(wx + 8, ry, 3, 19,
+                    i == 0 ? fb_app_accent(app_open) : 0xCFD8DC);
             char tmp[72]; scpy(tmp, lines[i], 72);
-            fb_text(wx + 10, wy + 36 + i * 20, tmp, 0x10222E);
+            int max_chars = (ww - 30) / 8;
+            if (max_chars < 1) max_chars = 1;
+            if (max_chars < 72) tmp[max_chars] = 0;
+            fb_text(wx + 18, ry + 2, tmp,
+                    i == 0 ? fb_app_accent(app_open) : 0x263238);
         }
         }
+        fb_window_outline(wx, wy, ww, wh, fb_app_accent(app_open));
     }
     /* pasek zadan na dole (samoukrywajacy): ikona sieci + zegar */
     if (taskbar_visible) {
