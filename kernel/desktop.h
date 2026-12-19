@@ -18,6 +18,7 @@ int desktop_command_count(void);
 /* Komendy: desktop/gui, monitor/top, ifconfig, iwconfig, nmap, net.
    Zwraca 1, jesli linia byla jedna z nich. */
 int desktop_handle(const char *line);
+int desktop_gui_handle(const char *line);
 /* Ekran ladowania z logo ArmaniOS (start kernela, komenda logo). */
 void desktop_boot_splash(void);
 void desktop_open_app(int which);

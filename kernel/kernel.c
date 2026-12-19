@@ -171,6 +171,9 @@ int shell_execute_raw(const char *line) {
        w kontekscie agenta musza miescic sie w jego uprawnieniach */
     if (!agent_api_gate(line)) return 1;
     if (!users_authorize(line)) return 1;
+    /* kontrolki GUI przed handlerami programow: 'brave gui
+       dropdown' to menu, nie adres; bramki powyzej obowiazuja */
+    if (desktop_gui_handle(line)) return 1;
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;

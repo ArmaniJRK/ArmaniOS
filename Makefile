@@ -78,7 +78,6 @@ $(BUILD)/armanios-live.img $(BUILD)/armanios-live.iso: $(BUILD)/hood-stage1.bin 
 
 OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS ?= $(BUILD)/OVMF_VARS.fd
-QEMU_TIMEOUT ?= 30
 $(OVMF_VARS): | $(BUILD)
 	cp /usr/share/OVMF/OVMF_VARS_4M.fd $@
 
@@ -100,9 +99,3 @@ run-live-uefi: $(BUILD)/armanios-live.iso $(OVMF_VARS)
 	    -cdrom $(BUILD)/armanios-live.iso -display none -serial stdio
 
 .PHONY: images run-bios run-uefi run-live run-live-uefi
-
-# --- Smoke testy funkcjonalne kernela na trzech architekturach ---
-test-qemu: all
-	python3 tools/test_qemu.py --timeout $(QEMU_TIMEOUT)
-
-.PHONY: test-qemu

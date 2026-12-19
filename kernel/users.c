@@ -194,7 +194,7 @@ static const char *bin_programs[] = {
     "ip", "ping", "ping6", "ipv6", "nslookup", "host", "dig",
     "curl", "wget", "tls", "cacerts", "ca-store", "tornet", "tor", "tordaemon",
     "dhclient", "udhcpc", "netstat", "ss", "firewall", "iptables",
-    "testdisk", "gparted", "disks", "ntp", "taskbar", "logo", "menu", "start",
+    "testdisk", "gparted", "disks", "dyski", "ntp", "taskbar", "logo", "menu", "start",
     "clock", "timezone", "timedatectl", "zegar",
     "language", "jezyk", "keyboard", "klawiatura",
     "ustawienia", "settings",
@@ -382,7 +382,11 @@ static int is_admin_command(const char *line) {
     if (starts(line, "dpkg -i") || starts(line, "dpkg --install") ||
         starts(line, "dpkg -r") || starts(line, "dpkg --remove"))
         return 1;
+    /* Disk Director (5.9): op/apply tylko root/sudo, wszystkie
+       aliasy (tez dyski); odczyt (list/properties/check/plan)
+       bez sudo, undo planu bez sudo. */
     if (starts(line, "disks op") || starts(line, "disks apply") ||
+        starts(line, "dyski op") || starts(line, "dyski apply") ||
         starts(line, "diskdirector op") ||
         starts(line, "diskdirector apply") ||
         starts(line, "acronis op") || starts(line, "acronis apply"))
@@ -522,6 +526,21 @@ static int cmd_su(const char *arg) {
 
 static int cmd_sudo(const char *arg) {
     if (agent_ctx) {
+        /* Wyjatek Disk Director (5.9): przyciski GUI wykonuja
+           "sudo disks op/apply"; agent doszedl tu tylko przez
+           bramke uprawnienia dyski (agent_api_gate), wiec
+           wykonujemy sama komende dyskowa. Inne sudo agenta
+           nadal odrzucane. */
+        if (agent_admin_ctx &&
+            (starts(arg, "disks op") || starts(arg, "disks apply") ||
+             starts(arg, "dyski op") || starts(arg, "dyski apply") ||
+             starts(arg, "diskdirector op") ||
+             starts(arg, "diskdirector apply") ||
+             starts(arg, "acronis op") ||
+             starts(arg, "acronis apply"))) {
+            security_event("sudo disks: agent z uprawnieniem dyski");
+            return shell_execute(arg);
+        }
         kputs("sudo: tylko czlowiek w shellu "
               "(agent-admin dziala jak sudo po wlaczeniu przez root)\n");
         security_event("sudo: odmowa dla agenta AI");

@@ -71,7 +71,7 @@ static int persist_loaded_once;
 int persist_installed(void) { return fs_jrk_persistent(); }
 
 /* ---------- zapis ---------- */
-static char cfg_buf[4096];
+static char cfg_buf[8192];
 static void cfg_line(const char *key, const char *val) {
     scat(cfg_buf, key, (int)sizeof(cfg_buf));
     scat(cfg_buf, "=", (int)sizeof(cfg_buf));
@@ -119,6 +119,15 @@ int persist_save(void) {
     }
     cfg_num("startup_sound", (u64)drivers_startup_sound_enabled());
     cfg_line("brave_homepage", brave_homepage_url());
+    cfg_num("brave_shields", (u64)brave_shields_on());
+    cfg_num("brave_rewards", (u64)brave_rewards_on());
+    cfg_num("brave_vpn", (u64)brave_vpn_on());
+    cfg_num("brave_zoom", (u64)brave_zoom_pct());
+    cfg_num("brave_bookmarks_bar", (u64)brave_bookmarks_bar_on());
+    cfg_num("brave_default", (u64)brave_default_browser());
+    cfg_line("brave_search", brave_search_engine_name());
+    for (int i = 0; i < brave_bookmark_count(); i++)
+        cfg_line("brave_bookmark", brave_bookmark_at(i));
     if (!cfg_finish_write("/mnt/jrk/system.cfg")) return 0;
     /* agenci.cfg: rejestr agentow + dostawca/model (bez kluczy) */
     cfg_buf[0] = 0;
@@ -211,7 +220,7 @@ static int split_fields(char *line, char sep, char *fields[], int maxf) {
 
 int persist_load(void) {
     if (!fs_jrk_mounted() || crypto_locked()) return 0;
-    static char buf[4096];
+    static char buf[8192];
     int applied = 0;
     persist_loading = 1;
     int len = fs_jrk_read("/mnt/jrk/system.cfg", buf, sizeof(buf));
@@ -247,6 +256,32 @@ int persist_load(void) {
             drivers_startup_sound_set_enabled(streq(val, "1"));
         if (cfg_get(buf, "brave_homepage", val, sizeof(val)))
             brave_homepage_set(val);
+        {
+            int shields = 1, rewards = 0, vpn = 0, zoom = 100;
+            int bar = 1, def = 0;
+            char search[16]; search[0] = 0;
+            u64 v;
+            if (cfg_get(buf, "brave_shields", val, sizeof(val)))
+                shields = streq(val, "1");
+            if (cfg_get(buf, "brave_rewards", val, sizeof(val)))
+                rewards = streq(val, "1");
+            if (cfg_get(buf, "brave_vpn", val, sizeof(val)))
+                vpn = streq(val, "1");
+            if (cfg_get(buf, "brave_zoom", val, sizeof(val)) &&
+                parse_u64(val, &v)) zoom = (int)v;
+            if (cfg_get(buf, "brave_bookmarks_bar", val, sizeof(val)))
+                bar = streq(val, "1");
+            if (cfg_get(buf, "brave_default", val, sizeof(val)))
+                def = streq(val, "1");
+            cfg_get(buf, "brave_search", search, sizeof(search));
+            brave_settings_import(shields, rewards, vpn, zoom, bar,
+                                  def, search);
+            const char *bf = buf;
+            char bline[160];
+            while ((bf = cfg_next(buf, bf, "brave_bookmark", bline,
+                                  sizeof(bline))) != 0)
+                brave_bookmark_import(bline);
+        }
         if (cfg_get(buf, "current_user", val, sizeof(val)) &&
             users_exists(val))
             users_set_current(val);

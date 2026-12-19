@@ -173,7 +173,7 @@ enum perm {
     PERM_READ = 1,      /* odczyt statusu */
     PERM_GETIT = 2,     /* getit install/remove/update + pakiety */
     PERM_NET = 4,       /* zarzadzanie siecia (net up/down) */
-    PERM_DISKS = 8,     /* dyski tylko odczyt (testdisk/gparted/disks) */
+    PERM_DISKS = 8,     /* dyski: odczyt + Disk Director op/apply/undo/gui +/- */
     PERM_POWER = 16,    /* halt/reboot */
     PERM_SECURITY = 32, /* security/lockdown/update */
     PERM_AGENTS = 64,   /* zarzadzanie agentami: NIGDY dla agenta */
@@ -198,7 +198,7 @@ static const struct perm_def perm_defs[] = {
     { "odczyt",   PERM_READ,     "odczyt statusu" },
     { "getit",    PERM_GETIT,    "getit install/remove" },
     { "siec",     PERM_NET,      "zarzadzanie siecia" },
-    { "dyski",    PERM_DISKS,    "dyski tylko odczyt" },
+    { "dyski",    PERM_DISKS,    "dyski: odczyt i operacje Disk Director (op/apply)" },
     { "power",    PERM_POWER,    "halt/reboot" },
     { "secur",    PERM_SECURITY, "security/lockdown" },
     { "kod",      PERM_CODE,     "edytowanie i poprawianie kodu" },
@@ -298,6 +298,20 @@ static int is_help_command(const char *line) {
 static unsigned cmd_perm(const char *line) {
     /* pomoc -help/man: tylko odczyt, takze dla programow admin */
     if (is_help_command(line)) return PERM_READ;
+    /* Disk Director (5.9): kazda komenda dyskowa wymaga
+       uprawnienia dyski - odczyt (list/status/properties/check/
+       plan/select/part) i mutacje (op/apply/undo/gui plus/minus).
+       Wyjatek od "sudo tylko czlowiek": sudo disks op/apply
+       (przyciski GUI) tez wymaga dyski, nie jest darmowe. */
+    {
+        const char *d = line;
+        if (starts(d, "sudo ")) d += 5;
+        if (streq(d, "disks") || starts(d, "disks ") ||
+            streq(d, "dyski") || starts(d, "dyski ") ||
+            streq(d, "diskdirector") || starts(d, "diskdirector ") ||
+            streq(d, "acronis") || starts(d, "acronis "))
+            return PERM_DISKS;
+    }
     if (starts(line, "agents enable") || starts(line, "agents disable") ||
         starts(line, "agents revoke") || starts(line, "agents add") ||
         starts(line, "agents remove") || starts(line, "agents delete") ||
@@ -390,6 +404,13 @@ static unsigned cmd_perm(const char *line) {
         streq(line, "ipv6") || starts(line, "ipv6 ") ||
         starts(line, "brave http") || starts(line, "brave https") ||
         streq(line, "brave home") || streq(line, "przegladarka home") ||
+        starts(line, "brave search ") || starts(line, "brave download") ||
+        streq(line, "brave reload") || streq(line, "brave back") ||
+        streq(line, "brave forward") || starts(line, "brave tab new http") ||
+        starts(line, "przegladarka http") ||
+        starts(line, "przegladarka https") ||
+        starts(line, "przegladarka search ") ||
+        starts(line, "przegladarka download") ||
         streq(line, "dhclient") || streq(line, "udhcpc"))
         return PERM_NET;
     if (streq(line, "net up") || streq(line, "net down") ||
@@ -428,8 +449,7 @@ static unsigned cmd_perm(const char *line) {
     if (starts(line, "busybox cp") || starts(line, "busybox mv") ||
         starts(line, "busybox rm") || starts(line, "busybox mkdir"))
         return PERM_DISKS;
-    if (starts(line, "testdisk") || starts(line, "gparted") ||
-        streq(line, "disks") || streq(line, "dyski"))
+    if (starts(line, "testdisk") || starts(line, "gparted"))
         return PERM_DISKS;
     /* komendy zainstalowanych pakietow i getit update/list: odczyt */
     /* odczyt: help/info/echo/vm/sandbox/lscpu/lspci/lsusb/lsmod/
@@ -469,6 +489,9 @@ int agent_api_gate(const char *cmd) {
     if (need == 0 || !(current_agent->perms & need)) {
         audit(current_agent->name, current_agent->role, cmd,
               "ODMOWA (biblioteka, brak uprawnienia)");
+        if (need == PERM_DISKS)
+            security_event("agent dyski: ODMOWA zagniezdzona "
+                           "(brak uprawnienia dyski)");
         kputs("agent "); kputs(current_agent->name);
         kputs(": odmowa biblioteki, brak uprawnienia: ");
         kputs(need ? perm_label(need)
@@ -498,6 +521,9 @@ static int agent_exec(struct agent *ag, const char *cmd) {
     }
     if (!(ag->perms & need)) {
         audit(ag->name, ag->role, cmd, "ODMOWA (brak uprawnienia)");
+        if (need == PERM_DISKS)
+            security_event("agent dyski: ODMOWA (brak uprawnienia "
+                           "dyski, Disk Director)");
         kputs("agent "); kputs(ag->name); kputs(" (");
         kputs(role_name(ag->role));
         kputs("): odmowa, brak uprawnienia: ");

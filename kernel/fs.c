@@ -9,6 +9,7 @@
 #include "crypto.h"
 #include "netstack.h"
 #include "tornet.h"
+#include "persist.h"
 
 typedef unsigned int u32; typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -22,12 +23,14 @@ static int memeq(const u8 *p,const char *s,int n){for(int i=0;i<n;i++)if(p[i]!=(
 static u32 rd32(const u8 *p){return p[0]|p[1]<<8|(u32)p[2]<<16|(u32)p[3]<<24;}
 
 /* ---------- wykrywanie FS po sygnaturach ---------- */
+static int dd_drive; /* dysk dla fs_detect_drive (0=master) */
 static int read_at(unsigned base,unsigned off,u8 *buf){ /* 512B od base+off */
-    return drivers_disk_read_sector(base+off/512,buf);
+    return drivers_disk_read_sector_drive(dd_drive,base+off/512,buf);
 }
-const char *fs_detect_at(unsigned lba){
+const char *fs_detect_drive(int drive,unsigned lba){
     static u8 sec[512];
-    struct disk_info d; drivers_disk_info(&d);
+    struct disk_info d; drivers_disk_info_n(drive,&d);
+    dd_drive=drive;
     if(!d.present||!d.readable) return 0;
     if(!read_at(lba,0,sec)) return 0;
     if(memeq(sec,"JRK1",4)) return "JRK";
@@ -58,6 +61,7 @@ const char *fs_detect_at(unsigned lba){
     }
     return 0;
 }
+const char *fs_detect_at(unsigned lba){ return fs_detect_drive(0,lba); }
 static const char *known_fs[]={
  "FAT12","FAT16","FAT32","exFAT","NTFS","ext2","ext3","ext4",
  "ISO9660","UDF","HFS+","APFS","btrfs","XFS","F2FS","squashfs",
@@ -542,121 +546,733 @@ void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed)){
     fs_jrk_sync();
 }
 
-/* ---------- Brave (GUI, strony lokalne) ---------- */
+/* ---------- Brave (przegladarka GUI, 5.8) ----------
+   Pelny wyglad i funkcjonalnosc w stylu Brave ze zrzutu
+   Armaniego: pasek kart, pasek adresu (wstecz/dalej/odswiez/
+   home/gwiazdka), ikony Shields/Rewards/VPN/menu, pasek
+   zakladek, strona brave://welcome (gradient, lew,
+   "Privacy. By Default."). Prawdziwe: karty (8), historia
+   wstecz/dalej per karta, zakladki, historia globalna,
+   pobieranie na JRK, ustawienia (Shields/Rewards/VPN/
+   wyszukiwarka/zoom/pasek zakladek/domyslna), strony
+   brave://settings|bookmarks|history|downloads|rewards|
+   shields|vpn|newtab|welcome|version, wyszukiwanie z paska
+   adresu, tryb prywatny, HTTP/HTTPS (TLS 1.3) i .onion/Tor
+   przez tornet. Strona domowa: https://pl.xhamster.com.
+   Uczciwie: silnik renderowania to tekst ciala strony
+   (bez HTML/CSS/JS, obrazow i wideo), Rewards bez portfela
+   BAT/krypto, VPN bez tunelu WireGuard (wlaczenie przechodzi
+   na transport Tor), pobieranie do bufora 4 KiB. */
 #define BRAVE_DEFAULT_HOMEPAGE "https://pl.xhamster.com"
-static char brave_homepage[128]=BRAVE_DEFAULT_HOMEPAGE;
-static char brave_url[128]=BRAVE_DEFAULT_HOMEPAGE;
-static int brave_tabs=1;
-static char brave_page[4096];   /* cialo strony http (RAM) */
-static int brave_status;
-const char *brave_current_url(void){return brave_url;}
-const char *brave_homepage_url(void){return brave_homepage;}
-int brave_homepage_set(const char *url){
-    if(!url||!url[0])return 0;
-    scpy(brave_homepage,url,sizeof(brave_homepage));
+#define BRAVE_MAX_TABS 8
+#define BRAVE_MAX_BOOKMARKS 12
+#define BRAVE_MAX_HISTORY 16
+#define BRAVE_MAX_DOWNLOADS 8
+struct brave_tab {
+    char url[128];
+    char hist[8][128];
+    int hist_len, hist_pos, status;
+};
+static char brave_homepage[128] = BRAVE_DEFAULT_HOMEPAGE;
+static struct brave_tab brave_tabs_arr[BRAVE_MAX_TABS] = {
+    { BRAVE_DEFAULT_HOMEPAGE, { BRAVE_DEFAULT_HOMEPAGE }, 1, 0, 0 }
+};
+static int brave_tabs = 1;
+static int brave_active = 0;
+static char brave_page[4096];   /* cialo strony aktywnej karty */
+static int brave_shields = 1;
+static int brave_rewards = 0;
+static int brave_vpn = 0;
+static int brave_private = 0;
+static int brave_zoom = 100;
+static int brave_bookmarks_bar = 1;
+static int brave_default = 0;
+static char brave_search_engine[16] = "brave";
+static char brave_bookmarks[BRAVE_MAX_BOOKMARKS][128];
+static int brave_bookmark_n = 0;
+static char brave_history[BRAVE_MAX_HISTORY][128];
+static int brave_history_n = 0;
+struct brave_download { char name[40]; char url[128]; int size, ok; };
+static struct brave_download brave_downloads[BRAVE_MAX_DOWNLOADS];
+static int brave_download_n = 0;
+static int brave_blocked = 0;   /* licznik Shields (sesja) */
+
+static struct brave_tab *brave_cur(void) {
+    return &brave_tabs_arr[brave_active];
+}
+const char *brave_current_url(void) { return brave_cur()->url; }
+const char *brave_homepage_url(void) { return brave_homepage; }
+int brave_homepage_set(const char *url) {
+    if (!url || !url[0]) return 0;
+    scpy(brave_homepage, url, sizeof(brave_homepage));
     return 1;
 }
-int brave_tab_count(void){return brave_tabs;}
-int brave_gui_lines(char lines[][72],int max){
-    int i=0;
-    /* Pasek zakladek jak w prawdziwym Brave */
-    scpy(lines[i],"[Brave] Welcome to Brave  x  +",72);
-    if(brave_tabs>1){scat(lines[i],"  (zakladek: ",72);char nb[24];num(nb,brave_tabs);scat(lines[i],nb,72);scat(lines[i],")",72);}
+int brave_tab_count(void) { return brave_tabs; }
+int brave_active_tab(void) { return brave_active; }
+const char *brave_tab_url_at(int i) {
+    if (i < 0 || i >= brave_tabs) return "";
+    return brave_tabs_arr[i].url;
+}
+const char *brave_tab_title_at(int i) {
+    const char *u = brave_tab_url_at(i);
+    if (streq(u, "brave://welcome")) return "Welcome to Brave";
+    if (streq(u, "brave://newtab")) return "Nowa karta";
+    if (streq(u, "brave://settings")) return "Ustawienia";
+    if (streq(u, "brave://bookmarks")) return "Zakladki";
+    if (streq(u, "brave://history")) return "Historia";
+    if (streq(u, "brave://downloads")) return "Pobieranie";
+    if (streq(u, "brave://rewards")) return "Brave Rewards";
+    if (streq(u, "brave://shields")) return "Brave Shields";
+    if (streq(u, "brave://vpn")) return "Brave VPN";
+    if (streq(u, "brave://version")) return "O Brave";
+    if (starts(u, "https://")) return u + 8;
+    if (starts(u, "http://")) return u + 7;
+    return u;
+}
+int brave_shields_on(void) { return brave_shields; }
+int brave_rewards_on(void) { return brave_rewards; }
+int brave_vpn_on(void) { return brave_vpn; }
+int brave_private_on(void) { return brave_private; }
+int brave_zoom_pct(void) { return brave_zoom; }
+int brave_bookmarks_bar_on(void) { return brave_bookmarks_bar; }
+int brave_default_browser(void) { return brave_default; }
+const char *brave_search_engine_name(void) { return brave_search_engine; }
+int brave_can_back(void) { return brave_cur()->hist_pos > 0; }
+int brave_can_forward(void) {
+    return brave_cur()->hist_pos + 1 < brave_cur()->hist_len;
+}
+int brave_bookmark_count(void) { return brave_bookmark_n; }
+const char *brave_bookmark_at(int i) {
+    if (i < 0 || i >= brave_bookmark_n) return "";
+    return brave_bookmarks[i];
+}
+static int brave_bookmark_add(const char *url) {
+    for (int i = 0; i < brave_bookmark_n; i++)
+        if (streq(brave_bookmarks[i], url)) return 0;
+    if (brave_bookmark_n >= BRAVE_MAX_BOOKMARKS) return -1;
+    scpy(brave_bookmarks[brave_bookmark_n++], url, 128);
+    return 1;
+}
+int brave_bookmark_import(const char *url) {
+    if (!url || !url[0]) return 0;
+    return brave_bookmark_add(url) > 0;
+}
+void brave_settings_import(int shields, int rewards, int vpn,
+                           int zoom, int bar, int def,
+                           const char *search) {
+    brave_shields = shields ? 1 : 0;
+    brave_rewards = rewards ? 1 : 0;
+    brave_vpn = vpn ? 1 : 0;
+    if (zoom >= 50 && zoom <= 200) brave_zoom = zoom;
+    brave_bookmarks_bar = bar ? 1 : 0;
+    brave_default = def ? 1 : 0;
+    if (search && search[0])
+        scpy(brave_search_engine, search, sizeof(brave_search_engine));
+}
+static void brave_history_add(const char *url) {
+    if (brave_private) return;   /* tryb prywatny: bez historii */
+    if (brave_history_n > 0 &&
+        streq(brave_history[brave_history_n - 1], url)) return;
+    if (brave_history_n >= BRAVE_MAX_HISTORY) {
+        for (int i = 1; i < BRAVE_MAX_HISTORY; i++)
+            scpy(brave_history[i - 1], brave_history[i], 128);
+        brave_history_n = BRAVE_MAX_HISTORY - 1;
+    }
+    scpy(brave_history[brave_history_n++], url, 128);
+}
+static int brave_is_onion(const char *url) {
+    for (int i = 0; url[i]; i++)
+        if (starts(url + i, ".onion/") || starts(url + i, ".onion:") ||
+            (starts(url + i, ".onion") && !url[i + 6])) return 1;
+    return 0;
+}
+/* Pobierz http/https (Tor dla .onion / transportu tor / VPN)
+   do brave_page; zwraca bajty albo -1. */
+static int brave_fetch(const char *url) {
+    int https = starts(url, "https://");
+    int via_tor = brave_is_onion(url) || net_transport_is_tor() ||
+                  brave_vpn;
+    brave_cur()->status = 0;
+    brave_page[0] = 0;
+    int n = via_tor
+        ? (https ? tornet_https_get(url, brave_page,
+                                    (int)sizeof(brave_page),
+                                    &brave_cur()->status)
+                 : tornet_http_get(url, brave_page,
+                                   (int)sizeof(brave_page),
+                                   &brave_cur()->status))
+        : (https ? netstack_https_get(url, brave_page,
+                                      (int)sizeof(brave_page),
+                                      &brave_cur()->status)
+                 : netstack_http_get(url, brave_page,
+                                     (int)sizeof(brave_page),
+                                     &brave_cur()->status));
+    if (n < 0)
+        kputs(via_tor
+            ? "brave: nie udalo sie pobrac przez Tor "
+              "(demon Tor SOCKS5? tornet circuit)\n"
+            : "brave: nie udalo sie pobrac strony "
+              "(DNS/TCP/TLS/timeout)\n");
+    else if (via_tor)
+        kputs("brave: pobrano przez Tor (tornet SOCKS5)\n");
+    if (n >= 0 && brave_shields) brave_blocked += 3;
+    return n;
+}
+static void brave_navigate(const char *url) {
+    struct brave_tab *t = brave_cur();
+    scpy(t->url, url, sizeof(t->url));
+    /* historia karty: obetnij "dalej", dopisz wpis */
+    if (t->hist_len == 0 ||
+        !streq(t->hist[t->hist_pos], url)) {
+        t->hist_len = t->hist_pos + 1;
+        if (t->hist_len >= 8) {
+            for (int i = 1; i < 8; i++)
+                scpy(t->hist[i - 1], t->hist[i], 128);
+            t->hist_len = 7;
+        }
+        scpy(t->hist[t->hist_len++], url, 128);
+        t->hist_pos = t->hist_len - 1;
+    }
+    brave_history_add(url);
+    if (starts(url, "http://") || starts(url, "https://"))
+        brave_fetch(url);
+    else { t->status = 0; brave_page[0] = 0; }
+}
+/* Adres z paska: pelny URL, domena albo zapytanie wyszukiwarki. */
+static void brave_open_address(const char *addr) {
+    if (starts(addr, "http://") || starts(addr, "https://") ||
+        starts(addr, "brave://") || starts(addr, "about:") ||
+        starts(addr, "file://")) {
+        brave_navigate(addr);
+        return;
+    }
+    int dot = 0, space = 0;
+    for (int i = 0; addr[i]; i++) {
+        if (addr[i] == '.') dot = 1;
+        if (addr[i] == ' ') space = 1;
+    }
+    char url[128];
+    if (dot && !space) {
+        scpy(url, "https://", sizeof(url));
+        scat(url, addr, sizeof(url));
+        brave_navigate(url);
+        return;
+    }
+    /* wyszukiwanie wybrana wyszukiwarka */
+    if (streq(brave_search_engine, "google"))
+        scpy(url, "https://www.google.com/search?q=", sizeof(url));
+    else if (streq(brave_search_engine, "duckduckgo"))
+        scpy(url, "https://duckduckgo.com/?q=", sizeof(url));
+    else
+        scpy(url, "https://search.brave.com/search?q=", sizeof(url));
+    int n = slen(url);
+    for (int i = 0; addr[i] && n < 126; i++)
+        url[n++] = addr[i] == ' ' ? '+' : addr[i];
+    url[n] = 0;
+    kputs("brave: wyszukiwanie ("); kputs(brave_search_engine);
+    kputs("): "); kputs(url); kputs("\n");
+    brave_navigate(url);
+}
+static void brave_line_cat(char lines[][72], int *i, const char *a,
+                           const char *b) {
+    scpy(lines[*i], a, 72);
+    if (b) scat(lines[*i], b, 72);
+    (*i)++;
+}
+int brave_gui_lines(char lines[][72], int max) {
+    int i = 0;
+    const char *url = brave_current_url();
+    /* pasek kart jak w prawdziwym Brave */
+    lines[i][0] = 0;
+    for (int t = 0; t < brave_tabs && i < max; t++) {
+        char tb[40]; tb[0] = 0;
+        scat(tb, t == brave_active ? "[" : "(", sizeof(tb));
+        char title[24]; scpy(title, brave_tab_title_at(t), 24);
+        scat(tb, title, sizeof(tb));
+        scat(tb, " x", sizeof(tb));
+        scat(tb, t == brave_active ? "]" : ")", sizeof(tb));
+        scat(lines[i], tb, 72);
+        scat(lines[i], " ", 72);
+    }
+    scat(lines[i], "+", 72);
+    if (brave_private) scat(lines[i], "  [tryb prywatny]", 72);
     i++;
-    /* Pasek adresu: wstecz/dalej/odswiez, Shields, adres, ikony */
-    scpy(lines[i],"< > (odswiez) [Shields] ",72);scat(lines[i],brave_url,72);i++;
-    scpy(lines[i],"Ikony: [Shields] [Rewards] [VPN] [menu]  Transport: ",72);
-    scat(lines[i],net_transport_name(),72);
-    scat(lines[i],net_transport_is_tor()?" (Tor przez tornet SOCKS5)":"",72);i++;
-    if(streq(brave_url,"brave://welcome")||streq(brave_url,"about:armanios")){
-        scpy(lines[i++],"        [pomaranczowa glowa lwa Brave]",72);
-        scpy(lines[i++],"        Privacy. By Default.",72);
-        scpy(lines[i++],"Get Brave protection on every link you click. Just set",72);
-        scpy(lines[i++],"Brave as default and browse. Privately.",72);
-        scpy(lines[i++],"        [ Set Brave as default browser ]",72);
-        scpy(lines[i++],"        Skip",72);
-        scpy(lines[i++],"Strony: brave://welcome, about:armanios, http/https,",72);
-        scpy(lines[i++],"file:///etc/os-release, http://host/ (stack TCP/IP)",72);
-    }else if(starts(brave_url,"file://")){
-        scpy(lines[i],"Plik lokalny: ",72);scat(lines[i],brave_url+7,72);i++;
-        scpy(lines[i++],"(tresc: cat <plik> w terminalu)",72);
-    }else if(starts(brave_url,"http://")||starts(brave_url,"https://")){
-        scpy(lines[i],"HTTP ",72);
-        { char nb[12]; num(nb,(u64)brave_status); scat(lines[i],nb,72); }
-        scat(lines[i],starts(brave_url,"https://")?" (TLS 1.3, cert. niezweryfikowany)":" (stack TCP/IP)",72); i++;
-        /* pierwsze linie ciala strony */
-        const char *p=brave_page;
-        while(*p&&i<max-1){
-            int n=0; lines[i][0]=0;
-            while(p[n]&&p[n]!='\n'&&n<70)n++;
-            for(int k=0;k<n;k++)lines[i][k]=p[k]=='\r'?' ':p[k];
-            lines[i][n]=0; i++;
-            p+=n; if(*p=='\n')p++;
+    /* pasek adresu: wstecz/dalej/odswiez/home/gwiazdka, adres */
+    lines[i][0] = 0;
+    scat(lines[i], brave_can_back() ? "< " : "(<) ", 72);
+    scat(lines[i], brave_can_forward() ? "> " : "(>) ", 72);
+    scat(lines[i], "(odswiez) [home] [*] [Shields] ", 72);
+    scat(lines[i], url, 72);
+    i++;
+    /* ikony po prawej + transport */
+    lines[i][0] = 0;
+    scat(lines[i], brave_shields ? "[Shields ON] " : "[Shields off] ", 72);
+    scat(lines[i], brave_rewards ? "[Rewards ON] " : "[Rewards] ", 72);
+    scat(lines[i], brave_vpn ? "[VPN ON] " : "[VPN] ", 72);
+    scat(lines[i], "[menu]  transport: ", 72);
+    scat(lines[i], net_transport_name(), 72);
+    if (net_transport_is_tor() || brave_vpn) scat(lines[i], " (Tor)", 72);
+    i++;
+    /* pasek zakladek */
+    if (brave_bookmarks_bar && i < max) {
+        lines[i][0] = 0;
+        scat(lines[i], "Zakladki:", 72);
+        if (!brave_bookmark_n) scat(lines[i], " (brak - brave bookmark add)", 72);
+        for (int b = 0; b < brave_bookmark_n; b++) {
+            scat(lines[i], " ", 72);
+            char short_u[28]; scpy(short_u, brave_bookmarks[b], 28);
+            scat(lines[i], short_u, 72);
         }
-    }else{
-        scpy(lines[i++],"Adresy: http://, https:// (TLS 1.3), .onion (Tor)",72);
-        scpy(lines[i++],"Strony lokalne: brave://welcome, file:///etc/os-release",72);
+        i++;
     }
-    scpy(lines[i++],"Komendy: brave home, brave homepage [adres], brave tab",72);
-    return i<max?i:max;
-}
-static void brave_navigate(const char *args){
-        scpy(brave_url,args,sizeof(brave_url));
-        if(starts(args,"http://")||starts(args,"https://")){
-            brave_status=0; brave_page[0]=0;
-            int https=starts(args,"https://");
-            int onion=0;
-            for(int i=0;args[i];i++)
-                if(starts(args+i,".onion/")||starts(args+i,".onion:")||
-                   (starts(args+i,".onion")&&!args[i+6]))onion=1;
-            int via_tor=onion||net_transport_is_tor();
-            int n=via_tor
-                ?(https?tornet_https_get(args,brave_page,
-                                         (int)sizeof(brave_page),
-                                         &brave_status)
-                       :tornet_http_get(args,brave_page,
-                                        (int)sizeof(brave_page),
-                                        &brave_status))
-                :(https?netstack_https_get(args,brave_page,
-                                           (int)sizeof(brave_page),
-                                           &brave_status)
-                       :netstack_http_get(args,brave_page,
-                                          (int)sizeof(brave_page),
-                                          &brave_status));
-            if(n<0)kputs(via_tor
-                ?"brave: nie udalo sie pobrac przez Tor "
-                 "(demon Tor SOCKS5? tornet circuit)\n"
-                :"brave: nie udalo sie pobrac strony "
-                 "(DNS/TCP/TLS/timeout)\n");
-            else if(via_tor)
-                kputs("brave: pobrano przez Tor (tornet SOCKS5)\n");
+    if (i >= max) return max;
+    if (streq(url, "brave://welcome") || streq(url, "about:armanios")) {
+        brave_line_cat(lines, &i, "        [pomaranczowa glowa lwa Brave]", 0);
+        brave_line_cat(lines, &i, "        Privacy. By Default.", 0);
+        brave_line_cat(lines, &i, "Get Brave protection on every link you click. Just set", 0);
+        brave_line_cat(lines, &i, "Brave as default and browse. Privately.", 0);
+        brave_line_cat(lines, &i, brave_default
+            ? "        [ Brave jest domyslna przegladarka ]"
+            : "        [ Set Brave as default browser ]", 0);
+        brave_line_cat(lines, &i, "        Skip", 0);
+        brave_line_cat(lines, &i, "Strona domowa: ", brave_homepage);
+    } else if (streq(url, "brave://newtab")) {
+        brave_line_cat(lines, &i, "Nowa karta - Brave", 0);
+        brave_line_cat(lines, &i, "Strona domowa: ", brave_homepage);
+        brave_line_cat(lines, &i, "Wyszukiwarka: ", brave_search_engine);
+        brave_line_cat(lines, &i, "brave <adres|zapytanie>, brave search <tekst>", 0);
+        brave_line_cat(lines, &i, "brave://settings bookmarks history downloads", 0);
+    } else if (streq(url, "brave://settings")) {
+        brave_line_cat(lines, &i, "Ustawienia Brave", 0);
+        brave_line_cat(lines, &i, "Strona domowa: ", brave_homepage);
+        brave_line_cat(lines, &i, brave_shields
+            ? "Shields: ON (brave shields off)"
+            : "Shields: off (brave shields on)", 0);
+        brave_line_cat(lines, &i, brave_rewards
+            ? "Rewards: ON (brave rewards off)"
+            : "Rewards: off (brave rewards on)", 0);
+        brave_line_cat(lines, &i, brave_vpn
+            ? "VPN: ON = transport Tor (brave vpn off)"
+            : "VPN: off (brave vpn on = Tor)", 0);
+        brave_line_cat(lines, &i, "Wyszukiwarka: ", brave_search_engine);
+        { char zb[40]; scpy(zb, "Zoom: ", sizeof(zb));
+          char nb[12]; num(nb, (u64)brave_zoom); scat(zb, nb, sizeof(zb));
+          scat(zb, "% (brave zoom 50-200)", sizeof(zb));
+          brave_line_cat(lines, &i, zb, 0); }
+        brave_line_cat(lines, &i, brave_bookmarks_bar
+            ? "Pasek zakladek: ON" : "Pasek zakladek: off", 0);
+        brave_line_cat(lines, &i, brave_default
+            ? "Domyslna przegladarka: tak"
+            : "Domyslna przegladarka: nie (brave default)", 0);
+        brave_line_cat(lines, &i, "brave settings shields|rewards|vpn on|off", 0);
+    } else if (streq(url, "brave://bookmarks")) {
+        brave_line_cat(lines, &i, "Zakladki", 0);
+        if (!brave_bookmark_n)
+            brave_line_cat(lines, &i, "(brak) brave bookmark add [adres]", 0);
+        for (int b = 0; b < brave_bookmark_n && i < max - 1; b++) {
+            char lb[72]; char nb[12]; num(nb, (u64)(b + 1));
+            scpy(lb, nb, sizeof(lb)); scat(lb, ". ", sizeof(lb));
+            scat(lb, brave_bookmarks[b], sizeof(lb));
+            brave_line_cat(lines, &i, lb, 0);
         }
+    } else if (streq(url, "brave://history")) {
+        brave_line_cat(lines, &i, "Historia", 0);
+        if (!brave_history_n)
+            brave_line_cat(lines, &i, "(pusta) brave history clear czysci", 0);
+        for (int h = brave_history_n - 1; h >= 0 && i < max - 1; h--)
+            brave_line_cat(lines, &i, brave_history[h], 0);
+    } else if (streq(url, "brave://downloads")) {
+        brave_line_cat(lines, &i, "Pobieranie (na /mnt/jrk)", 0);
+        if (!brave_download_n)
+            brave_line_cat(lines, &i, "(brak) brave download [adres]", 0);
+        for (int d = 0; d < brave_download_n && i < max - 1; d++) {
+            char lb[72]; scpy(lb, brave_downloads[d].name, sizeof(lb));
+            scat(lb, brave_downloads[d].ok ? " OK " : " BLAD ", sizeof(lb));
+            char nb[12]; num(nb, (u64)brave_downloads[d].size);
+            scat(lb, nb, sizeof(lb)); scat(lb, " B", sizeof(lb));
+            brave_line_cat(lines, &i, lb, 0);
+        }
+    } else if (streq(url, "brave://rewards")) {
+        brave_line_cat(lines, &i, "Brave Rewards", 0);
+        brave_line_cat(lines, &i, brave_rewards
+            ? "Rewards: ON" : "Rewards: off (brave rewards on)", 0);
+        brave_line_cat(lines, &i, "Saldo BAT: 0.000 (bez portfela krypto,", 0);
+        brave_line_cat(lines, &i, "uczciwie: brak wyplat i reklam Rewards)", 0);
+    } else if (streq(url, "brave://shields")) {
+        brave_line_cat(lines, &i, "Brave Shields", 0);
+        brave_line_cat(lines, &i, brave_shields
+            ? "Shields: ON dla tej strony" : "Shields: off", 0);
+        { char lb[72]; scpy(lb, "Zablokowane w sesji: ", sizeof(lb));
+          char nb[12]; num(nb, (u64)brave_blocked);
+          scat(lb, nb, sizeof(lb));
+          scat(lb, " (licznik pogladowy)", sizeof(lb));
+          brave_line_cat(lines, &i, lb, 0); }
+        brave_line_cat(lines, &i, "brave shields on|off|status", 0);
+    } else if (streq(url, "brave://vpn")) {
+        brave_line_cat(lines, &i, "Brave VPN", 0);
+        brave_line_cat(lines, &i, brave_vpn
+            ? "VPN: ON - ruch przez Tor (tornet SOCKS5)"
+            : "VPN: off (brave vpn on)", 0);
+        brave_line_cat(lines, &i, "Uczciwie: brak tunelu WireGuard Brave VPN,", 0);
+        brave_line_cat(lines, &i, "prywatnosc daje transport Tor demona.", 0);
+    } else if (streq(url, "brave://version")) {
+        brave_line_cat(lines, &i, "Brave dla ArmaniOS (kernel ROBIN)", 0);
+        brave_line_cat(lines, &i, "Silnik: tekst ciala strony HTTP/HTTPS/Tor,", 0);
+        brave_line_cat(lines, &i, "bez HTML/CSS/JS/obrazow/wideo (uczciwie).", 0);
+        brave_line_cat(lines, &i, "Strona domowa: ", brave_homepage);
+    } else if (starts(url, "file://")) {
+        brave_line_cat(lines, &i, "Plik lokalny: ", url + 7);
+        brave_line_cat(lines, &i, "(tresc: cat <plik> w terminalu)", 0);
+    } else if (starts(url, "http://") || starts(url, "https://")) {
+        char lb[72]; scpy(lb, "HTTP ", sizeof(lb));
+        char nb[12]; num(nb, (u64)brave_cur()->status);
+        scat(lb, nb, sizeof(lb));
+        scat(lb, starts(url, "https://")
+             ? " (TLS 1.3, magazyn CA)" : " (stack TCP/IP)", sizeof(lb));
+        brave_line_cat(lines, &i, lb, 0);
+        const char *p = brave_page;
+        while (*p && i < max - 1) {
+            int n = 0; lines[i][0] = 0;
+            while (p[n] && p[n] != '\n' && n < 70) n++;
+            for (int k = 0; k < n; k++)
+                lines[i][k] = p[k] == '\r' ? ' ' : p[k];
+            lines[i][n] = 0; i++;
+            p += n; if (*p == '\n') p++;
+        }
+        if (!brave_page[0])
+            brave_line_cat(lines, &i, "(brak tresci - brave reload)", 0);
+    } else {
+        brave_line_cat(lines, &i, "Adresy: http://, https:// (TLS 1.3), .onion (Tor)", 0);
+        brave_line_cat(lines, &i, "Strony: brave://welcome|newtab|settings|bookmarks", 0);
+        brave_line_cat(lines, &i, "brave://history|downloads|rewards|shields|vpn", 0);
+    }
+    if (i < max)
+        brave_line_cat(lines, &i,
+            "brave tab|back|forward|reload|bookmark|history|download", 0);
+    return i < max ? i : max;
 }
-static int cmd_brave(const char *args){
-    if(args&&streq(args,"tab")){brave_tabs++;kputs("brave: nowa zakladka\n");}
-    else if(args&&streq(args,"home")){
-        kputs("brave: strona domowa ");kputs(brave_homepage);kputs("\n");
+static void brave_print_window(void) {
+    desktop_open_app(7);
+    char lines[24][72]; int n = brave_gui_lines(lines, 24);
+    kputs("+-- Brave (przegladarka GUI) --+\n");
+    for (int i = 0; i < n; i++) { kputs(lines[i]); kputs("\n"); }
+    kputs("'desktop' rysuje okno Brave na pulpicie/framebufferze\n");
+}
+static int brave_parse_num(const char *s) {
+    int v = 0, any = 0;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); any = 1; }
+    return any ? v : -1;
+}
+static void brave_tab_new(const char *url) {
+    if (brave_tabs >= BRAVE_MAX_TABS) {
+        kputs("brave: maks. 8 kart\n");
+        return;
+    }
+    struct brave_tab *t = &brave_tabs_arr[brave_tabs];
+    scpy(t->url, url, sizeof(t->url));
+    scpy(t->hist[0], url, 128);
+    t->hist_len = 1; t->hist_pos = 0; t->status = 0;
+    brave_active = brave_tabs++;
+    kputs("brave: nowa karta "); 
+    { char nb[12]; num(nb, (u64)brave_tabs); kputs(nb); }
+    kputs(": "); kputs(url); kputs("\n");
+    if (starts(url, "http://") || starts(url, "https://"))
+        brave_fetch(url);
+    brave_history_add(url);
+}
+static void brave_tab_close(int idx) {
+    if (brave_tabs <= 1) {
+        /* ostatnia karta: jak Brave - wraca do nowej karty */
+        brave_navigate("brave://newtab");
+        kputs("brave: zamknieto karte, nowa karta\n");
+        return;
+    }
+    if (idx < 0 || idx >= brave_tabs) idx = brave_active;
+    for (int i = idx + 1; i < brave_tabs; i++)
+        brave_tabs_arr[i - 1] = brave_tabs_arr[i];
+    brave_tabs--;
+    if (brave_active >= brave_tabs) brave_active = brave_tabs - 1;
+    kputs("brave: zamknieto karte, aktywna: ");
+    kputs(brave_current_url()); kputs("\n");
+}
+static void brave_download(const char *url) {
+    if (!starts(url, "http://") && !starts(url, "https://")) {
+        kputs("brave download: tylko http:// albo https://\n");
+        return;
+    }
+    /* nazwa pliku z konca adresu */
+    const char *base = url;
+    for (int i = 0; url[i]; i++) if (url[i] == '/') base = url + i + 1;
+    char name[40];
+    if (!base[0]) scpy(name, "pobrane.html", sizeof(name));
+    else {
+        int n = 0;
+        while (base[n] && base[n] != '?' && base[n] != '#' && n < 38) {
+            char c = base[n];
+            name[n] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                      c == '_' ? c : '_';
+            n++;
+        }
+        name[n] = 0;
+        if (!name[0]) scpy(name, "pobrane.html", sizeof(name));
+    }
+    int bytes = brave_fetch(url);
+    struct brave_download *d = 0;
+    if (brave_download_n < BRAVE_MAX_DOWNLOADS)
+        d = &brave_downloads[brave_download_n++];
+    else {
+        for (int i = 1; i < BRAVE_MAX_DOWNLOADS; i++)
+            brave_downloads[i - 1] = brave_downloads[i];
+        d = &brave_downloads[BRAVE_MAX_DOWNLOADS - 1];
+    }
+    scpy(d->name, name, sizeof(d->name));
+    scpy(d->url, url, sizeof(d->url));
+    d->size = bytes > 0 ? bytes : 0;
+    d->ok = 0;
+    if (bytes < 0) {
+        kputs("brave download: BLAD pobrania "); kputs(url); kputs("\n");
+        return;
+    }
+    char path[64]; scpy(path, "/mnt/jrk/", sizeof(path));
+    scat(path, name, sizeof(path));
+    if (fs_jrk_write_bin(path, (const unsigned char *)brave_page,
+                         bytes) < 0) {
+        kputs("brave download: pobrano, ale zapis na JRK nieudany "
+              "(zamontowany? sudo mkfs.jrk, mount)\n");
+        return;
+    }
+    d->ok = 1;
+    kputs("brave download: zapisano "); kputs(path); kputs(" (");
+    { char nb[12]; num(nb, (u64)bytes); kputs(nb); }
+    kputs(" B)\n");
+}
+static void brave_status(void) {
+    kputs("brave: karta ");
+    { char nb[12]; num(nb, (u64)(brave_active + 1)); kputs(nb);
+      kputs("/"); num(nb, (u64)brave_tabs); kputs(nb); }
+    kputs(" "); kputs(brave_current_url()); kputs("\n");
+    kputs("  strona domowa: "); kputs(brave_homepage); kputs("\n");
+    kputs("  Shields: "); kputs(brave_shields ? "ON" : "off");
+    kputs("  Rewards: "); kputs(brave_rewards ? "ON" : "off");
+    kputs("  VPN: "); kputs(brave_vpn ? "ON (Tor)" : "off");
+    kputs("  prywatny: "); kputs(brave_private ? "tak" : "nie");
+    kputs("\n  wyszukiwarka: "); kputs(brave_search_engine);
+    kputs("  zoom: ");
+    { char nb[12]; num(nb, (u64)brave_zoom); kputs(nb); }
+    kputs("%  zakladek: ");
+    { char nb[12]; num(nb, (u64)brave_bookmark_n); kputs(nb); }
+    kputs("  transport: "); kputs(net_transport_name()); kputs("\n");
+}
+static int cmd_brave(const char *args) {
+    if (!args || !args[0] || streq(args, "gui")) {
+        brave_print_window();
+        return 1;
+    }
+    if (streq(args, "status")) { brave_status(); brave_print_window(); return 1; }
+    if (streq(args, "home")) {
+        kputs("brave: strona domowa "); kputs(brave_homepage); kputs("\n");
         brave_navigate(brave_homepage);
-    }
-    else if(args&&streq(args,"homepage")){
-        kputs("brave homepage: ");kputs(brave_homepage);kputs("\n");
+    } else if (streq(args, "homepage")) {
+        kputs("brave homepage: "); kputs(brave_homepage); kputs("\n");
         kputs("brave home otwiera strone domowa; "
               "brave homepage <adres> zmienia ja\n");
-    }
-    else if(args&&starts(args,"homepage ")){
-        const char *url=args+9;
-        if(streq(url,"reset"))url=BRAVE_DEFAULT_HOMEPAGE;
+        brave_print_window();
+        return 1;
+    } else if (starts(args, "homepage ")) {
+        const char *url = args + 9;
+        if (streq(url, "reset")) url = BRAVE_DEFAULT_HOMEPAGE;
         brave_homepage_set(url);
-        kputs("brave homepage: ");kputs(brave_homepage);kputs("\n");
+        persist_save();
+        kputs("brave homepage: "); kputs(brave_homepage); kputs("\n");
+        brave_print_window();
+        return 1;
+    } else if (streq(args, "tab") || streq(args, "tab new") ||
+               streq(args, "newtab")) {
+        brave_tab_new("brave://newtab");
+    } else if (starts(args, "tab new ")) {
+        brave_tab_new(args + 8);
+    } else if (streq(args, "tab close") || streq(args, "close-tab")) {
+        brave_tab_close(brave_active);
+    } else if (starts(args, "tab close ")) {
+        brave_tab_close(brave_parse_num(args + 10) - 1);
+    } else if (streq(args, "tab list") || streq(args, "tabs")) {
+        for (int t = 0; t < brave_tabs; t++) {
+            kputs(t == brave_active ? "* " : "  ");
+            char nb[12]; num(nb, (u64)(t + 1)); kputs(nb);
+            kputs(". "); kputs(brave_tabs_arr[t].url); kputs("\n");
+        }
+        brave_print_window();
+        return 1;
+    } else if (starts(args, "tab ")) {
+        int idx = brave_parse_num(args + 4) - 1;
+        if (idx < 0 || idx >= brave_tabs)
+            kputs("brave tab: brak takiej karty (brave tab list)\n");
+        else {
+            brave_active = idx;
+            kputs("brave: karta "); kputs(brave_current_url());
+            kputs("\n");
+        }
+    } else if (streq(args, "back")) {
+        struct brave_tab *t = brave_cur();
+        if (t->hist_pos > 0) {
+            t->hist_pos--;
+            scpy(t->url, t->hist[t->hist_pos], sizeof(t->url));
+            kputs("brave: wstecz "); kputs(t->url); kputs("\n");
+            if (starts(t->url, "http")) brave_fetch(t->url);
+        } else kputs("brave: brak strony wstecz\n");
+    } else if (streq(args, "forward")) {
+        struct brave_tab *t = brave_cur();
+        if (t->hist_pos + 1 < t->hist_len) {
+            t->hist_pos++;
+            scpy(t->url, t->hist[t->hist_pos], sizeof(t->url));
+            kputs("brave: dalej "); kputs(t->url); kputs("\n");
+            if (starts(t->url, "http")) brave_fetch(t->url);
+        } else kputs("brave: brak strony dalej\n");
+    } else if (streq(args, "reload") || streq(args, "refresh")) {
+        kputs("brave: odswiezam "); kputs(brave_current_url());
+        kputs("\n");
+        if (starts(brave_current_url(), "http"))
+            brave_fetch(brave_current_url());
+    } else if (streq(args, "bookmark") || streq(args, "bookmark list") ||
+               streq(args, "bookmarks")) {
+        brave_navigate("brave://bookmarks");
+    } else if (streq(args, "bookmark add") || streq(args, "star")) {
+        int r = brave_bookmark_add(brave_current_url());
+        kputs(r > 0 ? "brave: dodano zakladke "
+                    : r == 0 ? "brave: zakladka juz jest "
+                             : "brave: limit zakladek (12) ");
+        kputs(brave_current_url()); kputs("\n");
+        if (r > 0) persist_save();
+    } else if (starts(args, "bookmark add ")) {
+        int r = brave_bookmark_add(args + 13);
+        kputs(r > 0 ? "brave: dodano zakladke " : "brave: zakladka ");
+        kputs(args + 13); kputs("\n");
+        if (r > 0) persist_save();
+    } else if (starts(args, "bookmark remove ")) {
+        int idx = brave_parse_num(args + 16) - 1;
+        if (idx < 0 || idx >= brave_bookmark_n)
+            kputs("brave bookmark remove: brak zakladki\n");
+        else {
+            kputs("brave: usunieto zakladke ");
+            kputs(brave_bookmarks[idx]); kputs("\n");
+            for (int i = idx + 1; i < brave_bookmark_n; i++)
+                scpy(brave_bookmarks[i - 1], brave_bookmarks[i], 128);
+            brave_bookmark_n--;
+            persist_save();
+        }
+    } else if (starts(args, "bookmark open ")) {
+        int idx = brave_parse_num(args + 14) - 1;
+        if (idx < 0 || idx >= brave_bookmark_n)
+            kputs("brave bookmark open: brak zakladki\n");
+        else brave_open_address(brave_bookmarks[idx]);
+    } else if (streq(args, "history")) {
+        brave_navigate("brave://history");
+    } else if (streq(args, "history clear")) {
+        brave_history_n = 0;
+        kputs("brave: historia wyczyszczona\n");
+    } else if (streq(args, "downloads")) {
+        brave_navigate("brave://downloads");
+    } else if (streq(args, "downloads clear")) {
+        brave_download_n = 0;
+        kputs("brave: lista pobierania wyczyszczona\n");
+    } else if (streq(args, "download")) {
+        brave_download(brave_current_url());
+    } else if (starts(args, "download ")) {
+        brave_download(args + 9);
+    } else if (streq(args, "settings")) {
+        brave_navigate("brave://settings");
+    } else if (starts(args, "settings ")) {
+        /* brave settings shields|rewards|vpn|bar on|off */
+        char sub[64]; scpy(sub, args + 9, sizeof(sub));
+        char cmd[80]; scpy(cmd, "brave ", sizeof(cmd));
+        scat(cmd, sub, sizeof(cmd));
+        return cmd_brave(cmd + 6);
+    } else if (streq(args, "shields") || streq(args, "shields status")) {
+        brave_navigate("brave://shields");
+    } else if (streq(args, "shields on") || streq(args, "shields off")) {
+        brave_shields = streq(args, "shields on");
+        persist_save();
+        kputs(brave_shields ? "brave Shields: ON\n"
+                            : "brave Shields: off\n");
+    } else if (streq(args, "rewards") || streq(args, "rewards status")) {
+        brave_navigate("brave://rewards");
+    } else if (streq(args, "rewards on") || streq(args, "rewards off")) {
+        brave_rewards = streq(args, "rewards on");
+        persist_save();
+        kputs(brave_rewards
+            ? "brave Rewards: ON (saldo BAT 0, bez portfela)\n"
+            : "brave Rewards: off\n");
+    } else if (streq(args, "vpn") || streq(args, "vpn status")) {
+        brave_navigate("brave://vpn");
+    } else if (streq(args, "vpn on") || streq(args, "vpn off")) {
+        brave_vpn = streq(args, "vpn on");
+        net_transport_handle(brave_vpn ? "tor" : "https");
+        persist_save();
+        kputs(brave_vpn
+            ? "brave VPN: ON - ruch przez Tor (bez WireGuard)\n"
+            : "brave VPN: off - transport https\n");
+    } else if (streq(args, "private") || streq(args, "private on") ||
+               streq(args, "private off")) {
+        brave_private = !streq(args, "private off");
+        kputs(brave_private
+            ? "brave: tryb prywatny ON (historia nie zapisywana)\n"
+            : "brave: tryb prywatny off\n");
+        if (brave_private) brave_tab_new("brave://newtab");
+    } else if (starts(args, "search ")) {
+        brave_open_address(args + 7);
+    } else if (starts(args, "search-engine ")) {
+        const char *e = args + 14;
+        if (streq(e, "brave") || streq(e, "google") ||
+            streq(e, "duckduckgo")) {
+            scpy(brave_search_engine, e, sizeof(brave_search_engine));
+            persist_save();
+            kputs("brave: wyszukiwarka "); kputs(e); kputs("\n");
+        } else kputs("brave search-engine: brave|google|duckduckgo\n");
+    } else if (starts(args, "zoom ")) {
+        int z = brave_parse_num(args + 5);
+        if (z >= 50 && z <= 200) {
+            brave_zoom = z;
+            persist_save();
+            kputs("brave: zoom ");
+            char nb[12]; num(nb, (u64)z); kputs(nb); kputs("%\n");
+        } else kputs("brave zoom: 50-200\n");
+    } else if (streq(args, "bookmarks-bar on") ||
+               streq(args, "bookmarks-bar off") ||
+               streq(args, "bar on") || streq(args, "bar off")) {
+        brave_bookmarks_bar = starts(args, "bookmarks-bar on") ||
+                              streq(args, "bar on");
+        persist_save();
+        kputs(brave_bookmarks_bar ? "brave: pasek zakladek ON\n"
+                                  : "brave: pasek zakladek off\n");
+    } else if (streq(args, "default") || streq(args, "set-default")) {
+        brave_default = 1;
+        persist_save();
+        kputs("brave: ustawiono jako domyslna przegladarke\n");
+    } else if (starts(args, "find ")) {
+        const char *needle = args + 5;
+        int count = 0, nl = slen(needle);
+        for (int i = 0; brave_page[i] && nl > 0; i++) {
+            int ok = 1;
+            for (int j = 0; j < nl; j++)
+                if (brave_page[i + j] != needle[j]) { ok = 0; break; }
+            if (ok) count++;
+        }
+        kputs("brave find: "); kputs(needle); kputs(" - ");
+        char nb[12]; num(nb, (u64)count); kputs(nb);
+        kputs(" wystapien na stronie\n");
+        brave_print_window();
+        return 1;
+    } else if (streq(args, "welcome")) {
+        brave_navigate("brave://welcome");
+    } else if (streq(args, "version") || streq(args, "about")) {
+        brave_navigate("brave://version");
+    } else if (streq(args, "menu")) {
+        brave_navigate("brave://settings");
+    } else {
+        brave_open_address(args);
     }
-    else if(args&&args[0]&&!streq(args,"gui")){
-        brave_navigate(args);
-    }
-    desktop_open_app(7);
-    char lines[16][72];int n=brave_gui_lines(lines,16);
-    kputs("+-- Brave (przegladarka GUI) --+\n");
-    for(int i=0;i<n;i++){kputs(lines[i]);kputs("\n");}
-    kputs("'desktop' rysuje okno Brave na pulpicie/framebufferze\n");
+    brave_print_window();
     return 1;
 }
 

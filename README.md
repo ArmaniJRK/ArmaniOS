@@ -1,8 +1,8 @@
-# ArmaniOS — kernel ROBIN 5.6
+# ArmaniOS — kernel ROBIN 5.9
 
 ArmaniOS to system operacyjny budowany od zera, określany przez
 Armaniego funkcja po funkcji. Jeden kernel bare-metal w C o nazwie
-**ROBIN** (aktualna wersja **5.6**) obsługuje pulpit graficzny,
+**ROBIN** (aktualna wersja **5.9**) obsługuje pulpit graficzny,
 shell **armash**, menedżer pakietów **getit** (alias `apt=getit`),
 własny system plików **JRK**, agentów AI jako administratorów,
 sieć TCP/IP z HTTPS, IPv6 i Torem oraz zestaw aplikacji GUI
@@ -22,7 +22,7 @@ są trwałe na partycji JRK dysku i wracają po reboot.
   wersja jest odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Zasada w
   `AGENTS.md`; pilnuje jej `tools/check_help.py`
-  (obecnie 213 programów w `/bin`, 222 strony man).
+  (obecnie 214 programów w `/bin`, 223 strony man).
 - **GUI odpowiada realnym komendom**, nie makietom.
 - **Ikony pulpitu tylko dla aplikacji GUI.** Narzędzia terminalowe
   (usb-modeswitch, macchanger, adb, VirusTotal CLI) nie mają ikon.
@@ -53,13 +53,7 @@ bo clang woła go jako linker):
 make            # kernel x86_64 + ARM + ARM64
 make images     # obrazy live: armanios-live.img i .iso (mtools, xorriso)
 python3 tools/check_help.py   # każdy program ma -help i man
-make test-qemu  # boot do shella i uname -m na x86_64, ARM i ARM64
 ```
-
-`make test-qemu` wymaga QEMU (`qemu-system-x86`, `qemu-system-arm`).
-Każda architektura uruchamiana jest z limitem 30 s; test sprawdza
-banner startowy, gotowość shella i odpowiedź na `uname -m`.
-Limit można zmienić przez `make test-qemu QEMU_TIMEOUT=60`.
 
 Uruchamianie w QEMU (wyjście z konsoli szeregowej: Ctrl+A, x):
 
@@ -130,9 +124,9 @@ też wycisza. Asset prywatny (patrz wyżej); bez niego system
 buduje się normalnie i raportuje brak. Regeneracja:
 `python3 tools/make_startup_voice.py <plik-audio>`.
 
-`uname -a` pokazuje `ROBIN 5.6 ArmaniOS x86_64`; nazwa kernela
+`uname -a` pokazuje `ROBIN 5.9 ArmaniOS x86_64`; nazwa kernela
 jest też w `/proc/version` i `/etc/os-release`
-(`KERNEL="ROBIN 5.6"`).
+(`KERNEL="ROBIN 5.9"`).
 
 ## Pulpit i aplikacje GUI
 
@@ -148,13 +142,6 @@ nano, msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
 Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus oraz
 mikser dźwięku (ikona w pasku).
 
-- **Spójne okna aplikacji:** wspólny pasek tytułu z przyciskami
-  minimalizacji, maksymalizacji i zamknięcia; kolor akcentu zależy
-  od aplikacji, a aktywne okno ma wyraźną ramkę. Panele tekstowe
-  otrzymały wyróżniony wiersz nagłówka i naprzemienne tło wierszy.
-  Brave i Atom zachowują własny układ przeglądarki i edytora.
-  Grafika działa na framebufferze x86_64; ARM/ARM64 pozostają
-  w trybie tekstowym.
 - **Tapeta pulpitu:** biały węgorz z zielonymi oczami na
   ciemnozielonym tle, domyślnie włączona; bitmapa 256×192 RGB565
   (`kernel/wallpaper_bitmap.h`, generowana
@@ -194,6 +181,35 @@ mikser dźwięku (ikona w pasku).
 - **Klawiatura i mysz PS/2** (x86_64): shell z klawiatury,
   kursor, klik ikon i okien. Status: `input status`.
   ARM/ARM64: serial.
+- **Wspólne kontrolki GUI wszystkich programów (5.7):** jak
+  panel Agentów z 5.6, każde okno programu GUI ma na dole
+  pasek kontrolek: **pole wyboru jako rozwijane menu
+  (dropdown)** z opcjami i checkboxami `[x]`/`[ ]` oraz
+  **przyciski `+`/`-`** (dodaj/usuń, włącz/wyłącz, następny/
+  poprzedni — zależnie od programu). Przykłady pól: Sieć —
+  łącze auto/lan/wifi/usb/off i `+ Wlacz`/`- Wylacz`; Brave —
+  strona home/welcome/newtab/settings/bookmarks/history/
+  downloads/rewards/shields/vpn i `+ Karta`/`- Karta`; Programy — pakiet
+  i `+ Instaluj`/`- Usun` (getit); Remmina/PuTTY — protokół
+  i `+ Polaczenie`/`+ Sesja` z usuwaniem; Dźwięk — głośność %;
+  Zegar — strefa czasowa; Ustawienia — język/klawiatura;
+  Rufus — schemat/system plików; Dyski — dysk i partycja +/-;
+  GIMP — kolor, VLC — tempo, GOM — equalizer, Proton Mail —
+  folder, Szachy — tryb, edytory/Pliki/MC/Archiwa — plik/folder
+  z tworzeniem i usuwaniem. Wybór i przyciski wykonują
+  **prawdziwe komendy programu** (mutacje przez sudo tam, gdzie
+  program tego wymaga; bramki uprawnień i audyt bez zmian).
+  Klik myszą: pole otwiera/zamyka menu, opcja wybiera, klik
+  poza menu zamyka, przyciski `+`/`-` działają jak komendy.
+  Komendy odpowiedniki: `gui dropdown|choose <wartosc>|plus|
+  minus|status` dla aktywnego okna, `gui <aplikacja> ...`
+  albo `<aplikacja> gui ...` dla dowolnego programu (np.
+  `brave gui dropdown`, `net gui choose wifi`); panel
+  tekstowy na serialu/ARM pokazuje te same pola i menu.
+  Agenci AI zachowują własny, bogatszy panel z 5.6
+  (filtr/uprawnienia/rodzaj/rola). Zrzuty: `docs/brave-gui.png`,
+  `docs/programy-gui.png`, `docs/net-gui.png`,
+  `docs/ustawienia-gui.png`.
 
 ## Shell armash, użytkownicy i programy
 
@@ -425,11 +441,42 @@ Stack synchroniczny, jedno TCP naraz, brak serwera TCP.
 
 **HTTPS:** TLS 1.3 (X25519, ChaCha20-Poly1305, SNI, GET/POST);
 Brave, curl https i transport agenta network działają.
-**Brave:** strona domowa domyślnie `https://pl.xhamster.com`;
-`brave home` otwiera stronę domową, `brave homepage` pokazuje ją,
-`brave homepage <adres>` zmienia, `brave homepage reset` przywraca
-domyślną; po instalacji wybór zapisywany w `system.cfg` na JRK,
-w live tylko RAM. Agenci otwierają `brave home` tylko z `siec`.
+**Brave (5.8) — pełny wygląd i funkcjonalność jak na zrzucie
+prawdziwego Brave:** pasek kart (aktywna biała, `x`, `+`), pasek
+adresu (wstecz/dalej/odśwież/home/gwiazdka, tarcza Shields
+w polu adresu), ikony **Shields/Rewards/VPN/menu** po prawej,
+pasek zakładek, strona `brave://welcome` z gradientem
+fioletowo-różowym, wzgórzami, lwem, kartą „Privacy. By
+Default.”, niebieskim przyciskiem „Set Brave as default
+browser” i „Skip” (`docs/brave.png`). Prawdziwe funkcje:
+**karty** do 8 (`brave tab new [adres]|close [n]|list|<n>`,
+klik karty/`+`/`x`), **historia wstecz/dalej** per karta
+(`brave back|forward|reload`), **zakładki**
+(`brave bookmark add [adres]|list|open <n>|remove <n>`,
+gwiazdka w pasku), **historia** globalna
+(`brave history [clear]`), **pobieranie** na `/mnt/jrk`
+(`brave download [adres]`, `brave downloads [clear]`, bufor
+4 KiB), **ustawienia** `brave://settings` (Shields/Rewards/
+VPN on|off, wyszukiwarka brave/google/duckduckgo, zoom
+50–200, pasek zakładek, domyślna przeglądarka), strony
+`brave://newtab|bookmarks|history|downloads|rewards|shields|
+vpn|version`, **tryb prywatny** (`brave private on|off`, bez
+zapisu historii), wyszukiwanie z paska adresu (`brave search
+<tekst>`, adres bez schematu = domena albo zapytanie),
+`brave find <tekst>`, `brave status`. Klik myszą PS/2: karty,
+`+`/`x`, wstecz/dalej/odśwież/home/gwiazdka, ikony Shields/
+Rewards/VPN (klik VPN przełącza), menu i przycisk welcome.
+Strona domowa domyślnie **`https://pl.xhamster.com`**;
+`brave home` otwiera ją, `brave homepage [adres|reset]`
+pokazuje/zmienia. Po instalacji homepage, ustawienia Brave
+i zakładki zapisywane w `system.cfg` na JRK i wracają po
+reboot; w live tylko RAM. Agenci używają sieciowych komend
+Brave tylko z uprawnieniem `siec`. Uczciwie: silnik
+renderowania to tekst ciała strony HTTP/HTTPS/Tor — bez
+HTML/CSS/JS, obrazów i wideo; **Rewards** bez portfela BAT
+i wypłat (saldo 0), **VPN** bez tunelu WireGuard (włączenie
+przechodzi na transport Tor przez tornet SOCKS5), Shields to
+przełącznik i licznik poglądowy, nie filtr treści.
 **Magazyn CA:** 32 rooty z bundle Mozilla (`kernel/ca_store.h`,
 generowany `tools/make_ca_store.py`, komenda `cacerts
 count|list|selftest`, alias `ca-store`); łańcuch certyfikatu
@@ -506,9 +553,56 @@ własna sieć, hasła i urządzenia.
 Zadania kooperacyjne (PID/stan/priorytet), `ps`, GUI Zadania
 z Kill proces; kernel i shell krytyczne. Urządzenia GUI:
 sterowniki newest-wins, enable/disable/rescan, instalacja `.inf`
-(sudo + audyt). Dyski: testdisk/gparted/disks, GUI w stylu
-Acronis (pasek partycji z MBR, plan/apply; format JRK prawdziwy,
-dysk live symulacja).
+(sudo + audyt).
+
+**Zarządzanie dyskami — Disk Director (5.9)** (`disks`, aliasy
+`dyski`, `diskdirector`, `acronis`; zrzut `docs/dyski.png`):
+okno GUI w stylu Acronis Disk Director — ciemnoniebieski
+nagłówek, toolbar operacji (Utwórz/Usuń/Formatuj/Rozmiar/
+Przenieś/Podziel/Połącz/Etykieta/Sprawdź/Zastosuj/Cofnij),
+lista dysków po lewej z zaznaczeniem, graficzny pasek partycji
+z segmentem nieprzydzielonym i zaznaczoną partycją, tabela
+Partycja/FS/Rozmiar/Boot/Etykieta/Status, panel operacji
+oczekujących i pasek statusu (wybrany dysk/partycja, plan,
+sudo/audyt). Klik myszy toolbaru dodaje operację do planu
+prawdziwą komendą `sudo disks op ...`, Zastosuj/Cofnij działają
+jak `sudo disks apply`/`disks undo`, klik dysku wybiera dysk,
+klik segmentu paska wybiera partycję; na dole wspólne
+kontrolki GUI 5.7 (dropdown dysku, `+ Partycja`/`- Partycja`).
+Komendy: `disks list|status`, `disks select sda|sdb|ram0`,
+`disks part pN`, `disks properties` (start, rozmiar, FS, boot,
+etykieta, wolne miejsce), `disks check [pN]` (prawdziwy
+odczyt: sygnatura MBR 0x55AA, zakresy, nakładanie, wykrywanie
+FS po sygnaturach także na sdb), `disks plan`,
+`sudo disks op <operacja> [pN] [wartość]` z operacjami
+`create [MiB] [fs]`, `delete`, `format [pN] [jrk|fat32|linux|
+swap|ntfs]`, `resize [pN] [MiB]`, `move [pN] [MiB]`,
+`convert [pN] <fs>`, `split [pN] [MiB]`, `merge [pN]`,
+`label [pN] <etykieta>`, `check [pN]` (polskie aliasy
+utwórz/usuń/formatuj/rozmiar/przenieś/konwertuj/podziel/
+połącz/etykieta/sprawdź — w shellu bez znaków diakrytycznych),
+`sudo disks apply`, `disks undo [ostatnia|wszystko]`.
+Operacje najpierw trafiają do planu oczekującego (max 12,
+walidacja argumentów i partycji), dopiero apply je wykonuje;
+bez sudo nie ma `op`/`apply`, plan/apply/odmowy trafiają do
+audytu security, a agent wykona mutacje tylko z uprawnieniem
+`dyski` (odczyt też wymaga `dyski`). Bezpieczeństwo:
+**`/dev/sda` (dysk live) jest zawsze chroniony** — apply to
+symulacja bez zapisu, check to prawdziwy odczyt. **`/dev/sdb`**
+(dysk docelowy, nie-live): prawdziwe edycje tablicy MBR
+(create w wolnym slocie po ostatniej partycji, delete, resize,
+move, split na dwie, merge z następną styczną, format = typ
+partycji + zerowanie pierwszego sektora, convert = zmiana
+typu) zapisywane sektorem i **weryfikowane odczytem**; błędy
+są raportowane wprost, nieudane operacje zostają w planie.
+**`/dev/ram0`**: prawdziwy format JRK, label i check.
+Uczciwie: move zmienia tylko wpis MBR, **bez kopiowania
+danych**; resize/merge nie powiększają systemu plików; format
+nie robi pełnego mkfs obcego FS; etykiety partycji żyją
+w rejestrze RAM (MBR nie ma pola etykiety) i znikają po
+reboot; GPT (wpis ochronny 0xEE) tylko odczyt/check, bez
+edycji. testdisk/gparted pozostają narzędziami tylko do
+odczytu.
 
 **Pendrive:** `pendrive list|status|mount|umount` (`/mnt/usb`),
 krok w instalatorze, `sudo pendrive install INSTALUJ`
@@ -634,6 +728,8 @@ LICENSE      MIT
   i WPA2-PSK są, asocjacji brak); Bluetooth wykrywanie; USB
   enumeracja tylko UHCI, EHCI/xHCI status portów; SSH niezgodne
   z OpenSSH; getit bez pobierania sieciowego.
+- Brave bez silnika HTML/CSS/JS (tekst ciała strony), Rewards
+  bez portfela BAT, VPN bez WireGuard (transport Tor).
 - Aplikacje AI i Proton bez prawdziwego logowania/API/E2E
   (transport agenta network do API dostawców działa).
 - Bez dekoderów wideo/audio — MP3/H.264 tylko parsery; GIMP bez
@@ -641,4 +737,6 @@ LICENSE      MIT
 - Win32/DOS minimalny podzbiór; Python podzbiór; samonauka proste
   wagi TD; biblioteka agenta nie ładowana jako kod maszynowy.
 - ARM/ARM64 pulpit tekstowy, brak live install, zapisu dysku
-  i AC97.
+  i AC97. Disk Director: dysk live tylko symulacja, edycje MBR
+  tylko na dysku docelowym sdb (x86_64 ATA), move bez
+  kopiowania danych, etykiety w RAM, GPT tylko odczyt.

@@ -8,19 +8,43 @@
      udokumentowany w README, ramdysk w RAM montowany /mnt/jrk,
      kompatybilny z DOS (nazwy 8.3 jako aliasy, atrybuty DOS)
      i Linux/Unix (uprawnienia, wlasciciel, dlugie nazwy),
-   - przegladarka GUI w stylu Brave (strony lokalne, brak sieci).
+   - przegladarka Brave (karty/zakladki/historia/pobieranie/
+   Shields/Rewards/VPN, HTTP/HTTPS/Tor, strona domowa
+   https://pl.xhamster.com).
    Pelny zapis tylko JRK; obce FS: wykrywanie + metadane, bez
    udawania zapisu. */
 void kputs(const char *s);
 int fs_handle(const char *line);
 /* Wykryj FS partycji od LBA start; zwraca nazwe lub 0. */
 const char *fs_detect_at(unsigned lba);
+/* Jak fs_detect_at, ale dla dysku master(0)/slave(1) (5.9). */
+const char *fs_detect_drive(int drive, unsigned lba);
 /* Linie okna Brave GUI. */
 int brave_gui_lines(char lines[][72], int max_lines);
 const char *brave_current_url(void);
 const char *brave_homepage_url(void);
 int brave_homepage_set(const char *url);
 int brave_tab_count(void);
+/* Brave 5.8: karty, Shields/Rewards/VPN, zakladki, ustawienia. */
+int brave_active_tab(void);
+const char *brave_tab_url_at(int i);
+const char *brave_tab_title_at(int i);
+int brave_shields_on(void);
+int brave_rewards_on(void);
+int brave_vpn_on(void);
+int brave_private_on(void);
+int brave_zoom_pct(void);
+int brave_bookmarks_bar_on(void);
+int brave_default_browser(void);
+const char *brave_search_engine_name(void);
+int brave_can_back(void);
+int brave_can_forward(void);
+int brave_bookmark_count(void);
+const char *brave_bookmark_at(int i);
+int brave_bookmark_import(const char *url);
+void brave_settings_import(int shields, int rewards, int vpn,
+                           int zoom, int bar, int def,
+                           const char *search);
 /* Dla Pythona/os: odczyt/zapis/listowanie JRK. */
 int fs_jrk_read(const char *path, char *buf, int max);
 int fs_jrk_write(const char *path, const char *text);

@@ -320,6 +320,14 @@ static int cmd_putty(const char *args) {
         }
         return 1;
     }
+    if (streq(sub, "remove") || streq(sub, "delete")) {
+        token(args, 1, a, sizeof(a));
+        struct profile *p = profile_find(putty_sessions, a);
+        if (!p) { kputs("putty: brak sesji o tej nazwie\n"); return 1; }
+        p->used = 0;
+        kputs("putty: usunieto sesje "); kputs(a); kputs("\n");
+        return 1;
+    }
     if (streq(sub, "connect") || streq(sub, "load")) {
         token(args, 1, a, sizeof(a));
         struct profile *p = profile_find(putty_sessions, a);
