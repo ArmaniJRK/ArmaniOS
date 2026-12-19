@@ -17,19 +17,19 @@ $(BUILD):
 # --- x86_64 (Multiboot1, QEMU -kernel) ---
 $(BUILD)/kernel-x86_64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/getit.h kernel/hood.h kernel/drivers.h kernel/agents.h kernel/security.h kernel/desktop.h kernel/users.h kernel/vfs.h kernel/snake.h kernel/chess.h kernel/fs.h kernel/tasks.h kernel/python.h kernel/ssh.h kernel/installer.h kernel/crypto.h kernel/tools.h kernel/armash.h kernel/input.h kernel/atom.h kernel/help.h kernel/programs.h kernel/editor.h kernel/exe.h kernel/win32.h kernel/agentlib.h kernel/remote.h kernel/busybox.h kernel/aiapps.h kernel/netstack.h kernel/tls.h kernel/tornet.h kernel/tordaemon.h kernel/libs.h kernel/vt.h kernel/protonmail.h kernel/media.h kernel/locale.h kernel/rufus.h $(STARTUP_VOICE_H) kernel/font8x16.h kernel/bootinfo.h arch/x86_64/arch.c arch/x86_64/boot.S arch/x86_64/linker.ld | $(BUILD)
 	$(CLANG) --target=x86_64-elf $(CFLAGS) -DARCH_X86_64 -mcmodel=small -mno-red-zone -mno-mmx -mno-sse \
-	    -fuse-ld=lld -T arch/x86_64/linker.ld \
+	    -fuse-ld=lld -Wl,--no-pie -T arch/x86_64/linker.ld \
 	    arch/x86_64/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/x86_64/arch.c -o $@
 
 # --- ARM 32-bit (QEMU virt, Cortex-A15) ---
 $(BUILD)/kernel-arm.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/arm/arch.c arch/arm/boot.S arch/arm/linker.ld | $(BUILD)
 	$(CLANG) --target=arm-none-eabi -mcpu=cortex-a15 $(CFLAGS) -DARCH_ARM \
-	    -fuse-ld=lld -T arch/arm/linker.ld \
+	    -fuse-ld=lld -Wl,--no-pie -T arch/arm/linker.ld \
 	    arch/arm/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/arm/arch.c -o $@
 
 # --- ARM64 / AArch64 (QEMU virt, Cortex-A57) ---
 $(BUILD)/kernel-arm64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/arm64/arch.c arch/arm64/boot.S arch/arm64/linker.ld | $(BUILD)
 	$(CLANG) --target=aarch64-none-elf -mcpu=cortex-a57 $(CFLAGS) -DARCH_ARM64 -mgeneral-regs-only \
-	    -fuse-ld=lld -T arch/arm64/linker.ld \
+	    -fuse-ld=lld -Wl,--no-pie -T arch/arm64/linker.ld \
 	    arch/arm64/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c arch/arm64/arch.c -o $@
 
 # --- Uruchamianie w QEMU (konsola szeregowa w terminalu, wyjscie: Ctrl+A x) ---
@@ -52,11 +52,11 @@ clean:
 
 # --- HOOD BIOS (stage1 MBR + stage2 menu) ---
 $(BUILD)/hood-stage1.bin: boot/hood_bios_stage1.S boot/stage1.ld | $(BUILD)
-	$(CLANG) --target=i386-elf -nostdlib -fuse-ld=lld -T boot/stage1.ld $< -o $(BUILD)/hood-stage1.elf
+	$(CLANG) --target=i386-elf -nostdlib -fuse-ld=lld -Wl,--no-pie -T boot/stage1.ld $< -o $(BUILD)/hood-stage1.elf
 	objcopy -O binary $(BUILD)/hood-stage1.elf $@
 
 $(BUILD)/hood-stage2.bin: boot/hood_bios_stage2.S boot/stage2.ld | $(BUILD)
-	$(CLANG) --target=i386-elf -nostdlib -fuse-ld=lld -T boot/stage2.ld $< -o $(BUILD)/hood-stage2.elf
+	$(CLANG) --target=i386-elf -nostdlib -fuse-ld=lld -Wl,--no-pie -T boot/stage2.ld $< -o $(BUILD)/hood-stage2.elf
 	objcopy -O binary $(BUILD)/hood-stage2.elf $@
 
 # --- HOOD UEFI (BOOTX64.EFI z osadzonym kernelem) ---
@@ -66,7 +66,7 @@ $(BUILD)/kernel_blob.h: $(BUILD)/kernel-x86_64.bin
 $(BUILD)/BOOTX64.EFI: boot/hood_uefi.c $(BUILD)/kernel_blob.h | $(BUILD)
 	$(CLANG) --target=x86_64-unknown-windows -ffreestanding -fno-stack-protector \
 	    -mno-red-zone -nostdlib -Wall -Wextra -O2 -I$(BUILD) \
-	    -fuse-ld=lld -Wl,-subsystem:efi_application -Wl,-entry:efi_main \
+	    -fuse-ld=lld -Wl,--no-pie -Wl,-subsystem:efi_application -Wl,-entry:efi_main \
 	    $< -o $@
 
 # --- Obrazy live: dysk (BIOS+UEFI) i ISO (El Torito BIOS+UEFI) ---
