@@ -7,10 +7,10 @@ build:
   stage: build
   before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends clang lld llvm make python3 gcc libc6-dev
+    - apt-get install -y --no-install-recommends clang lld llvm make python3 gcc libc6-dev qemu-system-x86 qemu-system-arm
   script:
     - python3 tools/check_help.py
-    - make
+    - make test-qemu
   artifacts:
     paths:
       - build/kernel-x86_64.bin
