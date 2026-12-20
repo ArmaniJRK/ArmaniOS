@@ -170,7 +170,14 @@ pliku i mutacji obrazu), przy timeoucie ponawia próbę raz na
 wyjścia QEMU. Liczba sektorów kernela w stage2 HOOD jest
 patchowana za unikalnym znacznikiem `HOODKSEC` i weryfikowana
 przy budowie obrazów (`tools/make_images.py`), niezależnie od
-układu sekcji starszego linkera z Debiana. Starszy clang z Debiana
+układu sekcji starszego linkera z Debiana. Zerowanie zmiennych
+automatycznych (`-ftrivial-auto-var-init=zero`) Makefile włącza
+warunkowo: probe kompiluje plik testowy i na starszym clangu
+z Debiana dokłada wymagane
+`-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang`,
+a kompilator bez wsparcia flagi nie dostaje jej wcale — dzięki
+temu build przechodzi i na nowym clangu/gcc, i w CI GitLaba.
+Starszy clang z Debiana
 emituje dla ARM32 wywołania runtime `__aeabi_*`; kernel ma własne
 implementacje w `arch/arm/aeabi.c` (dzielenie RTABI zwraca iloraz
 i resztę w rejestrach — rdzenie w C plus naked wrappery
@@ -580,7 +587,9 @@ biblioteka `libsecurity`):**
 - **Kompilator:** stack canary `-fstack-protector-strong`
   z guardem losowanym przy starcie w boot asm (TSC x86_64,
   licznik timera ARM/ARM64), zerowanie zmiennych
-  automatycznych, `-fno-delete-null-pointer-checks`, `-fwrapv`,
+  automatycznych (`-ftrivial-auto-var-init=zero`, włączane
+  warunkowo probe'em Makefile zależnie od wersji kompilatora),
+  `-fno-delete-null-pointer-checks`, `-fwrapv`,
   `-fno-strict-aliasing`, format-security; x86_64 dodatkowo
   **retpoline** i **CET** (`endbr64` w kodzie kernela
   i runtime ring 3), ARM64 **branch-protection** (PAC/BTI).

@@ -2,13 +2,32 @@
 # Potrzebne: clang + ld.lld (cross-compile), qemu-system-* do uruchomienia.
 
 CLANG   ?= clang
+# Zerowanie zmiennych automatycznych: nowszy clang/gcc przyjmuje
+# sama flage, starszy clang z Debiana (bookworm, CI GitLaba)
+# wymaga dodatkowego -enable-trivial-auto-var-init-zero-...,
+# a kompilator bez wsparcia nie dostaje flagi wcale. Probe
+# kompiluje pusty plik testowy przy kazdym uruchomieniu make,
+# wiec Makefile dziala na kazdej wersji kompilatora.
+AUTO_VAR_INIT := $(shell \
+    if printf 'int armanios_auto_var_init_probe;\n' | \
+        $(CLANG) -x c -ftrivial-auto-var-init=zero -c - -o /dev/null \
+        >/dev/null 2>&1; then \
+        echo -ftrivial-auto-var-init=zero; \
+    elif printf 'int armanios_auto_var_init_probe;\n' | \
+        $(CLANG) -x c -ftrivial-auto-var-init=zero \
+        -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang \
+        -c - -o /dev/null >/dev/null 2>&1; then \
+        echo -ftrivial-auto-var-init=zero \
+        -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang; \
+    fi)
 # Hardening kompilatora (ROBIN 7.1, wbudowane w kernel):
-# stack canary, zerowanie zmiennych automatycznych, brak
+# stack canary, zerowanie zmiennych automatycznych (gdy
+# kompilator je wspiera, patrz AUTO_VAR_INIT), brak
 # optymalizacji zakladajacej brak null-deref/overflow UB,
 # format-security. x86_64 dodatkowo retpoline + CET (endbr64),
 # ARM64 branch-protection (PAC/BTI, hinty na starszym CPU).
 CFLAGS  := -ffreestanding -fstack-protector-strong -fno-pie -fno-pic -nostdlib \
-           -ftrivial-auto-var-init=zero -fno-delete-null-pointer-checks \
+           $(AUTO_VAR_INIT) -fno-delete-null-pointer-checks \
            -fwrapv -fno-strict-aliasing -Wformat=2 -Wformat-security \
            -Wall -Wextra -O2 -Ikernel
 X86_HARDEN := -mretpoline -fcf-protection=full

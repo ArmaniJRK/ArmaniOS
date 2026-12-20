@@ -2,6 +2,38 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ROBIN 7.1: naprawa pipeline GitLab (flaga clang auto-var-init) — 2026-12-20
+
+- **Objaw:** pipeline GitLaba padał przy budowie kernela
+  x86_64: `clang: error: '-ftrivial-auto-var-init=zero' hasn't
+  been enabled; enable it at your own peril ... with
+  '-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang'`
+  (powtarzany dla każdego pliku, `make: *** [Makefile:33:
+  build/kernel-x86_64.elf] Error 1`). Lokalny nowszy clang
+  przyjmuje samą flagę, starszy clang z Debiana bookworm
+  (obraz CI) wymaga dodatkowej flagi włączającej.
+- **Flaga warunkowa w Makefile:** `AUTO_VAR_INIT` jest
+  wykrywane probe'em przy każdym uruchomieniu make — probe
+  kompiluje plik testowy samą flagą
+  `-ftrivial-auto-var-init=zero`; gdy kompilator ją odrzuca,
+  próbuje z doklejonym
+  `-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang`
+  (starszy clang z Debiana); gdy i to się nie powiedzie,
+  flaga jest pomijana (kompilator bez wsparcia). Zerowanie
+  zmiennych automatycznych zostaje włączone wszędzie tam,
+  gdzie kompilator je obsługuje, a build nie pada na żadnej
+  wersji clang/gcc.
+- **README** zaktualizowane jako całość systemu (sekcja CI
+  i zabezpieczeń kompilatora: warunkowe włączanie flagi).
+- **Weryfikacja jak runner:** probe sprawdzony dla nowego
+  clanga, gcc, symulowanego starego clanga z Debiana
+  (odrzuca samą flagę jak w logu CI, przyjmuje z flagą
+  włączającą) i kompilatora bez wsparcia; czysta kopia repo
+  bez `private/` i `build/` z symulowanym starym clangiem
+  i pełną sekwencją testów z `.gitlab-ci.yml` — wynik
+  w raporcie commita; pipeline po pushu Armaniego ma
+  potwierdzić to samo na GitLabie.
+
 ## ROBIN 7.1: naprawa pipeline GitLab (boot-memory BIOS) — 2026-12-20
 
 - **Objaw:** pipeline GitLaba padał na `make test-boot-memory`:
