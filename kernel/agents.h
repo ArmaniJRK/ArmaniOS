@@ -98,6 +98,14 @@ int agents_ssh_import(const char *name, unsigned generation,
                       const unsigned char public_key[32],
                       const unsigned char wrapped_seed[32]);
 void agents_ssh_mark_saved(void);
+/* Klucz PUBLICZNY agenta i (7.4, np. wysylka do Google Cloud
+   OS Login): nazwa, linia OpenSSH "ssh-ed25519 ...", odcisk
+   SHA256, generacja, enabled. Zwraca 1, jesli slot i ma agenta
+   z kluczem; seed prywatny nigdy nie wychodzi ta droga. */
+int agents_ssh_public_get(int i, char *name, int nmax,
+                          char *pubkey, int pmax,
+                          char *fingerprint, int fmax,
+                          unsigned *generation, int *enabled);
 
 /* Trwalosc agentow (5.4): eksport/import rejestru agentow
    i wybranego dostawcy/modelu (bez kluczy API) dla persist.c. */

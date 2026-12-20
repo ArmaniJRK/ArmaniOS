@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zainstaluj ArmaniOS na dysk
+Comment=Instalator Calamares - instalacja na laptopie amd64 lub maszynie wirtualnej
+Exec=pkexec calamares
+Icon=system-software-install
+Terminal=false
+Categories=System;

@@ -62,6 +62,8 @@ static const struct app_entry registry[]={
  {"taskmgr",2,"widok userspace, kill uprzywilejowany"},
  {"menedzer-zadan",2,"widok userspace, kill uprzywilejowany"},
  {"agents",2,"GUI/logika userspace, zarzadzanie tylko root"},
+ {"agentos",2,"zarzadzanie agentami hybryda, tryb tylko root"},
+ {"agentctl",2,"alias agentos, tryb tylko root"},
  {"agent",2,"agent userspace, uprawnienia kernela"},
  {"sound",2,"mikser userspace, AC97/HDA kernel"},
  {"alsamixer",2,"mikser userspace, sterownik kernel"},
@@ -111,6 +113,12 @@ static const struct app_entry registry[]={
  {"languages",1,"jezyki programowania userspace"},
  {"jezyki",1,"jezyki programowania userspace"},
  {"crosslib",1,"biblioteki cross-jezykowe userspace"},
+ {"gcloud",1,"Google Cloud CLI userspace"},
+ {"git",1,"git userspace"},
+ {"repo",1,"git-repo userspace"},
+ {"git-repo",1,"git-repo userspace"},
+ {"gsutil",1,"Google Cloud Storage CLI userspace"},
+ {"bq",1,"BigQuery CLI userspace"},
  {"xlib",1,"biblioteki cross-jezykowe userspace"},
  {"info",1,"informacje o systemie userspace"},
  {"echo",1,"shell userspace"},
@@ -437,6 +445,12 @@ static const char *deps_libs(const char *name) {
         return "libc libm libcrypto libjson libxml libsqlite libnet libssl liblanguages";
     if (name_in(name, "crosslib xlib"))
         return "libc libcross libcrypto libz libjson libxml libsqlite libsecurity";
+    if (name_in(name, "gcloud gsutil bq"))
+        return "libc libgcloud libnet libssl libjson libcrypto";
+    if (name_in(name, "repo git-repo"))
+        return "libc libgitrepo libnet libssl libxml libcrypto";
+    if (streq_(name, "git"))
+        return "libc libgit libcrypto libz";
     if (name_in(name, "rustc cargo kotlin kotlinc ruby javascript js node nodejs java javac languages jezyki"))
         return "libc liblanguages libbrowser libcross";
     if (name_in(name, "gemini grok Muse claude chatgpt protonmail proton remmina putty ssh ssh-keygen ssh-copy-id curl wget tls tornet nmap ping ping6 nslookup host dig netstat ss"))
@@ -455,8 +469,10 @@ static const char *deps_libs(const char *name) {
         return "libc libm libgui";
     if (name_in(name, "atom nano msedit kod code terminal armash"))
         return "libc libgui liblanguages";
+    if (name_in(name, "agentos agentctl"))
+        return "libc libagentos libagent libcrypto libjson libnet libssl libgui";
     if (name_in(name, "agents agent agentlib"))
-        return "libc libagent libcrypto libjson libnet libssl";
+        return "libc libagent libagentos libcrypto libjson libnet libssl";
     if (name_in(name, "vt virustotal-cli hashcat john crypto sha256sum md5sum"))
         return "libc libcrypto libz";
     if (name_in(name, "archiwum tar"))
@@ -514,6 +530,13 @@ static const char *deps_pkgs(const char *name) {
     if (streq_(name, "czas")) return "getit:czas";
     if (streq_(name, "notatka")) return "getit:notatnik";
     if (streq_(name, "los")) return "getit:los";
+    if (name_in(name, "gcloud gsutil bq"))
+        return "getit:google-cloud-cli";
+    if (name_in(name, "repo git-repo"))
+        return "getit:git-repo";
+    if (streq_(name, "git")) return "getit:git";
+    if (name_in(name, "agentos agentctl agents agent agentlib"))
+        return "getit:agentos";
     return "";
 }
 static int is_classified(const char *name) {
@@ -650,6 +673,7 @@ static int ensure_all(int online) {
         "getit:hello getit:calc getit:czas getit:notatnik getit:los "
         "getit:monitor getit:rust getit:kotlin getit:ruby "
         "getit:nodejs getit:openjdk getit:html5 getit:amd-tools "
+        "getit:google-cloud-cli getit:git-repo getit:git getit:agentos "
         "pip:requests pip:numpy pip:pandas pip:flask pip:pygame "
         "pip:pillow pip:matplotlib pip:beautifulsoup4 "
         "pip:cryptography pip:pyserial pip:html5lib pip:dukpy";

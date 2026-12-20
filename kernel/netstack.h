@@ -41,6 +41,9 @@ int netstack_http_post(const char *url, const char *body,
                        const char *auth_header,
                        char *out, int max, int *status);
 int netstack_https_get(const char *url, char *out, int max, int *status);
+/* HTTPS GET z naglowkiem Authorization (np. Bearer, gcloud). */
+int netstack_https_get_auth(const char *url, char *out, int max,
+                            const char *auth_header, int *status);
 int netstack_https_post(const char *url, const char *body,
                         const char *auth_header,
                         char *out, int max, int *status);

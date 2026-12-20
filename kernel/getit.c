@@ -181,6 +181,34 @@ static void cmd_lang_pkg(const char *args) {
           "komendy rustc/cargo/kotlin/ruby/js/node/java/html, "
           "lista: languages list.\n");
 }
+static void cmd_gcloud_pkg(const char *args) {
+    (void)args;
+    kputs("Google Cloud CLI (userspace): gcloud, gsutil i bq. Klucze SSH agentow: gcloud compute ssh-keys upload all. "
+          "Konfiguracja: gcloud config set project <id>; "
+          "token: gcloud auth set-access-token <token>; "
+          "pomoc: gcloud -help.\n");
+}
+static void cmd_gitrepo_pkg(const char *args) {
+    (void)args;
+    kputs("git-repo (userspace): repo i git-repo. Start: repo sample, "
+          "repo sync, repo list; wlasny manifest: repo init -u "
+          "<url-manifestu.xml> -b main; pomoc: repo -help.\n");
+}
+static void cmd_git_pkg(const char *args) {
+    (void)args;
+    kputs("git (userspace): lokalne repozytorium /mnt/jrk/.git, "
+          "commity SHA-256. Start: git init, git add <plik>, "
+          "git commit -m <tekst>, git log; wiele repozytoriow: "
+          "repo sync; pomoc: git -help.\n");
+}
+static void cmd_agentos_pkg(const char *args) {
+    (void)args;
+    kputs("AgentOS (hybryda): system zarzadzany przez agentow, "
+          "samonauka kazdego agenta i szachy agent-agent. "
+          "Start: agentos status, agentos plan, agentos tick, "
+          "agentos learn raport, agentos chess local obserwator 40; "
+          "pomoc: agentos -help.\n");
+}
 static void cmd_kali(const char *args) {
     (void)args;
     kputs("Pakiet z repozytorium Kali Linux (zrodlo kali w getit "
@@ -216,6 +244,18 @@ static struct package repo[] = {
       "java", 0, cmd_lang_pkg, 0, 0x34E62B3Cu, "1.1", 0, "", "" },
     { "html5", "1.0", "HTML userspace: html, Brave i silnik HTML/CSS/JS",
       "html", 0, cmd_lang_pkg, 0, 0x6786C238u, "1.1", 0, "", "" },
+    { "google-cloud-cli", "7.2",
+      "Google Cloud CLI: gcloud, gsutil i bq (userspace)",
+      "gcloud", 0, cmd_gcloud_pkg, 0, 0xA642797Cu, "7.7", 0, "", "" },
+    { "git-repo", "7.6",
+      "git-repo: repo/git-repo, manifest XML wielu repozytoriow (userspace)",
+      "repo", 0, cmd_gitrepo_pkg, 0, 0xDABD2BCDu, "7.7", 0, "", "" },
+    { "git", "7.6",
+      "git: lokalne repozytorium JRK, commity SHA-256 (userspace)",
+      "git", 0, cmd_git_pkg, 0, 0x1CA6C602u, "7.7", 0, "", "" },
+    { "agentos", "7.7",
+      "AgentOS: system zarzadzany przez agentow, samonauka i szachy agent-agent (hybryda)",
+      "agentos", 0, cmd_agentos_pkg, 0, 0x1FB99FE3u, "7.7", 0, "", "" },
     /* Pakiety z repozytorium Kali Linux (zrodlo kali ponizej):
        wpisy indeksu; indeks Kali pobiera apt update. */
     { "kali-themes", "2024.4",

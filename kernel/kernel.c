@@ -6,6 +6,7 @@
 #include "hood.h"
 #include "drivers.h"
 #include "agents.h"
+#include "agentos.h"
 #include "security.h"
 #include "desktop.h"
 #include "users.h"
@@ -48,6 +49,9 @@
 #include "appclass.h"
 #include "languages.h"
 #include "crosslib.h"
+#include "gcloud.h"
+#include "gitrepo.h"
+#include "git.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -112,6 +116,7 @@ static void print_help(void) {
     kputs("  date/uptime  - czas z RTC / czas pracy\n");
     kputs("  vm/sandbox   - srodowisko: hypervisor i ograniczenia\n");
     kputs("  agents ...   - agenci AI-administratorzy (agents help)\n");
+    kputs("  agentos ...  - system zarzadzany przez agentow, samonauka, szachy agent-agent\n");
     kputs("  security ... - zabezpieczenia i auto-update (security help)\n");
     kputs("  update ...   - aktualizacje newest-wins (update check)\n");
     kputs("  desktop/gui  - pulpit LXDE-style, monitor po prawej, terminal Atom\n");
@@ -164,6 +169,8 @@ static void print_help(void) {
     kputs("  appclass list|show|run|deps|full|ensure|verify - klasyfikacja i pelna funkcjonalnosc programow\n");
     kputs("  rustc/cargo/kotlin/ruby/js/node/java/html - jezyki userspace (languages list|test)\n");
     kputs("  crosslib/xlib list|call|bindings|test - biblioteki cross-jezykowe (jedno ABI)\n");
+    kputs("  gcloud/gsutil/bq - Google Cloud CLI (config/auth/projects/compute/storage)\n");
+    kputs("  repo/git-repo - git-repo: manifest XML wielu repozytoriow (init/sync/list/status)\n");
     kputs("  useradd/userdel - konta (zainstalowany: zapisywane na JRK)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
@@ -195,6 +202,9 @@ int shell_execute_raw(const char *line) {
     if (appclass_handle(line)) return 1;
     if (languages_handle(line)) return 1;
     if (crosslib_handle(line)) return 1;
+    if (gcloud_handle(line)) return 1;
+    if (gitrepo_handle(line)) return 1;
+    if (git_handle(line)) return 1;
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;
@@ -244,6 +254,7 @@ int shell_execute_raw(const char *line) {
     if (tasks_handle(line)) return 1;
     if (desktop_handle(line)) return 1;
     if (security_handle(line)) return 1;
+    if (agentos_handle(line)) return 1;
     if (agents_handle(line)) return 1;
     if (drivers_handle(line)) return 1;
     if (hood_handle(line)) return 1;

@@ -12,6 +12,7 @@
 #include "agentlib.h"
 #include "security.h"
 #include "crosslib.h"
+#include "agentos.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -1532,6 +1533,22 @@ static const struct sys_lib sys_libs[] = {
       "biblioteki cross-jezykowe: jedno ABI dla C/Python/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML",
       "crosslib_call/crosslib_bridge_source/crosslib_bridge_html; komendy crosslib list|langs|show|call|bindings|test; Python: armanios.sha256/crosslib",
       "most FFI rozwiazuje literaly przy transpilacji jezykow userspace (logika w ring 3); bez dynamicznego linkowania .so i pelnych upstream runtime" },
+    { "libgcloud", "1.0",
+      "Google Cloud CLI: gcloud/gsutil/bq, config JRK, token OAuth2 w RAM, Google API HTTPS, klucze publiczne SSH agentow do OS Login",
+      "gcloud config|auth|projects|compute|storage|iam|services; compute ssh-keys upload (OS Login, tylko klucze publiczne); gsutil ls; bq ls; pakiet getit google-cloud-cli",
+      "bez interaktywnego OAuth w przegladarce i pelnego upstream SDK; token podaje uzytkownik" },
+    { "libgitrepo", "1.0",
+      "git-repo: repo/git-repo, manifest XML (remote/default/project), konfiguracja i projekty w /mnt/jrk/.repo",
+      "repo init -u <url.xml> [-b galaz]|sync|list|status|manifest|forall|sample|test; pakiet getit git-repo",
+      "bez protokolu git clone/fetch - sync przygotowuje strukture .repo i liste projektow, nie klonuje zawartosci" },
+    { "libgit", "1.0",
+      "git: lokalne repozytorium /mnt/jrk/.git, lancuch commitow SHA-256, galezie, indeks, remote origin w config",
+      "git init|status|add|commit -m|log|branch|checkout|config|remote|show|diff|test; pakiet getit git; agent zapisy: uprawnienie git",
+      "bez protokolu clone/fetch/push i merge/rebase; format .git ArmaniOS, nie upstream" },
+    { "libagentos", "1.0",
+      "system zarzadzany przez agentow: cele, kolejka, polityka autonomii, samonauka kazdego agenta i szachy agent-agent",
+      "agentos_handle/agentos_selftest; komendy agentos status|policy|goals|queue|plan|tick|run|learn|chess|test; Python: armanios.agentos/armanios.learn/armanios.chess",
+      "algorytmy UCB/epsilon-greedy + Q-learning/TD + EMA + Elo w kernelu, szachy minimax alfa-beta + wagi TD; bez sieci neuronowej i bez tla - tick/run wykonuje kolejke, tryb/reset tylko czlowiek" },
     { "libagent", "1.0",
       "biblioteki agentow AI: dziedziny zarzadzania + systemowe",
       "lib_agent_run/lib_agent_current; Python: armanios.* "
@@ -1923,6 +1940,9 @@ static int libs_test(const char *name) {
     if (all || streq(name, "libsecurity"))
         check("libsecurity CSPRNG/integralnosc/W^X",
               security_selftest());
+    if (all || streq(name, "libagentos"))
+        check("libagentos UCB/Q-learning/EMA/Elo",
+              agentos_selftest());
     if (!all && !libs_find(name)) {
         kputs("libs test: brak biblioteki '"); kputs(name);
         kputs("' (lista: libs list)\n");

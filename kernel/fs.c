@@ -439,6 +439,22 @@ int fs_jrk_read(const char *path,char *buf,int max){
     crypto_crypt((u8*)buf,n,in.nonce);
     buf[n]=0; return n;
 }
+int fs_jrk_mkdir(const char *path){
+    if(!selinux_file_check(path,"write"))return -1;
+    if(crypto_locked()||!jrk_mounted)return -1;
+    char name[32];int parent=split_jrk_path(path,name,sizeof(name));
+    if(parent<0||!name[0])return -1;
+    int idx=find_inode(name,parent);
+    if(idx>=0){struct jrk_inode in;inode_load(idx,&in);
+        return (in.mode&0170000)==0040000?0:-1;}
+    idx=free_inode();if(idx<0)return -1;
+    struct jrk_inode in;inode_load(idx,&in);
+    in.mode=0040755;in.flags=0;in.uid=users_is_root()?0:1000;in.gid=in.uid;
+    in.size=0;in.mtime=(u32)drivers_uptime_seconds();in.dos_attr=0x10;
+    in.parent=(u8)parent;in.first=0;in.nblocks=0;in.nonce=0;
+    scpy(in.name,name,32);dos_alias(name,in.dos);
+    inode_save(idx,&in);fs_jrk_sync();return 0;
+}
 int fs_jrk_write(const char *path,const char *text){
     if(!selinux_file_check(path,"write"))return -1;
     if(crypto_locked())return -1;

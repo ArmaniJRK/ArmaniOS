@@ -1,8 +1,8 @@
-# ArmaniOS — kernel ROBIN 7.1
+# ArmaniOS — kernel ROBIN 7.7
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **7.1**) obsługuje trzy architektury,
+**ROBIN** (aktualna wersja **7.7**) obsługuje trzy architektury,
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
 (alias `apt=getit`), własny system plików **JRK**, agentów AI jako
 administratorów, sieć TCP/IP z HTTPS, IPv6 i Torem, **SELinux
@@ -12,8 +12,8 @@ MAC targeted**, **userspace ring 3 z loaderem ELF64** (x86_64)
 aplikacji ring 3, **języki Rust, Kotlin, Ruby, JavaScript,
 Java, Node.js i HTML** w userspace, **75 kodeków
 multimedialnych i playlisty VLC/GOM**, **pełną
-funkcjonalność sklasyfikowanych programów** (wszystkie 253
-programy `/bin` mają klasyfikację, zależności bibliotek
+funkcjonalność sklasyfikowanych programów** (wszystkie 261
+programów `/bin` mają klasyfikację, zależności bibliotek
 i pakietów getit/pip, audyt `appclass full` i dociąganie
 brakujących pakietów `appclass ensure`), **wszystkie
 zabezpieczenia wbudowane w kernel** (W^X/NX, SMEP/SMAP/UMIP,
@@ -22,7 +22,33 @@ obrazu, filtr syscalli ring 3, SELinux, lockdown) oraz
 **biblioteki cross-językowe** (`crosslib`: jedno ABI dla
 C, Pythona, Rusta, Kotlina, Ruby, JavaScript, Javy, Node.js
 i HTML, ten sam wynik w każdym języku; runtime ring 3
-na x86_64, fallback kernela na ARM/ARM64). Przy starcie lokalny build może odtwarzać prywatny
+na x86_64, fallback kernela na ARM/ARM64) oraz **Google
+Cloud CLI** (`gcloud`/`gsutil`/`bq`, pakiet getit
+`google-cloud-cli`: konfiguracja projektu/konta/regionu,
+token OAuth2 tylko w RAM, prawdziwe wywołania Google API
+przez HTTPS oraz ładowanie kluczy publicznych SSH agentów
+do Google Cloud OS Login), **git-repo** (`repo`/`git-repo`,
+pakiet getit `git-repo`: zarządzanie wieloma repozytoriami
+git manifestem XML jak w Androidzie — init/sync/list/status/
+manifest w `/mnt/jrk/.repo`), **git** (lokalne repozytorium
+`/mnt/jrk/.git` z łańcuchem commitów SHA-256, pakiet getit
+`git`) oraz **dostęp agentów AI do git, git-repo, gcloud,
+każdego języka programowania, bibliotek i wszystkich
+programów** pod osobnymi uprawnieniami `git`/`gcloud`/
+`jezyki`/`biblioteki`/`programy` i audytem każdego wykonania
+(`agents access`), **system ukierunkowany na zarządzanie
+przez agentów** (**AgentOS**, `agentos`/`agentctl`: cele
+i kolejka zadań systemu, polityka autonomii
+`manual|supervised|agent-managed`, wykonanie przez
+uprawnienia/SELinux/audyt, weto człowieka) z **algorytmami
+samonauki każdego agenta** (bandyta UCB/epsilon-greedy,
+Q-learning/TD, EMA, Elo dla ośmiu celów systemu) oraz
+**szachy agent-agent** (`agentos chess`, turniej/liga,
+minimax alfa-beta i wagi TD po partii) oraz **poprawione GUI aplikacji**: żółto-zielony
+motyw okien (żółte tła i pola wyboru, zielone paski tytułu,
+ramki i przyciski), rozwijane menu pola wyboru oraz klikalne
+przyciski `+`, `-` i `Wykonaj` w każdej aplikacji
+z interfejsem. Przy starcie lokalny build może odtwarzać prywatny
 głos Armaniego, a przy zamykaniu systemu pohukuje syntezowana
 **sowa** („hu-hu” przez AC97).
 
@@ -69,10 +95,45 @@ i kontrola `tools/check_full.py`, prawdziwy DEFLATE/inflate
 WAV PCM/G.711 grający przez AC97 DMA, `.deb` z `.tar.gz`,
 archiwa tar/tar.gz/zip (`tar`/`zip`/`unzip`) oraz HTTP/HTTPS
 gzip+chunked (7.0) oraz wszystkie zabezpieczenia wbudowane
-w kernel i biblioteki cross-językowe `crosslib` (7.1, po
-wydaniu v7.0.0). Wydanie v7.0.0 obejmuje etapy 6.6–7.0
+w kernel i biblioteki cross-językowe `crosslib` (7.1)
+oraz Google Cloud CLI `gcloud`/`gsutil`/`bq` (7.2) oraz
+żółto-zielone GUI z rozwijanymi menu i przyciskami
+`+`/`-`/`Wykonaj` (7.3) oraz klucze SSH agentów ładowane
+do Google Cloud OS Login (7.4) oraz git-repo `repo`/`git-repo`
+z manifestem XML (7.5) oraz git i dostęp agentów do git/
+git-repo/gcloud/języków/bibliotek/wszystkich programów pod
+uprawnieniami i audytem (7.6) oraz AgentOS: system
+zarządzany przez agentów, samonauka każdego agenta
+i szachy agent-agent (7.7, po wydaniu v7.0.0).
+Wydanie v7.0.0 obejmuje etapy 6.6–7.0
 i zastępuje poprzednie publiczne wydanie v6.5.0.
 Pełna historia: [CHANGELOG.md](CHANGELOG.md).
+
+## Wydanie amd64 na laptop i maszynę wirtualną (Linux)
+
+Obok bare-metalowego kernela ROBIN (testowanego w QEMU) repo ma
+**instalowalne wydanie amd64 oparte o Debian 13 (trixie)
+x86_64** — do normalnej instalacji na starym laptopie albo
+w maszynie wirtualnej, gdzie główną rolę pełnią agenci, a Armani
+loguje się raz na jakiś czas. Wydanie amd64 daje prawdziwą
+przeglądarkę **Brave** z oficjalnego repozytorium Brave (silniki
+Chromium, wtyczki), **VLC** do muzyki i wideo, **GIMP** do edycji
+zdjęć w GUI, lekki pulpit **LXDE** jako domyślny (XFCE zostaje
+jako alternatywa do wyboru w LightDM), menedżer pakietów
+**aptitude** obok apt, NetworkManager, PipeWire i graficzny
+instalator **Calamares** (ikona „Zainstaluj ArmaniOS na dysk” na
+pulpicie live). Agenci działają jako usługa systemd
+`armani-agents` (rejestr agentów, samonauka szachowa agent-agent,
+audyt; konto `agents` z ograniczonym sudo na
+apt-get/aptitude/systemctl),
+komenda `armani-agents list|chess|audit|sysinfo`. Budowa ISO:
+`amd64/build-iso.sh`, overlay: `amd64/overlay/`, instrukcja
+instalacji na laptopie i w VM: [docs/INSTALACJA-AMD64.md](docs/INSTALACJA-AMD64.md).
+Uczciwie: to Debian z nakładką ArmaniOS, nie kernel ROBIN na
+prawdziwym sprzęcie; obraz nie ma podpisu Secure Boot (na części
+laptopów trzeba go wyłączyć), konto live to `armani`/`armani`
+(zmień po instalacji), a agenci amd64 to lokalny rejestr +
+samonauka + audyt, bez wbudowanych modeli LLM.
 
 ## Zasady projektu
 
@@ -82,12 +143,13 @@ Pełna historia: [CHANGELOG.md](CHANGELOG.md).
   sterownik, pakiet jedną wersję; starsza lub równa wersja jest
   odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Pilnuje tego
-  `tools/check_help.py` (obecnie 253 programy w `/bin`, 267 stron
+  `tools/check_help.py` (obecnie 261 programów w `/bin`, 275 strony
   man; kontrola obejmuje też komendy pakietów getit oraz parę
   ikony pulpitu ↔ pliki `.desktop`).
-- **GUI odpowiada realnym komendom**, nie makietom. Pola wyboru
-  w programach GUI to rozwijane menu (dropdown), a dodawanie
-  i usuwanie odbywa się przyciskami `+`/`-`.
+- **GUI odpowiada realnym komendom**, nie makietom. Okna mają
+  żółto-zielony motyw, pola wyboru w programach GUI to
+  rozwijane menu (dropdown), a akcje wykonują klikalne
+  przyciski `+`, `-` i `Wykonaj`.
 - **Ikony pulpitu tylko dla aplikacji GUI.** Narzędzia terminalowe
   (usb-modeswitch, macchanger, adb, VirusTotal CLI, narzędzia
   SELinux) nie mają ikon pulpitu.
@@ -102,7 +164,8 @@ Pełna historia: [CHANGELOG.md](CHANGELOG.md).
   (`make test-qemu`) oraz funkcje kernela x86_64
   (`make test-interrupts test-boot-memory test-usermode
   test-browser test-appclass test-languages test-media test-full
-  test-security test-crosslib`);
+  test-security test-crosslib test-gcloud test-gui
+  test-gitrepo test-agents-access test-agentos`);
   commity lokalne, push wykonuje Armani z Termuxa.
 
 ## Architektury, budowanie i uruchamianie
@@ -314,7 +377,7 @@ skrypt inline do 1,5 KiB.
 
 ![Brave z silnikiem HTML/CSS/JS](docs/brave-engine.png)
 
-## Klasyfikacja aplikacji, języki, pełna funkcjonalność i biblioteki cross-językowe (6.8, 7.0, 7.1)
+## Klasyfikacja aplikacji, języki, pełna funkcjonalność, biblioteki cross-językowe, Google Cloud CLI, git-repo, git i AgentOS (6.8, 7.0, 7.1, 7.2, 7.4, 7.5, 7.6, 7.7)
 
 **Klasyfikacja kernel/userspace/hybryda** (`appclass`,
 alias `klasyfikacja`): w kernelu zostają sprzęt, sterowniki,
@@ -338,11 +401,11 @@ aplikacja/pakiet/moduł domyślnie userspace), wypisuje klasę
 i powód oraz dopisuje manifest `/mnt/jrk/appclass.txt`.
 
 **Pełna funkcjonalność programów (7.0):** rejestr klasyfikacji
-obejmuje **wszystkie 253 programy `/bin`** (kernel 51,
-userspace 137, hybryda 65) oraz komendy pakietów getit
-i aliasy — razem 267 wpisów. Każdy program ma określone
+obejmuje **wszystkie 261 programów `/bin`** oraz komendy
+pakietów getit i aliasy — razem 275 wpisów (kernel 54,
+userspace 154, hybryda 67). Każdy program ma określone
 **zależności**: biblioteki systemowe z rejestru `libs`
-(28 bibliotek, np. Brave: `libbrowser libnet libssl`,
+(32 biblioteki, np. Brave: `libbrowser libnet libssl`,
 VLC/GOM: `libavcodec libavformat libaudio`, SELinux:
 `libselinux`) oraz pakiety wymagane getit/pip (języki:
 `rust/kotlin/ruby/nodejs/openjdk/html5`, HTML/Brave:
@@ -408,6 +471,90 @@ Python i C wołają to samo ABI bezpośrednio. To nie jest
 dynamiczne linkowanie `.so`/`.dll` ani pełne upstream
 runtime języków.
 
+
+**Google Cloud CLI (7.2, `gcloud`/`gsutil`/`bq`, `libgcloud`,
+pakiet getit `google-cloud-cli`, klasyfikacja userspace,
+bez ikony pulpitu):** `gcloud version|info|status`,
+konfiguracja `gcloud config list|set project|account|
+compute/region|compute/zone <wartość>|get-value|unset`
+(zapis na JRK `/mnt/jrk/gcloud.cfg`, domyślnie region
+`europe-central2`), uwierzytelnienie tokenem OAuth2
+`gcloud auth list|login|set-access-token <token>|
+print-access-token|revoke` (token tylko w RAM, maskowany
+w raportach, nigdy na dysk ani do audytu; agent: uprawnienie
+`security`), prawdziwe wywołania Google API przez HTTPS
+(TLS 1.3, magazyn CA, nagłówek `Authorization: Bearer`):
+`gcloud projects list|describe [id]`,
+`gcloud compute instances list`, `gcloud storage ls`,
+`gcloud iam service-accounts list`, `gcloud services list`,
+`gsutil ls` (buckety) i `bq ls` (datasety BigQuery) oraz
+`gcloud components list|test`; dziedzina agentów
+`armanios.gcloud`.
+
+**Klucze SSH agentów do cloud (7.4):**
+`gcloud compute ssh-keys list|status|upload [agent|all]`
+(alias `gcloud compute os-login ssh-keys add [agent|all]`
+i `gcloud ssh-keys upload`) ładuje klucze **publiczne**
+Ed25519 agentów do Google Cloud OS Login API
+(`POST oslogin.googleapis.com/v1/users/<konto>:
+importSshPublicKey?projectId=<projekt>`, token Bearer).
+Konto bierze z `gcloud config set account <e-mail>`,
+projekt z `gcloud config set project <id>`, token
+z `gcloud auth set-access-token <token>`; bez konta,
+projektu albo tokena komenda przygotowuje klucze i mówi
+wprost, czego brakuje — nie udaje wysyłki. Klucze prywatne
+(seedy) nigdy nie wychodzą z ArmaniOS, stan udanej wysyłki
+(nazwa/odcisk/projekt/konto) zapisuje się na JRK
+`/mnt/jrk/gcloud-ssh.cfg`, wysyłka jest audytowana,
+a agent wykonujący upload wymaga uprawnienia `gcloud`.
+Po załadowaniu klucze działają na instancjach Compute
+z włączonym OS Login dla tego konta. Uczciwie: to nie pełny upstream Google
+Cloud SDK — bez interaktywnego logowania OAuth
+w przeglądarce (token podaje użytkownik, np.
+z `gcloud auth print-access-token` na zalogowanym
+komputerze), bez komponentów binarnych (kubectl osobno)
+i większości grup komend; w sandboxie QEMU ruch wychodzący
+może być blokowany i wtedy komenda raportuje błąd transportu.
+
+**git-repo (7.5, `repo`/`git-repo`, `libgitrepo`, pakiet
+getit `git-repo`, klasyfikacja userspace, bez ikony pulpitu):**
+narzędzie `repo` Google do zarządzania wieloma repozytoriami
+git manifestem XML (jak Android): `repo init -u
+<url-manifestu.xml> [-b gałąź] [-m plik.xml]` zapisuje
+konfigurację w `/mnt/jrk/.repo/config`, `repo sync [projekt]
+[-jN]` pobiera manifest.xml przez HTTP/HTTPS, parsuje
+`remote`/`default`/`project`, zapisuje listę projektów
+w `.repo/projects.txt` i markery projektów w `.repo/`,
+`repo list|forall|status|manifest` pokazuje projekty z adresami
+remote i revision, `repo manifest import <plik.xml>` importuje
+manifest z JRK, `repo sample` zapisuje przykładowy manifest
+offline (ArmaniOS i dyskretny-komunikator z GitHuba Armaniego),
+`repo test` to selftest parsera; dziedzina agentów
+`armanios.gitrepo` (init/sync wymaga uprawnienia `git`).
+Stan trzymany jest w RAM i na JRK, gdy zamontowany. Uczciwie:
+to nie pełny upstream git-repo — ArmaniOS nie ma jeszcze
+protokołu git (clone/fetch/push obiektów pack), więc sync
+przygotowuje strukturę `.repo` i listę projektów, ale nie
+klonuje zawartości repozytoriów; manifest z repozytorium git
+(np. `android.googlesource.com/platform/manifest`) trzeba
+podać jako bezpośredni URL pliku `.xml` albo zaimportować z JRK.
+
+**git (7.6, `git`, `libgit`, pakiet getit `git`, klasyfikacja
+userspace, bez ikony pulpitu):** lokalne repozytorium na JRK
+`/mnt/jrk/.git` (HEAD/config/index/log/branches):
+`git init|status|add <plik>|commit -m <tekst>|log|branch
+[nazwa]|checkout [-b] <gałąź>|config user.name/user.email|
+remote add origin <url>|show|diff|test|version`. Hash commita
+to SHA-256 rodzica, gałęzi, wiadomości i zawartości indeksu
+(łańcuch commitów jak w git, format `.git` ArmaniOS).
+Dziedzina agentów `armanios.git`; odczyty (status/log/branch/
+show/diff) wymagają uprawnienia `odczyt`, zapisy uprawnienia
+`git`. Uczciwie: bez protokołu sieciowego git
+(clone/fetch/push obiektów pack), merge/rebase i zgodności
+formatu obiektów z upstream; `remote origin` jest zapisywany
+w config, ale push/pull nie wysyłają danych — do wielu
+repozytoriów służy `repo sync` (manifest XML).
+
 ## Pulpit i aplikacje GUI
 
 Pulpit w stylu LXDE/Openbox rysowany przez kernel (framebuffer
@@ -428,14 +575,24 @@ Zainstaluj ArmaniOS, Midnight Commander, Archiwa, Atom, Programy,
 nano, msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
 Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus i Dźwięk.
 
-Każde okno GUI ma na dole pasek kontrolek: **pole wyboru jako
-rozwijane menu** z opcjami i checkboxami oraz **przyciski `+`/`-`**
-(dodaj/usuń, włącz/wyłącz — zależnie od programu). Wybór i przyciski
+Każde okno GUI ma **żółto-zielony motyw**: żółte tło okna i pola
+wyboru, zielony pasek tytułu, zielone ramki oraz zielono-żółte
+przyciski. Dotyczy to także okien specjalnych (Brave, Atom,
+Dyski, Programy, Szachy, GIMP, VLC, GOM, Rufus i Agenci),
+terminala, monitora zasobów, paska zadań i menu start.
+Na dole każdego okna aplikacji jest pasek kontrolek: **pole
+wyboru jako rozwijane menu** z opcjami i checkboxami oraz
+**klikalne przyciski `+`, `-` i `Wykonaj`** (dodaj/usuń,
+włącz/wyłącz zależnie od programu; `Wykonaj` stosuje wybraną
+wartość z menu). Klik myszą działa w pole wyboru, opcje
+rozwiniętego menu i wszystkie trzy przyciski. Wybór i przyciski
 wykonują prawdziwe komendy programu; odpowiedniki tekstowe:
-`gui dropdown|choose <wartosc>|plus|minus|status`,
-`<aplikacja> gui ...`. Panel Agentów AI ma bogatszy układ: lista
-agentów, dropdowny filtra/uprawnień/rodzaju/roli, przyciski
-`+ Dodaj` / `- Usun` oraz odcisk SSH wybranego agenta.
+`gui dropdown|choose <wartosc>|plus|minus|action|status|theme`,
+`<aplikacja> gui ...` oraz `gui <aplikacja> ...`. Panel
+Agentów AI ma bogatszy układ: lista agentów, dropdowny
+filtra/uprawnień/rodzaju/roli, przyciski `+ Dodaj` / `- Usun`
+oraz odcisk SSH wybranego agenta. Zrzut z otwartym menu:
+[docs/gui-zolty-zielony.png](docs/gui-zolty-zielony.png).
 
 **Brave** ma wygląd i funkcje prawdziwego Brave: karty (do 8),
 pasek adresu, Shields/Rewards/VPN, zakładki, historia, pobieranie
@@ -506,11 +663,11 @@ minimalna warstwa Win32/DOS (nie Wine ani DOSBox).
 **Python:** natywny podzbiór w kernelu (REPL, `python -c`, skrypty
 JRK, biblioteki math/random/time/os/sys/json/string i `armanios`).
 **Cython** (`cython`, alias `c2py`) tłumaczy podzbiór C na Python;
-poza podzbiorem zostawia komentarz TODO. **Biblioteki:** 26 w rejestrze
+poza podzbiorem zostawia komentarz TODO. **Biblioteki:** 32 w rejestrze
 `libs` (libc, libm, libcrypto, libz, libjson, libxml, libsqlite,
 libpng/libjpeg, libnet, libssl, libtor, libusb, libaudio, libgui,
 libavcodec/libavformat, libamd*, libselinux 3.12, libbrowser,
-libappclass, liblanguages, libagent).
+libappclass, liblanguages, libagent, libagentos).
 **VirusTotal CLI** (`vt`) analizuje próbki offline; wysyłka wymaga
 zgody człowieka dla konkretnej próbki i nie odbywa się automatycznie.
 
@@ -519,9 +676,29 @@ zgody człowieka dla konkretnej próbki i nie odbywa się automatycznie.
 Agenci są docelowo administratorami, ale zarządzanie agentami jest
 wyłącznie ludzkie (root). Role `agent-admin`, `agent-operator`,
 `agent-obserwator`; uprawnienia per agent: `odczyt`, `getit`,
-`siec`, `dyski`, `power`, `security`, `kod`, `biblioteki`. Agenci
-mogą aktywnie korzystać ze wszystkich bibliotek i programów
-w granicach uprawnień, SELinux i audytu. Protokół
+`siec`, `dyski`, `power`, `secur`, `kod`, `biblioteki`, `git`,
+`gcloud`, `jezyki`, `programy` (zarządzanie agentami `agenci`
+tylko człowiek/root). **Dostęp agentów (7.6, `agents access
+[nazwa]`)**: agenci mogą używać **git i git-repo** (zapisy:
+uprawnienie `git`), **gcloud/gsutil/bq** (auth, config set,
+klucze SSH do OS Login: uprawnienie `gcloud`), **każdego
+języka programowania** — Python, Cython, Rust, Kotlin, Ruby,
+JavaScript, Java, Node.js, HTML i crosslib (wykonanie kodu:
+uprawnienie `jezyki`), **bibliotek** (`libs add/remove`:
+`biblioteki`, odczyt i crosslib dla każdego agenta
+z uprawnieniem) oraz **wszystkich programów** ArmaniOS
+(komendy poza czystym odczytem i uprawnieniami szczególnymi:
+uprawnienie `programy`). Role domyślne: `agent-admin`
+i `agent-operator` mają git/gcloud/jezyki/biblioteki/programy,
+`agent-obserwator` odczyt i wszystkie programy bez zapisów
+git/gcloud i wykonywania kodu języków. Każde wykonanie przez
+agenta (też zagnieżdżone z bibliotek Python/C/armash) przechodzi
+bramkę uprawnień i trafia do audytu (`agents log`); lockdown
+blokuje kod, biblioteki, języki i git. Dziedziny bibliotek
+agentów: m.in. `armanios.git`, `armanios.gitrepo`,
+`armanios.gcloud`, `armanios.languages`, `armanios.crosslib`,
+`armanios.libs`, `armanios.programs`,
+`armanios.agentos`, `armanios.learn`, `armanios.chess`. Protokół
 `@agent <komenda>` / `@agent:<nazwa> <komenda>`, odpowiedzi
 `@agent-ok`/`@agent-denied`, walidacja, rate-limit, audyt.
 
@@ -540,10 +717,44 @@ publiczny i odcisk w formacie OpenSSH
 w live tylko RAM, po instalacji w `agenci.cfg` zawinięty ChaCha20.
 Regeneracja tylko człowiek/sudo, lockdown blokuje.
 
-Samonauka agentów: wagi (materiał/mobilność/król/centrum)
-aktualizowane po partiach szachów regułą TD (`agents learn`).
-**Szachy** GUI i terminal z pełną logiką, agent vs agent, turniej,
-PGN; **Snake** turowy. Aplikacje AI (Gemini/Grok/Claude/ChatGPT)
+**AgentOS — system zarządzany przez agentów (7.7, `agentos`,
+alias `agentctl`, hybryda, biblioteka `libagentos`, pakiet
+getit `agentos`):** domyślny tryb `agent-managed` (też
+`manual` i `supervised`; zmiana trybu tylko człowiek/root:
+`sudo agentos mode ...`). System ma osiem celów — zdrowie,
+bezpieczeństwo, agenci, języki, biblioteki, cloud, git,
+szachy — z kolejką zadań (`agentos goals|queue|plan`).
+`agentos tick`/`run [n]` wybiera włączonego agenta z odczytem
+i cel, a wykonanie idzie przez `agent_api_run`, więc obowiązują
+uprawnienia per agent, SELinux i audyt (`agents log`); agent
+może tickować tylko siebie i potrzebuje uprawnienia `programy`,
+odczyty AgentOS wymagają `odczyt`, lockdown zatrzymuje tick.
+Człowiek/root zachowuje weto: tryb AgentOS, reset nauki,
+zarządzanie agentami i uprawnieniami, regeneracja kluczy SSH,
+instalacja systemu, zapis USB, power, operacje destrukcyjne
+i wysyłka na zewnątrz (`agentos policy`).
+
+**Samonauka każdego agenta (7.7):** każdy z agentów rejestru
+ma własny profil dla ośmiu celów systemu — wybór zadania
+algorytmem bandyty **UCB/epsilon-greedy** (niepróbowane cele
+najpierw, bonus rzadkości, eksploracja co piąty epizod),
+aktualizacja **Q-learning/TD** po nagrodzie +1/−1, wykładnicza
+średnia sukcesu **EMA** i ranking **Elo**; komendy
+`agentos learn status|raport|agent <nazwa>|train [n]|reward
+<agent> <cel> ok|fail|reset` (reset tylko człowiek), zapis
+RAM oraz `/mnt/jrk/agentos-nauka.txt`, jeśli JRK zamontowany.
+Samonauka nie zmienia uprawnień: odmowa daje nagrodę ujemną
+i agent uczy się z niej, ale nie dostaje nowych praw.
+
+**Szachy agent-agent:** `agentos chess <agent1> <agent2> [max]`
+rozgrywa partię agentów nawzajem, `agentos chess turniej|liga`
+turniej round-robin włączonych agentów z odczytem; silnik to
+minimax alfa-beta (głębokość 2 agent-agent, 3 przeciw
+człowiekowi), wagi oceny każdego agenta (materiał/mobilność/
+król/centrum) aktualizowane po partii regułą TD, PGN w RAM/JRK
+(`agents learn raport`, `szachy nauka`). **Szachy** GUI
+i terminal z pełną logiką (roszada, bicie w przelocie,
+promocja, mat/pat/remisy); **Snake** turowy. Aplikacje AI (Gemini/Grok/Claude/ChatGPT)
 i Proton Mail mają GUI i sesje lokalne RAM — prawdziwe logowanie,
 API i E2E niepodłączone.
 
@@ -711,13 +922,17 @@ README.md       ten plik, zawsze od nowa jako całość
 .gitlab-ci.yml  CI: check_help + check_full + test-qemu
                 + test-interrupts + test-usermode + test-browser
                 + test-appclass + test-languages + test-media
-                + test-full + test-security + test-crosslib;
+                + test-full + test-security + test-crosslib
+                + test-gcloud + test-gui + test-gitrepo
+                + test-agents-access + test-agentos;
                 boot-memory jako osobny job allow_failure
 Makefile        make / make images / make test-* / make run-*
 LICENSE         MIT, autor ArmaniJRK
 ```
 
-Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
+Screenshoty: [pulpit](docs/pulpit.png),
+[GUI żółty/zielony](docs/gui-zolty-zielony.png),
+[agenci](docs/agenci.png),
 [brave](docs/brave.png), [brave-engine](docs/brave-engine.png),
 [brave-homepage](docs/brave-homepage.png), [dyski](docs/dyski.png),
 [szachy](docs/szachy.png), [atom](docs/atom.png),
@@ -765,10 +980,19 @@ Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
   na silniku JS Brave (bez pełnego rustc/JVM/CRuby/V8, crate/gem/
   npm/Maven); biblioteki cross-językowe rozwiązują literały
   mostem FFI przy transpilacji (bez dynamicznego linkowania);
-  samonauka to proste wagi TD.
+  samonauka to proste, deterministyczne algorytmy
+  w kernelu (UCB/epsilon-greedy, Q-learning/TD, EMA, Elo
+  i wagi TD szachów), nie sieć neuronowa ani zewnętrzny
+  trening AI; AgentOS nie ma demona w tle — kolejkę
+  wykonują `agentos tick|run|learn train`, jedna partia
+  szachów naraz, głębokość minimax 2 agent-agent.
 - Zabezpieczenia: KASLR brak, CET shadow stack tylko przy wsparciu
   CPU, MMU W^X na ARM/ARM64 brak, mitigacje IBRS/STIBP/SSBD/IBPB
   i RDRAND/RDSEED zależą od zgłoszeń CPU (domyślne QEMU ich nie ma).
+- git to lokalne repozytorium JRK z łańcuchem commitów SHA-256
+  (format `.git` ArmaniOS): bez protokołu clone/fetch/push,
+  merge/rebase i zgodności obiektów z upstream; git-repo sync
+  przygotowuje strukturę `.repo`, nie klonuje zawartości.
 - ARM/ARM64: pulpit tekstowy, brak live install, zapisu dysku
   i AC97 (głos startowy i sowa tam nie grają); silnik
   przeglądarki, aplikacji i języków działa tam w kernelu

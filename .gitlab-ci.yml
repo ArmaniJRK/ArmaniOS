@@ -27,7 +27,7 @@ build:
     - python3 tools/check_help.py
     - python3 tools/check_full.py
     # Wolny runner (TCG bez KVM): dluzsze timeouty bootu niz lokalnie.
-    - make QEMU_TIMEOUT=120 FEATURE_TIMEOUT=180 test-qemu test-interrupts test-usermode test-browser test-appclass test-languages test-media test-full test-security test-crosslib
+    - make QEMU_TIMEOUT=120 FEATURE_TIMEOUT=180 test-qemu test-interrupts test-usermode test-browser test-appclass test-languages test-media test-full test-security test-crosslib test-gcloud test-gui test-gitrepo test-agents-access test-agentos
   artifacts:
     paths:
       - build/kernel-x86_64.bin

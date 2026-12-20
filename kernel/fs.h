@@ -48,6 +48,8 @@ void brave_settings_import(int shields, int rewards, int vpn,
 /* Dla Pythona/os: odczyt/zapis/listowanie JRK. */
 int fs_jrk_read(const char *path, char *buf, int max);
 int fs_jrk_write(const char *path, const char *text);
+/* Katalog na JRK (jeden poziom, np. /mnt/jrk/.repo dla git-repo). */
+int fs_jrk_mkdir(const char *path);
 int fs_jrk_list(const char *path, char names[][32], int max);
 /* Flagi plikow JRK (bajt w inode): .deb dostaje domyslnie flage
    instalacji przez getit/apt, .sh flage wykonywalnosci (armash),

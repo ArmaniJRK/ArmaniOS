@@ -2,6 +2,267 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ArmaniOS amd64: LXDE i aptitude (bez podbicia kernela ROBIN) — 2026-12-20
+
+- **LXDE w ISO amd64 jako domyślny lekki pulpit** na stary laptop
+  (`lxde`, `lxterminal`, `pcmanfm` w `amd64/build-iso.sh`;
+  sesja domyślna LightDM w overlay
+  `etc/lightdm/lightdm.conf.d/50-armanios-lxde.conf`, Calamares
+  `displaymanager` ustawiony na `startlxde`/`LXDE`). XFCE zostaje
+  zainstalowane jako alternatywa do wyboru na ekranie logowania.
+- **aptitude w ISO amd64** obok apt (tekstowy menedżer pakietów
+  Debiana, `aptitude -h` / `man aptitude`); konto `agents` ma
+  `/usr/bin/aptitude` w ograniczonym sudo, żeby agenci mogli
+  zarządzać pakietami także przez aptitude.
+- README zaktualizowane jako całość systemu (sekcja wydania
+  amd64), instrukcja `docs/INSTALACJA-AMD64.md` poprawiona na
+  Debian 13 (trixie) i uzupełniona o LXDE/aptitude. Obraz
+  `ArmaniOS_amd64.iso` przebudowany lokalnie, poza git.
+
+## Wydanie amd64 na laptop/VM (Linux, bez podbicia kernela ROBIN) — 2026-12-20
+
+- **Instalowalne ISO amd64 oparte o Debian 13 (trixie) x86_64**
+  (`amd64/build-iso.sh`, overlay `amd64/overlay/`, instrukcja
+  `docs/INSTALACJA-AMD64.md`): live + instalator graficzny
+  Calamares na dysk laptopa amd64 albo maszyny wirtualnej,
+  pulpit XFCE, NetworkManager, PipeWire, firmware
+  iwlwifi/realtek/misc-nonfree i mikrokod Intel/AMD.
+- **Prawdziwa przeglądarka Brave** z oficjalnego repozytorium
+  Brave (silniki Chromium, wtyczki), **VLC** do muzyki/wideo
+  i **GIMP** do edycji zdjęć w GUI.
+- **Agenci główną rolą:** usługa systemd `armani-agents`
+  (rejestr agentów, samonauka szachowa agent-agent z wagami/Elo
+  w `/var/lib/armani-agents/`, audyt), komenda
+  `armani-agents list|chess|audit|sysinfo`, konto `agents`
+  z ograniczonym sudo (apt-get/systemctl/armani-agents),
+  konto live `armani`/`armani`.
+- Uczciwie: to Debian z nakładką ArmaniOS, nie kernel ROBIN na
+  prawdziwym sprzęcie; brak podpisu Secure Boot; agenci amd64
+  bez wbudowanych modeli LLM. Obraz `ArmaniOS_amd64.iso`
+  budowany lokalnie, poza git (`*.iso` w `.gitignore`).
+
+## ROBIN 7.7: system zarzadzany przez agentow, samonauka kazdego agenta i szachy agent-agent — 2026-12-20
+
+- **AgentOS (`agentos`, alias `agentctl`, `kernel/agentos.c`,
+  klasyfikacja hybryda, biblioteka `libagentos`, pakiet getit
+  `agentos` 7.7 — 32 biblioteki, 261 programów `/bin`,
+  275 stron man):** system ukierunkowany na zarządzanie przez
+  agentów. Tryby autonomii `manual|supervised|agent-managed`
+  (domyślnie `agent-managed`; zmiana tylko człowiek/root),
+  osiem celów systemu (zdrowie, bezpieczeństwo, agenci, języki,
+  biblioteki, cloud, git, szachy) z kolejką zadań
+  (`agentos goals|queue|plan`), wykonanie `agentos tick|run [n]`
+  przez `agent_api_run` — uprawnienia per agent, SELinux i audyt;
+  agent tickuje tylko siebie (uprawnienie `programy`), odczyty
+  wymagają `odczyt`, lockdown zatrzymuje tick. Polityka
+  (`agentos policy`): człowiek/root zachowuje weto nad trybem,
+  resetem nauki, zarządzaniem agentami/uprawnieniami, kluczami
+  SSH, instalacją, zapisem USB, power, operacjami
+  destrukcyjnymi i wysyłką na zewnątrz.
+- **Algorytmy samonauki każdego agenta:** własny profil dla
+  ośmiu celów — wybór zadania bandytą UCB/epsilon-greedy
+  (niepróbowane najpierw, bonus rzadkości, eksploracja co
+  piąty epizod), Q-learning/TD po nagrodzie +1/−1, EMA sukcesu
+  i ranking Elo; `agentos learn status|raport|agent <nazwa>|
+  train [n]|reward <agent> <cel> ok|fail|reset` (reset tylko
+  człowiek), zapis RAM + `/mnt/jrk/agentos-nauka.txt`.
+  Samonauka nie zmienia uprawnień. Dziedziny bibliotek
+  `armanios.agentos`, `armanios.learn`, `armanios.chess`.
+- **Szachy agent-agent:** `agentos chess <agent1> <agent2>
+  [max]` i `agentos chess turniej|liga` (round-robin włączonych
+  agentów z odczytem) na istniejącym silniku: minimax
+  alfa-beta, wagi TD każdego agenta po partii, PGN RAM/JRK.
+- Testy: `make test-agentos` (26 komend QEMU) w Makefile i CI;
+  wersje gcloud/repo/git w testach 7.7, `appclass ensure all`
+  29 pakietów. Uczciwie: proste deterministyczne algorytmy,
+  nie sieć neuronowa; brak demona w tle — kolejkę wykonują
+  tick/run/train; jedna partia szachów naraz.
+
+## ROBIN 7.6: git i dostep agentow do git/git-repo/gcloud/jezykow/bibliotek/wszystkich programow — 2026-12-20
+
+- **Nowy program `git`** (`kernel/git.c`, klasyfikacja
+  userspace, pakiet getit `git` 7.6, biblioteka `libgit`
+  — 31 bibliotek, 259 programów `/bin`, 273 strony man):
+  lokalne repozytorium `/mnt/jrk/.git`
+  (HEAD/config/index/log/branches), komendy
+  `init|status|add <plik>|commit -m <tekst>|log|branch
+  [nazwa]|checkout [-b] <gałąź>|config user.name/user.email|
+  remote add origin <url>|show|diff|test|version`; hash
+  commita to SHA-256 rodzica, gałęzi, wiadomości i indeksu.
+  Uczciwie bez protokołu clone/fetch/push, merge/rebase
+  i zgodności formatu obiektów z upstream.
+- **Nowe uprawnienia agentów** `git`, `gcloud`, `jezyki`,
+  `programy` (obok odczyt/getit/siec/dyski/power/secur/kod/
+  biblioteki; zarządzanie agentami dalej tylko człowiek/root):
+  zapisy git i git-repo wymagają `git`, zapisy
+  gcloud/gsutil/bq (auth, config set, klucze SSH do OS Login)
+  wymagają `gcloud`, wykonanie kodu każdego języka
+  (Python, Cython, Rust, Kotlin, Ruby, JavaScript, Java,
+  Node.js, HTML, crosslib, JS w Brave) wymaga `jezyki`
+  (Python wcześniej wpadał w odczyt), a komendy programów
+  poza czystym odczytem i uprawnieniami szczególnymi
+  wymagają `programy` — dostęp do wszystkich programów.
+  `pip install/upgrade` wymaga teraz `getit`. Role domyślne:
+  admin i operator mają git/gcloud/jezyki/biblioteki/programy,
+  obserwator odczyt i wszystkie programy bez zapisów
+  git/gcloud i wykonywania kodu. Lockdown blokuje kod,
+  biblioteki, języki i git. Każde wykonanie przez agenta,
+  też zagnieżdżone z bibliotek, przechodzi bramkę uprawnień
+  i trafia do audytu (`agents log`).
+- **Komenda `agents access [nazwa]`** pokazuje macierz
+  dostępu agentów (git/git-repo, gcloud, języki, biblioteki,
+  wszystkie programy); dziedziny bibliotek agentów
+  `armanios.git` i `armanios.programs`, zaktualizowane
+  etykiety uprawnień domen gcloud/gitrepo/languages/crosslib.
+- **Testy:** nowy scenariusz `make test-agents-access`
+  (33 komendy QEMU: git init/add/commit/log/branch/checkout/
+  remote, agents access, agent local git/gcloud/rustc/repo/
+  libs OK, obserwator odmowy git/gcloud/rustc/python, audyt,
+  appclass/getit git, `-help`/`man`), dopisany do CI GitLaba;
+  regresje test-qemu ×3, interrupts, usermode, browser,
+  appclass, languages, media, full, security, crosslib,
+  gcloud, gui, gitrepo PASS; `check_help.py` i
+  `check_full.py` OK (259/259, rejestr 273, 31 bibliotek).
+  README zaktualizowane jako całość systemu do 7.6.
+
+## ROBIN 7.5: git-repo (repo/git-repo) — 2026-12-20
+
+- **git-repo zainstalowane w systemie** na polecenie
+  Armaniego: komendy `repo` i `git-repo` w `/bin`
+  (258 programów, 272 strony man), każda z `-help`/`man`,
+  bez ikony pulpitu. Klasyfikacja userspace (rejestr
+  272 wpisy: kernel 54, userspace 153, hybryda 65),
+  zależności `libgitrepo libnet libssl libxml libcrypto`,
+  pakiet getit `git-repo` 7.5 (`sudo getit install
+  git-repo` klasyfikuje przy instalacji jako userspace;
+  `appclass ensure all` dociąga teraz 27 pakietów),
+  biblioteka `libgitrepo` (30 bibliotek), dziedzina
+  agentów `armanios.gitrepo` (init/sync/sample/import
+  wymaga uprawnienia `kod`).
+- **Manifest XML wielu repozytoriów** jak w narzędziu
+  `repo` Google/Android: `repo init -u <url-manifestu.xml>
+  [-b gałąź] [-m plik.xml]` (konfiguracja
+  `/mnt/jrk/.repo/config`), `repo sync [projekt] [-jN]`
+  pobiera manifest.xml przez HTTP/HTTPS, parsuje
+  `remote`/`default`/`project`, zapisuje
+  `.repo/projects.txt` i markery projektów w `.repo/`
+  (nowy `fs_jrk_mkdir`), `repo list|forall|status|manifest`
+  pokazuje projekty z adresami remote i revision,
+  `repo manifest import <plik.xml>` importuje manifest
+  z JRK, `repo sample` zapisuje przykładowy manifest
+  offline, `repo test` to selftest parsera. Stan w RAM
+  i na JRK, gdy zamontowany.
+- Uczciwie: to nie pełny upstream git-repo (Python) —
+  ArmaniOS nie ma jeszcze protokołu git (clone/fetch/push
+  obiektów pack), więc sync przygotowuje strukturę
+  `.repo` i listę projektów, ale nie klonuje zawartości
+  repozytoriów; manifest z repozytorium git trzeba podać
+  jako bezpośredni URL pliku `.xml` albo zaimportować z JRK.
+- Nowy test QEMU `make test-gitrepo` (15 komend, też
+  w CI GitLaba); oczekiwania testów zaktualizowane do
+  7.5/258/272/27 pakietów. Wersja kernela ROBIN
+  7.4 → 7.5 (`kernel/drivers.h`), README zaktualizowane
+  jako całość systemu do 7.5.
+
+## ROBIN 7.4: klucze SSH agentów do Google Cloud OS Login — 2026-12-20
+
+- **Klucze SSH agentów ładowane do cloud** na polecenie
+  Armaniego: `gcloud compute ssh-keys list|status|upload
+  [agent|all]` (aliasy `gcloud compute os-login ssh-keys
+  add [agent|all]`, `gcloud ssh-keys upload`) wysyła klucze
+  **publiczne** Ed25519 agentów do Google Cloud OS Login
+  API (`POST oslogin.googleapis.com/v1/users/<konto>:
+  importSshPublicKey?projectId=<projekt>`, HTTPS/TLS 1.3,
+  token Bearer z RAM). Konto z `gcloud config set account
+  <e-mail>`, projekt z `gcloud config set project <id>`.
+- **Bezpieczeństwo:** klucze prywatne (seedy) nigdy nie
+  wychodzą z ArmaniOS — nowy getter
+  `agents_ssh_public_get` oddaje tylko nazwę, linię
+  OpenSSH klucza publicznego, odcisk SHA256, generację
+  i stan enabled. Bez konta/projektu/tokena upload
+  przygotowuje klucze i raportuje wprost brak (nie udaje
+  wysyłki); stan udanej wysyłki (nazwa/odcisk/projekt/
+  konto, bez kluczy i tokena) na JRK
+  `/mnt/jrk/gcloud-ssh.cfg`, audyt `security_event`,
+  agent upload wymaga uprawnienia `security`.
+- Zaktualizowane `-help`/`man gcloud`, `libgcloud`,
+  dziedzina agentów `armanios.gcloud`, pakiet getit
+  `google-cloud-cli` 7.4, wersja `gcloud version` z
+  `KERNEL_VERSION`; selftest gcloud sprawdza też payload
+  OS Login, kodowanie konta do URL i obecność kluczy
+  agentów. Scenariusz `make test-gcloud` rozszerzony
+  o listę kluczy, upload bez konta i alias OS Login
+  bez tokena.
+- Wersja kernela ROBIN 7.3 → 7.4 (`kernel/drivers.h`),
+  README zaktualizowane jako całość systemu do 7.4.
+
+## ROBIN 7.3: GUI żółty/zielony, rozwijane menu i przyciski — 2026-12-20
+
+- **Motyw okien żółty/zielony** we wszystkich aplikacjach
+  z interfejsem: żółte tła okien i pola wyboru, zielone paski
+  tytułu, ramki, pasek zadań i menu start oraz zielono-żółte
+  przyciski. Jedna paleta `GUI_YELLOW*`/`GUI_GREEN*` w
+  `kernel/desktop.c` obejmuje okna ogólne i specjalne (Brave,
+  Atom, Dyski, Programy, Szachy, GIMP, VLC, GOM, Rufus,
+  Agenci), terminal i monitor zasobów; tekstowy pulpit
+  serial/ARM/ARM64 ma żółto-zielony nagłówek ANSI.
+- **Rozwijane menu pola wyboru** na dole każdego okna
+  aplikacji: klik pola otwiera menu z opcjami i checkboxami,
+  klik opcji wybiera wartość i wykonuje prawdziwą komendę
+  programu. Geometria pola, menu i przycisków jest wspólna
+  dla rysowania i kliknięć myszy PS/2, także w małych oknach.
+- **Przyciski do klikania `+`, `-` i nowy `Wykonaj`**:
+  `+`/`-` jak dotąd dodają/usuwają albo włączają/wyłączają
+  zależnie od programu, a `Wykonaj` stosuje wybraną wartość
+  z rozwijanego menu. Komendy odpowiedniki:
+  `gui dropdown|choose <wartosc>|plus|minus|action|status|theme`,
+  `<aplikacja> gui ...` i `gui <aplikacja> ...` (aliasy
+  `button|apply|wykonaj`, `theme|motyw`); zaktualizowane
+  `-help`/`man gui` (256 programów, 270 stron man).
+- Nowy test QEMU `make test-gui` (13 komend: motyw, status
+  Brave/Sieci/Programów, dropdown i choose Brave oraz Sieci,
+  przycisk `Wykonaj` przez `gui action`, panel Agentów,
+  `-help`/`man`), dopisany do CI GitLaba. Screenshot
+  `docs/gui-zolty-zielony.png` (Brave z otwartym rozwijanym
+  menu i przyciskami `+ Karta`/`- Karta`/`Wykonaj`) z QEMU
+  x86_64, zweryfikowany wzrokowo.
+- Wersja kernela ROBIN 7.2 → 7.3 (`kernel/drivers.h`),
+  README zaktualizowane jako całość systemu do 7.3.
+
+## ROBIN 7.2: Google Cloud CLI (gcloud/gsutil/bq) — 2026-12-20
+
+- **Google Cloud CLI zainstalowane w systemie** na polecenie
+  Armaniego: komendy `gcloud`, `gsutil` i `bq` w `/bin`
+  (256 programów, 270 stron man), klasyfikacja **userspace**
+  (rejestr 270 wpisów), pakiet getit **`google-cloud-cli`**
+  7.2 (klasyfikacja podczas instalacji, `appclass deps gcloud`
+  pokazuje `libgcloud libnet libssl libjson libcrypto`
+  i `getit:google-cloud-cli`; `appclass ensure all` dociąga
+  teraz 26 pakietów), biblioteka `libgcloud` (29 bibliotek),
+  dziedzina agentów `armanios.gcloud` (auth/config set wymaga
+  uprawnienia `security`), `-help`/`man` dla wszystkich trzech
+  komend, bez ikony pulpitu.
+- **Komendy:** `gcloud version|info|status|test`,
+  `gcloud config list|set project|account|compute/region|
+  compute/zone|get-value|unset` (konfiguracja na JRK
+  `/mnt/jrk/gcloud.cfg`, domyślnie `europe-central2`),
+  `gcloud auth list|login|set-access-token <token>|
+  print-access-token|revoke`, `gcloud projects list|describe`,
+  `gcloud compute instances list`, `gcloud storage ls`,
+  `gcloud iam service-accounts list`, `gcloud services list`,
+  `gcloud components list`, `gsutil ls`, `bq ls`.
+- **Prawdziwe Google API:** wywołania list idą przez HTTPS
+  (TLS 1.3, magazyn CA) z nagłówkiem `Authorization: Bearer`
+  (nowy `netstack_https_get_auth`/`tls_https_get_auth`);
+  token OAuth2 podaje użytkownik, żyje tylko w RAM, jest
+  maskowany i nigdy nie trafia na dysk ani do audytu.
+  Uczciwie: bez interaktywnego OAuth w przeglądarce
+  i pełnego upstream SDK; brak tokena/sandbox QEMU raportowane
+  wprost.
+- **Testy:** nowy `make test-gcloud` (też w CI GitLaba),
+  liczniki `test-full` zaktualizowane (270/256/256, ensure 26).
+- **README** zaktualizowane jako całość systemu na 7.2.
+
 ## ROBIN 7.1: pipeline GitLab — boot-memory jako job allow_failure — 2026-12-20
 
 - **Objaw:** pipeline GitLaba nadal padał na

@@ -1094,6 +1094,13 @@ int tls_https_get(struct tls_io *io, const char *host, int port,
     return tls_https_request(io, host, port, path, "GET", 0, 0,
                              out, max, status, info);
 }
+int tls_https_get_auth(struct tls_io *io, const char *host, int port,
+                       const char *path, const char *auth_header,
+                       char *out, int max, int *status,
+                       struct tls_info *info) {
+    return tls_https_request(io, host, port, path, "GET", 0,
+                             auth_header, out, max, status, info);
+}
 int tls_https_post(struct tls_io *io, const char *host, int port,
                    const char *path, const char *body,
                    const char *auth_header,

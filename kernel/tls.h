@@ -53,6 +53,11 @@ int tls_https_post(struct tls_io *io, const char *host, int port,
 int tls_https_get(struct tls_io *io, const char *host, int port,
                   const char *path, char *out, int max,
                   int *status, struct tls_info *info);
+/* HTTPS GET z naglowkiem Authorization (Google API gcloud). */
+int tls_https_get_auth(struct tls_io *io, const char *host, int port,
+                       const char *path, const char *auth_header,
+                       char *out, int max, int *status,
+                       struct tls_info *info);
 
 /* Sam sam handshake + raport (komenda tls), bez HTTP. */
 int tls_handshake_probe(struct tls_io *io, const char *host,

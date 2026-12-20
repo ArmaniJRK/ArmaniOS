@@ -990,13 +990,19 @@ static int netstack_https_request(const char *url, const char *method,
     int n = method[0] == 'P'
         ? tls_https_post(&io, host, port, path, body, auth_header,
                          out, max, status, 0)
-        : tls_https_get(&io, host, port, path, out, max, status, 0);
+        : tls_https_get_auth(&io, host, port, path, auth_header,
+                             out, max, status, 0);
     netstack_tcp_close();
     return n;
 }
 int netstack_https_get(const char *url, char *out, int max,
                        int *status) {
     return netstack_https_request(url, "GET", 0, 0, out, max, status);
+}
+int netstack_https_get_auth(const char *url, char *out, int max,
+                            const char *auth_header, int *status) {
+    return netstack_https_request(url, "GET", 0, auth_header,
+                                  out, max, status);
 }
 int netstack_https_post(const char *url, const char *body,
                         const char *auth_header,

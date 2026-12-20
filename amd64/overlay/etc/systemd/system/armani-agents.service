@@ -1,0 +1,12 @@
+[Unit]
+Description=ArmaniOS agenci AI (glowni administratorzy, samonauka szachowa)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/armani-agents daemon
+Restart=on-failure
+User=root
+StateDirectory=armani-agents
+
+[Install]
+WantedBy=multi-user.target

@@ -185,17 +185,32 @@ enum perm {
     PERM_AGENTS = 64,   /* zarzadzanie agentami: NIGDY dla agenta */
     PERM_CODE = 128,    /* edytowanie/poprawianie kodu (kod/code) */
     PERM_LIBS = 256,    /* dodawanie bibliotek (libs add/remove) */
+    PERM_GIT = 512,     /* git i git-repo: zapisy (init/add/commit/
+                           checkout/config set/remote add, repo
+                           init/sync/sample/import) */
+    PERM_GCLOUD = 1024, /* gcloud/gsutil/bq: auth/config set/
+                           ssh-keys upload i inne zapisy cloud */
+    PERM_LANGS = 2048,  /* kazdy jezyk programowania: Python,
+                           Cython, Rust, Kotlin, Ruby, JavaScript,
+                           Java, Node.js, HTML, crosslib call */
+    PERM_PROGRAMS = 4096, /* dostep do wszystkich programow
+                           (komendy poza odczytem i uprawnieniami
+                           szczegolowymi) */
 };
 static unsigned role_default_perms(int r) {
     switch (r) {
     case ROLE_ADMIN:
         return PERM_READ | PERM_GETIT | PERM_NET | PERM_DISKS |
-               PERM_POWER | PERM_SECURITY | PERM_CODE | PERM_LIBS;
+               PERM_POWER | PERM_SECURITY | PERM_CODE | PERM_LIBS |
+               PERM_GIT | PERM_GCLOUD | PERM_LANGS | PERM_PROGRAMS;
     case ROLE_OPERATOR:
         return PERM_READ | PERM_NET | PERM_DISKS |
-               PERM_CODE | PERM_LIBS;
+               PERM_CODE | PERM_LIBS | PERM_GIT | PERM_GCLOUD |
+               PERM_LANGS | PERM_PROGRAMS;
     case ROLE_OBSERVER:
-        return PERM_READ | PERM_DISKS;
+        /* odczyt + dostep do wszystkich programow; bez zapisow
+           git/gcloud, wykonywania kodu jezykow i getit */
+        return PERM_READ | PERM_DISKS | PERM_PROGRAMS;
     default: return 0;
     }
 }
@@ -209,6 +224,10 @@ static const struct perm_def perm_defs[] = {
     { "secur",    PERM_SECURITY, "security/lockdown" },
     { "kod",      PERM_CODE,     "edytowanie i poprawianie kodu" },
     { "biblioteki", PERM_LIBS,   "dodawanie nowych bibliotek" },
+    { "git",      PERM_GIT,      "git i git-repo: init/add/commit/checkout/config/remote, repo init/sync" },
+    { "gcloud",   PERM_GCLOUD,   "gcloud/gsutil/bq: auth, config set, klucze SSH do OS Login, zapisy cloud" },
+    { "jezyki",   PERM_LANGS,    "kazdy jezyk: Python/Cython/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML/crosslib" },
+    { "programy", PERM_PROGRAMS, "dostep do wszystkich programow ArmaniOS" },
     { "agenci",   PERM_AGENTS,   "zarzadzanie agentami (tylko czlowiek)" },
 };
 #define NPERMS (int)(sizeof(perm_defs) / sizeof(perm_defs[0]))
@@ -381,6 +400,10 @@ static unsigned cmd_perm(const char *line) {
         streq(line, "snake") ||
         streq(line, "szachy") || streq(line, "chess") ||
         streq(line, "agents learn reset") ||
+        starts(line, "agentos mode ") ||
+        starts(line, "agentctl mode ") ||
+        streq(line, "agentos learn reset") ||
+        streq(line, "agentctl learn reset") ||
         starts(line, "timezone set") ||
         starts(line, "clock set") ||
         starts(line, "timedatectl set") ||
@@ -407,36 +430,117 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "crypto") ||
         starts(line, "ssh-copy-id"))
         return PERM_SECURITY;
-    if (starts(line, "libs add") || starts(line, "libs remove") ||
-        starts(line, "libs dodaj") || starts(line, "libs usun"))
-        return PERM_LIBS;
-    if (((starts(line, "cython ") || starts(line, "c2py ")) &&
-         (lib_strstr(line, " -o ") || lib_strstr(line, " --output "))) ||
-        starts(line, "kod ") || streq(line, "kod") ||
-        starts(line, "code ") || streq(line, "code") ||
+    /* Google Cloud CLI (7.6): odczyty (version/info/status/
+       config list|get-value/auth list/projects list/compute
+       instances list/storage ls/iam list/services list/
+       components list/ssh-keys list|status, gsutil ls, bq ls)
+       to odczyt; kazdy inny zapis gcloud/gsutil/bq (auth
+       set-access-token/login/revoke, config set/unset,
+       compute ssh-keys upload do OS Login) wymaga
+       uprawnienia gcloud. */
+    if (streq(line, "gcloud") || starts(line, "gcloud ") ||
+        streq(line, "gsutil") || starts(line, "gsutil ") ||
+        streq(line, "bq") || starts(line, "bq ")) {
+        if (starts(line, "gcloud version") ||
+            starts(line, "gcloud info") ||
+            starts(line, "gcloud status") ||
+            starts(line, "gcloud test") ||
+            starts(line, "gcloud config list") ||
+            starts(line, "gcloud config get-value") ||
+            starts(line, "gcloud auth list") ||
+            starts(line, "gcloud projects list") ||
+            starts(line, "gcloud projects describe") ||
+            starts(line, "gcloud compute instances list") ||
+            starts(line, "gcloud compute ssh-keys list") ||
+            starts(line, "gcloud compute ssh-keys status") ||
+            starts(line, "gcloud storage ls") ||
+            starts(line, "gcloud iam service-accounts list") ||
+            starts(line, "gcloud services list") ||
+            starts(line, "gcloud components list") ||
+            starts(line, "gsutil ls") ||
+            starts(line, "gsutil version") ||
+            starts(line, "bq ls") ||
+            starts(line, "bq version"))
+            return PERM_READ;
+        return PERM_GCLOUD;
+    }
+    /* git i git-repo (7.6): odczyty status/log/branch/show/
+       diff/config list/remote -v i repo list/status/manifest/
+       forall to odczyt; zapisy wymagaja uprawnienia git. */
+    if (streq(line, "git") || starts(line, "git ") ||
+        streq(line, "repo") || starts(line, "repo ") ||
+        streq(line, "git-repo") || starts(line, "git-repo ")) {
+        if (starts(line, "git status") || starts(line, "git log") ||
+            streq(line, "git branch") ||
+            starts(line, "git show") || starts(line, "git diff") ||
+            starts(line, "git config list") ||
+            streq(line, "git config") ||
+            streq(line, "git remote") ||
+            starts(line, "git remote -v") ||
+            starts(line, "git version") ||
+            starts(line, "git test") ||
+            starts(line, "repo list") ||
+            starts(line, "repo status") ||
+            starts(line, "repo manifest") ||
+            starts(line, "repo forall") ||
+            starts(line, "repo version") ||
+            starts(line, "repo test") ||
+            starts(line, "git-repo list") ||
+            starts(line, "git-repo status") ||
+            starts(line, "git-repo manifest") ||
+            starts(line, "git-repo forall") ||
+            starts(line, "git-repo version") ||
+            starts(line, "git-repo test"))
+            return PERM_READ;
+        return PERM_GIT;
+    }
+    /* Kazdy jezyk programowania (7.6): wykonanie kodu Python/
+       Cython/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML,
+       crosslib call/test i JS w Brave wymaga uprawnienia
+       jezyki (wczesniej czesc wpadala w kod, a Python w odczyt). */
+    if (starts(line, "python ") || streq(line, "python") ||
+        starts(line, "python3 ") || streq(line, "python3") ||
+        starts(line, "py ") || streq(line, "py") ||
+        starts(line, "cython ") || streq(line, "cython") ||
+        starts(line, "c2py ") || streq(line, "c2py") ||
+        starts(line, "rustc ") || streq(line, "rustc") ||
+        starts(line, "cargo ") || streq(line, "cargo") ||
+        starts(line, "kotlin ") || streq(line, "kotlin") ||
+        starts(line, "kotlinc ") || streq(line, "kotlinc") ||
+        starts(line, "ruby ") || streq(line, "ruby") ||
+        starts(line, "javascript ") || streq(line, "javascript") ||
+        starts(line, "js ") || streq(line, "js") ||
+        starts(line, "node ") || streq(line, "node") ||
+        starts(line, "nodejs ") || streq(line, "nodejs") ||
+        starts(line, "java ") || streq(line, "java") ||
+        starts(line, "javac ") || streq(line, "javac") ||
+        starts(line, "html sample") || starts(line, "html test") ||
+        starts(line, "html render") || starts(line, "html create") ||
+        starts(line, "html open") ||
+        starts(line, "languages test") ||
+        starts(line, "languages sample") ||
+        starts(line, "jezyki test") || starts(line, "jezyki sample") ||
+        starts(line, "crosslib call") || starts(line, "crosslib test") ||
+        starts(line, "xlib call") || starts(line, "xlib test") ||
         starts(line, "browser test") || starts(line, "browser render") ||
         starts(line, "silnik test") || starts(line, "silnik render") ||
         starts(line, "brave js ") || starts(line, "brave button") ||
         starts(line, "brave engine test") ||
         starts(line, "przegladarka js ") ||
         starts(line, "przegladarka button") ||
-        starts(line, "przegladarka engine test") ||
+        starts(line, "przegladarka engine test"))
+        return PERM_LANGS;
+    if (starts(line, "libs add") || starts(line, "libs remove") ||
+        starts(line, "libs dodaj") || starts(line, "libs usun"))
+        return PERM_LIBS;
+    if (starts(line, "kod ") || streq(line, "kod") ||
+        starts(line, "code ") || streq(line, "code") ||
         starts(line, "usermode run") || starts(line, "usermode test") ||
         starts(line, "usermode fault") || starts(line, "elf run") ||
         starts(line, "elf test") || starts(line, "elf fault") ||
         starts(line, "appclass run") || starts(line, "appclass test") ||
-        starts(line, "klasyfikacja run") || starts(line, "klasyfikacja test") ||
-        starts(line, "crosslib call") || starts(line, "crosslib test") ||
-        starts(line, "xlib call") || starts(line, "xlib test") ||
-        starts(line, "languages test") || starts(line, "languages sample") ||
-        starts(line, "jezyki test") || starts(line, "jezyki sample") ||
-        starts(line, "rustc ") || starts(line, "cargo ") ||
-        starts(line, "kotlin ") || starts(line, "kotlinc ") ||
-        starts(line, "ruby ") || starts(line, "javascript ") ||
-        starts(line, "js ") || starts(line, "node ") ||
-        starts(line, "nodejs ") || starts(line, "java ") ||
-        starts(line, "javac ") || starts(line, "html sample") ||
-        starts(line, "html test") || starts(line, "html render") ||
+        starts(line, "klasyfikacja run") ||
+        starts(line, "klasyfikacja test") ||
         starts(line, "zapisz ") || starts(line, "nano ") ||
         starts(line, "msedit ") || starts(line, "atom "))
         return PERM_CODE;
@@ -449,7 +553,11 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "apt sources add") ||
         starts(line, "apt sources remove") ||
         starts(line, "appclass ensure") ||
-        starts(line, "klasyfikacja ensure"))
+        starts(line, "klasyfikacja ensure") ||
+        starts(line, "pip install") || starts(line, "pip upgrade") ||
+        starts(line, "pip remove") || starts(line, "pip uninstall") ||
+        starts(line, "python-pip install") ||
+        starts(line, "python-pip upgrade"))
         return PERM_GETIT;
     /* daemon Tor: start/stop/upstream tylko czlowiek sudo
        (agent odrzucany takze w tordaemon.c) */
@@ -516,12 +624,71 @@ static unsigned cmd_perm(const char *line) {
         return PERM_DISKS;
     if (starts(line, "testdisk") || starts(line, "gparted"))
         return PERM_DISKS;
-    /* komendy zainstalowanych pakietow i getit update/list: odczyt */
-    /* odczyt: help/info/echo/vm/sandbox/lscpu/lspci/lsusb/lsmod/
-       dmesg/date/uptime/hood/desktop/monitor/ifconfig/iwconfig/
-       nmap/net status|list|ntp|gui/getit list|search|show/
-       agents list|log|gui/agent run|local */
-    return PERM_READ;
+    /* Dostep do wszystkich programow (7.6): czysty odczyt
+       statusu/pomocy/list to uprawnienie odczyt; kazda inna
+       komenda programu (GUI, multimedia, pliki, gry, AI,
+       pakiety zainstalowane) wymaga uprawnienia programy.
+       Uprawnienia szczegolowe powyzej (git/gcloud/jezyki/kod/
+       biblioteki/getit/siec/dyski/power/security) maja
+       pierwszenstwo, zarzadzanie agentami dalej tylko czlowiek. */
+    {
+        static const char *read_cmds[] = {
+            "help", "man", "info", "echo", "ls", "pwd", "tree",
+            "cat", "which", "whoami", "id", "date", "uptime",
+            "vm", "sandbox", "hood", "desktop", "monitor", "top",
+            "lscpu", "lspci", "lsusb", "lsmod", "dmesg", "uname",
+            "ifconfig", "iwconfig", "netstat", "ss", "blkid",
+            "hostname", "env", "printenv", "history", "alias",
+            "agents list", "agents log", "agents builtin",
+            "agentos status", "agentos policy", "agentos goals",
+            "agentos queue", "agentos plan", "agentos mode",
+            "agentos learn", "agentos test",
+            "agentctl status", "agentctl policy", "agentctl goals",
+            "agentctl queue", "agentctl plan", "agentctl mode",
+            "agentctl learn", "agentctl test",
+            "agents gui", "agents lib", "agentlib", "agents ssh list",
+            "agents ssh show", "agents providers",
+            "getit list", "getit search", "getit show",
+            "apt list", "apt search", "apt show",
+            "pip list", "pip search", "python-pip list",
+            "libs list", "libs show", "libs test",
+            "appclass list", "appclass show", "appclass deps",
+            "appclass full", "appclass verify",
+            "klasyfikacja list", "klasyfikacja show",
+            "languages list", "languages status", "jezyki list",
+            "crosslib list", "crosslib langs", "crosslib show",
+            "crosslib bindings", "xlib list", "xlib show",
+            "browser status", "browser dom", "browser links",
+            "browser buttons", "browser console", "silnik status",
+            "brave dom", "brave links", "brave console",
+            "brave engine status", "gui status", "gui theme",
+            "selinux status", "sestatus", "getenforce",
+            "getsebool", "security status", "security log",
+            "security test", "security integrity",
+            "security mitigations", "security random",
+            "net status", "net list", "nmcli status", "ip addr",
+            "ip link", "ip route", "ntp status", "clock",
+            "ps", "taskmgr list", "devmgr list", "hardware",
+            "sprzet", "lshw", "codecs list", "codecs show",
+            "kodeki list", "vlc codecs", "gom codecs",
+            "window list", "logo", "menu", "start", "taskbar",
+            "pliki list", "files list", "fs status", "mount",
+            "usermode status", "usermode memory", "elf status",
+            "elf memory", "amd-info", "amd64", "cacerts",
+            "ca-store", "tor status", "tordaemon status",
+            "sshd status", "crypto status", "update check",
+            "update status", "persist status", "trwalosc status",
+            "programy list", "sklep list", "store list",
+            0
+        };
+        for (int i = 0; read_cmds[i]; i++) {
+            const char *r = read_cmds[i];
+            if (streq(line, r) || (starts(line, r) &&
+                line[slen(r)] == ' '))
+                return PERM_READ;
+        }
+    }
+    return PERM_PROGRAMS;
 }
 static const char *perm_label(unsigned bit) {
     for (int i = 0; i < NPERMS; i++)
@@ -543,12 +710,13 @@ const char *agent_api_current(void) {
 int agent_api_gate(const char *cmd) {
     if (!current_agent) return 1;
     unsigned need = cmd_perm(cmd);
-    if ((need == PERM_CODE || need == PERM_LIBS) &&
+    if ((need == PERM_CODE || need == PERM_LIBS ||
+         need == PERM_LANGS || need == PERM_GIT) &&
         security_lockdown_active()) {
         audit(current_agent->name, current_agent->role, cmd,
               "ODMOWA (biblioteka, lockdown)");
         kputs("agent "); kputs(current_agent->name);
-        kputs(": tryb lockdown - kod/biblioteki zablokowane\n");
+        kputs(": tryb lockdown - kod/biblioteki/jezyki/git zablokowane\n");
         return 0;
     }
     if (need == 0 || !(current_agent->perms & need)) {
@@ -597,13 +765,14 @@ static int agent_exec(struct agent *ag, const char *cmd) {
         kputs(" ... on)\n");
         return 0;
     }
-    if ((need == PERM_CODE || need == PERM_LIBS) &&
+    if ((need == PERM_CODE || need == PERM_LIBS ||
+         need == PERM_LANGS || need == PERM_GIT) &&
         security_lockdown_active()) {
         audit(ag->name, ag->role, cmd, "ODMOWA (lockdown)");
-        security_event("agent kod/biblioteki: ODMOWA (lockdown)");
+        security_event("agent kod/biblioteki/jezyki/git: ODMOWA (lockdown)");
         kputs("agent "); kputs(ag->name);
-        kputs(": tryb lockdown - edycja kodu i dodawanie "
-              "bibliotek zablokowane\n");
+        kputs(": tryb lockdown - kod, biblioteki, jezyki i git "
+              "zablokowane\n");
         return 0;
     }
     audit(ag->name, ag->role, cmd, "OK");
@@ -960,7 +1129,7 @@ static void agents_list_filter(int f) {
         struct agent *a = &agents[i];
         if (!agent_matches(a, f)) continue;
         shown++;
-        char perms[160]; perms_str(a, perms, sizeof(perms));
+        char perms[256]; perms_str(a, perms, sizeof(perms));
         kputs(streq(a->name, gui_selected) ? ">  " : "   ");
         kputs(a->name);
         for (int n = slen(a->name); n < 11; n++) kputs(" ");
@@ -1146,6 +1315,59 @@ static const char *next_word(const char *s, char *buf, int max) {
     return s;
 }
 
+/* Dostep agentow (7.6): git, git-repo, gcloud, kazdy jezyk
+   programowania, biblioteki i wszystkie programy - pod
+   uprawnieniami per agent i audytem kazdego wykonania.
+   agents access [nazwa] pokazuje macierz uprawnien. */
+static void agents_access_one(struct agent *a) {
+    kputs("  "); kputs(a->name);
+    kputs(a->enabled ? " [ON] " : " [off] ");
+    kputs(role_name(a->role)); kputs(": ");
+    struct { unsigned bit; const char *label; } rows[] = {
+        { PERM_GIT, "git/git-repo" },
+        { PERM_GCLOUD, "gcloud" },
+        { PERM_LANGS, "jezyki" },
+        { PERM_LIBS, "biblioteki" },
+        { PERM_PROGRAMS, "wszystkie programy" },
+        { PERM_CODE, "kod" },
+        { PERM_GETIT, "getit" },
+    };
+    for (int i = 0; i < 7; i++) {
+        kputs(a->perms & rows[i].bit ? "[x] " : "[ ] ");
+        kputs(rows[i].label);
+        if (i < 6) kputs(" ");
+    }
+    kputs("\n");
+}
+static int agents_access(const char *name) {
+    kputs("Dostep agentow AI (uprawnienia per agent + audyt, "
+          "agents log):\n");
+    kputs("  git/git-repo: zapisy git init/add/commit/checkout/"
+          "config/remote i repo init/sync (odczyt: status/log/"
+          "list)\n");
+    kputs("  gcloud: gcloud/gsutil/bq auth, config set, klucze "
+          "SSH agentow do OS Login (odczyt: info/list)\n");
+    kputs("  jezyki: Python, Cython, Rust, Kotlin, Ruby, "
+          "JavaScript, Java, Node.js, HTML, crosslib\n");
+    kputs("  biblioteki: libs add/remove i biblioteki cross-"
+          "jezykowe; programy: wszystkie programy ArmaniOS\n");
+    kputs("  zarzadzanie agentami i uprawnieniami: tylko "
+          "czlowiek/root (sudo agents perm <nazwa> <upr> on|off)\n");
+    if (name && name[0]) {
+        struct agent *ag = find_agent(name);
+        if (!ag) {
+            kputs("brak agenta '"); kputs(name);
+            kputs("' (agents list)\n");
+            return 1;
+        }
+        agents_access_one(ag);
+        return 1;
+    }
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used) agents_access_one(&agents[i]);
+    return 1;
+}
+
 static void agents_help(void) {
     kputs("vm / sandbox            - srodowisko (hypervisor, ograniczenia)\n");
     kputs("agents list [filtr]     - wszyscy agenci; filtr: wszyscy|"
@@ -1164,12 +1386,14 @@ static void agents_help(void) {
     kputs("agents add <nazwa> <local|serial|network|script|library|"
           "python|provider|admin|observer|installer> "
           "<admin|operator|obserwator> [uprawnienia]  (root/sudo)\n");
-    kputs("agents perm <nazwa> <odczyt|getit|siec|dyski|power|security> "
+    kputs("agents perm <nazwa> <odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy> "
           "on|off  (root/sudo)\n");
     kputs("agents enable <agent> [admin|operator|obserwator]\n");
     kputs("agents disable <agent>  - wylacz agenta\n");
     kputs("agents revoke <agent>   - odwolaj (wylacz + obserwator)\n");
     kputs("agents exec <nazwa> <komenda> - wykonaj jako agent (root/sudo)\n");
+    kputs("agents access [nazwa]   - dostep: git/git-repo/gcloud/"
+          "jezyki/biblioteki/wszystkie programy\n");
     kputs("agents log [nazwa]      - log audytu (opcjonalnie per agent)\n");
     kputs("agents lib [nazwa]      - biblioteki zarzadzania systemem\n");
     kputs("agents lib example <nazwa> - przykladowy skrypt agenta\n");
@@ -1189,6 +1413,9 @@ static void agents_help(void) {
     kputs("agents network status|probe <host> [port]|ask <tekst> - transport\n");
     kputs("agents endpoint <url>   - endpoint dostawcy (root/sudo)\n");
     kputs("agents learn status|raport|reset - samonauka agentow (szachy, wagi TD)\n");
+    kputs("agentos status|policy|goals|queue|plan|tick|run [n] - system zarzadzany przez agentow\n");
+    kputs("agentos learn raport|train [n] - samonauka kazdego agenta (UCB/Q/EMA/Elo)\n");
+    kputs("agentos chess [a1 a2 [max]|turniej] - szachy agent-agent\n");
     kputs("agents ssh list         - klucze SSH Ed25519 wszystkich agentow\n");
     kputs("agents ssh show [nazwa] - klucz publiczny i odcisk agenta\n");
     kputs("agents ssh pubkey [nazwa] - sama linia klucza publicznego\n");
@@ -1469,6 +1696,22 @@ void agents_ssh_mark_saved(void) {
         if (agents[i].used && agents[i].ssh_ready)
             agents[i].ssh_saved = 1;
 }
+int agents_ssh_public_get(int i, char *name, int nmax,
+                          char *pubkey, int pmax,
+                          char *fingerprint, int fmax,
+                          unsigned *generation, int *enabled) {
+    if (i < 0 || i >= MAX_AGENTS) return 0;
+    agents_ssh_ensure_all();
+    struct agent *ag = &agents[i];
+    if (!ag->used || !ag->ssh_ready) return 0;
+    if (name && nmax > 0) scpy(name, ag->name, nmax);
+    if (pubkey && pmax > 0) agent_ssh_pubkey_line(ag, pubkey, pmax);
+    if (fingerprint && fmax > 0)
+        scpy(fingerprint, ag->ssh_fingerprint, fmax);
+    if (generation) *generation = ag->ssh_generation;
+    if (enabled) *enabled = ag->enabled;
+    return 1;
+}
 static void agent_ssh_show(struct agent *ag) {
     char line[160];
     agent_ssh_pubkey_line(ag, line, sizeof(line));
@@ -1703,7 +1946,7 @@ static void agents_builtin_list(void) {
     for (int i = 0; i < NBUILTIN; i++) {
         struct agent *a = find_agent(builtin_names[i]);
         if (!a) continue;
-        char perms[160]; perms_str(a, perms, sizeof(perms));
+        char perms[256]; perms_str(a, perms, sizeof(perms));
         kputs("  "); kputs(a->name);
         for (int n = slen(a->name); n < 15; n++) kputs(" ");
         kputs(a->enabled ? "wlaczony   " : "wylaczony  ");
@@ -2073,6 +2316,12 @@ int agents_handle(const char *line) {
     if (starts(line, "agents builtin ")) {
         return agents_builtin_run(line + 15);
     }
+    if (streq(line, "agents access") ||
+        streq(line, "agents dostep")) return agents_access(0);
+    if (starts(line, "agents access "))
+        return agents_access(line + 14);
+    if (starts(line, "agents dostep "))
+        return agents_access(line + 14);
     if (streq(line, "agents log")) { agents_log(0); return 1; }
     if (starts(line, "agents log ")) { agents_log(line + 11); return 1; }
     if (streq(line, "agents ssh")) return agents_ssh_handle("");
@@ -2497,7 +2746,7 @@ int agents_handle(const char *line) {
                   streq(permname, "libraries")))) pd = &perm_defs[i];
         if (!pd || !(streq(onoff, "on") || streq(onoff, "off"))) {
             kputs("uzycie: agents perm <nazwa> "
-                  "<odczyt|getit|siec|dyski|power|security> on|off\n");
+                  "<odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy> on|off\n");
             return 1;
         }
         if (pd->bit == PERM_AGENTS) {

@@ -50,6 +50,21 @@ typedef unsigned short u16;
 typedef unsigned char u8;
 typedef unsigned long long u64;
 
+/* Motyw okien GUI (ROBIN 7.3): zolte tlo/pola i zielone
+   paski tytulu, ramki oraz przyciski akcji. Jedna paleta dla
+   wszystkich aplikacji z interfejsem, takze okien specjalnych
+   (Brave/Atom/Dyski/Programy/Szachy/GIMP/VLC/GOM/Rufus/Agenci). */
+#define GUI_YELLOW       0xFFF59Du
+#define GUI_YELLOW_PALE  0xFFFDE7u
+#define GUI_YELLOW_FIELD 0xFFF9C4u
+#define GUI_YELLOW_BTN   0xFDD835u
+#define GUI_GREEN        0x2E7D32u
+#define GUI_GREEN_DARK   0x1B5E20u
+#define GUI_GREEN_PALE   0xE8F5E9u
+#define GUI_GREEN_BTN    0x43A047u
+#define GUI_TEXT         0x17351Bu
+#define GUI_TEXT_MUTED   0x4E6B45u
+
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
@@ -1267,10 +1282,11 @@ static const char *app_title(int which) {
 /* ---------- wspolne kontrolki GUI wszystkich programow (5.7) -----
    Jak panel Agentow (5.6), kazdy program GUI ma pasek kontrolek
    na dole okna: pole wyboru jako rozwijane menu (dropdown),
-   przyciski + (dodaj/wlacz/nastepny) i - (usun/wylacz/poprzedni),
-   klik mysza oraz komendy odpowiedniki:
-     gui dropdown|choose <wartosc>|plus|minus|status
-     <aplikacja> gui dropdown|choose <wartosc>|plus|minus|status
+   przyciski + (dodaj/wlacz/nastepny), - (usun/wylacz/poprzedni)
+   i Wykonaj (zastosuj wybrana wartosc), klik mysza oraz
+   komendy odpowiedniki:
+     gui dropdown|choose <wartosc>|plus|minus|action|status
+     <aplikacja> gui dropdown|choose <wartosc>|plus|minus|action|status
    Wybor i przyciski wykonuja prawdziwe komendy programu
    (szablon %s = wybrana wartosc), mutacje ida przez sudo tam,
    gdzie program tego wymaga. Agenci (3) maja wlasny, bogatszy
@@ -1467,17 +1483,23 @@ static void gui_field_rect(int which, int *x, int *y, int *w, int *h) {
     int bx, by, bw, bh;
     gui_bar_rect(which, &bx, &by, &bw, &bh);
     *x = bx + 8; *y = by + 4; *h = 34;
-    *w = bw > 700 ? 420 : 250;
+    *w = bw > 700 ? 340 : 180;
 }
 static void gui_plus_rect(int which, int *x, int *y, int *w, int *h) {
     int fx, fy, fw, fh;
     gui_field_rect(which, &fx, &fy, &fw, &fh);
-    *x = fx + fw + 16; *y = fy; *w = 150; *h = fh;
+    *x = fx + fw + (fw > 300 ? 16 : 10); *y = fy;
+    *w = fw > 300 ? 160 : 118; *h = fh;
 }
 static void gui_minus_rect(int which, int *x, int *y, int *w, int *h) {
     int px, py, pw, ph;
     gui_plus_rect(which, &px, &py, &pw, &ph);
-    *x = px + pw + 12; *y = py; *w = 150; *h = ph;
+    *x = px + pw + (pw > 140 ? 12 : 8); *y = py; *w = pw; *h = ph;
+}
+static void gui_action_rect(int which, int *x, int *y, int *w, int *h) {
+    int mx, my, mw, mh;
+    gui_minus_rect(which, &mx, &my, &mw, &mh);
+    *x = mx + mw + (mw > 140 ? 12 : 8); *y = my; *w = mw; *h = mh;
 }
 static void gui_menu_rect(int which, int *x, int *y, int *w, int *h) {
     const struct gui_ctl *c = gui_ctl_of(which);
@@ -1516,15 +1538,17 @@ static void gui_controls_status(int which) {
     kputs("gui "); kputs(app_short(which)); kputs(": [");
     kputs(c->field); kputs(": "); kputs(gui_sel_value(which));
     kputs(" v] ["); kputs(c->plus_label); kputs("] [");
-    kputs(c->minus_label); kputs("] menu ");
+    kputs(c->minus_label); kputs("] [Wykonaj] menu ");
     kputs(gui_open_app == which ? "otwarte" : "zamkniete");
     kputs("\n  opcje:");
     for (int i = 0; i < c->nopts; i++) {
         kputs(i == gui_sel[which] ? " [x]" : " [ ]");
         kputs(c->opts[i].value);
     }
-    kputs("\n  komendy: gui dropdown|choose <wartosc>|plus|minus|"
-          "status\n");
+    kputs("\n  motyw okien: zolty/zielony; przyciski: [+] [-] "
+          "[Wykonaj], pole wyboru: rozwijane menu\n");
+    kputs("  komendy: gui dropdown|choose <wartosc>|plus|minus|"
+          "action|status|theme\n");
 }
 static int gui_controls_action(int which, const char *sub) {
     const struct gui_ctl *c = gui_ctl_of(which);
@@ -1580,8 +1604,22 @@ static int gui_controls_action(int which, const char *sub) {
         gui_run_template(which, c->minus_cmd);
         return 1;
     }
-    kputs("uzycie: gui dropdown|choose <wartosc>|plus|minus|status "
-          "(albo <aplikacja> gui ...)\n");
+    if (streq(sub, "action") || streq(sub, "button") ||
+        streq(sub, "apply") || streq(sub, "wykonaj")) {
+        int i = gui_sel[which];
+        if (i < 0 || i >= c->nopts) i = 0;
+        kputs("gui [Wykonaj]: "); kputs(c->field); kputs(" = ");
+        kputs(c->opts[i].value); kputs("\n");
+        gui_run_template(which, c->opts[i].cmd);
+        return 1;
+    }
+    if (streq(sub, "theme") || streq(sub, "motyw")) {
+        kputs("gui: motyw okien zolty/zielony (zolte tlo i pola, "
+              "zielone paski tytulu, ramki i przyciski)\n");
+        return 1;
+    }
+    kputs("uzycie: gui dropdown|choose <wartosc>|plus|minus|action|"
+          "status|theme (albo <aplikacja> gui ...)\n");
     return 1;
 }
 
@@ -1666,7 +1704,8 @@ static void cmd_app_window(int which) {
         kputs("Kontrolki GUI: ["); kputs(c->field); kputs(": ");
         kputs(gui_sel_value(which)); kputs(" v] [");
         kputs(c->plus_label); kputs("] ["); kputs(c->minus_label);
-        kputs("] (gui dropdown|choose <wartosc>|plus|minus)\n");
+        kputs("] [Wykonaj] (motyw zolty/zielony; gui dropdown|"
+              "choose <wartosc>|plus|minus|action)\n");
         if (gui_open_app == which) {
             for (int i = 0; i < c->nopts; i++) {
                 kputs(i == gui_sel[which] ? "  [x] " : "  [ ] ");
@@ -1774,7 +1813,7 @@ static void pad_to(const char *s, int width) {
 static void cmd_desktop_text(void) {
     char mon[12][48]; int mn;
     monitor_lines(mon, &mn);
-    kputs("\033[1;37;44m ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
+    kputs("\033[1;33;42m ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
           " - pulpit (LXDE/Openbox style)   ikony aplikacji:\033[0m\n");
     icons_ensure();
     for (int sl = 0; sl < DESK_ICONS; sl++) {
@@ -2056,13 +2095,13 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
     const char *url = brave_current_url();
     int priv = brave_private_on();
     /* pasek kart */
-    fb_rect(wx, wy, ww, 34, priv ? 0x2B1B4D : 0xDEE1E6);
+    fb_rect(wx, wy, ww, 34, priv ? GUI_GREEN_DARK : GUI_YELLOW);
     int tw = brave_tab_w();
     for (int t = 0; t < brave_tab_count(); t++) {
         int tx = wx + 8 + t * (tw + 4);
         int active = t == brave_active_tab();
         fb_rect(tx, wy + 6, tw, 28,
-                active ? 0xFFFFFF : (priv ? 0x4527A0 : 0xC9CDD3));
+                active ? GUI_GREEN_PALE : (priv ? GUI_GREEN : GUI_YELLOW_BTN));
         fb_lion(tx + 16, wy + 20, 3);
         char title[32];
         scpy(title, brave_tab_title_at(t), (tw - 52) / 8 + 1);
@@ -2076,7 +2115,7 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
         fb_text(wx + ww - 260, wy + 12, "Tryb prywatny", 0xFFFFFF);
     /* przyciski okna po prawej: minimalizuj/maksymalizuj/zamknij */
     { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x9AA0A6, 0x9AA0A6, 0xC62828 };
+      const u32 btn_bg[3] = { GUI_GREEN, GUI_GREEN, GUI_YELLOW_BTN };
       for (int b = 0; b < 3; b++) {
           int bx = wx + ww - 108 + b * 36;
           fb_rect(bx, wy + 6, 32, 22, btn_bg[b]);
@@ -2084,7 +2123,7 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
       } }
     /* pasek adresu */
     int ay = wy + 34;
-    fb_rect(wx, ay, ww, 40, 0xFFFFFF);
+    fb_rect(wx, ay, ww, 40, GUI_YELLOW_PALE);
     fb_text(wx + 14, ay + 12, "<",
             brave_can_back() ? 0x202124 : 0xBDC1C6);   /* wstecz */
     fb_text(wx + 38, ay + 12, ">",
@@ -2094,7 +2133,7 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
     fb_rect(wx + 66, ay + 10, 12, 5, 0xFFFFFF);
     fb_text(wx + 92, ay + 12, "H", 0x5F6368);            /* home */
     fb_text(wx + 112, ay + 12, "*", 0xFB8C00);           /* gwiazdka */
-    fb_rect(wx + 132, ay + 6, ww - 372, 28, 0xF1F3F4);   /* pole adresu */
+    fb_rect(wx + 132, ay + 6, ww - 372, 28, GUI_GREEN_PALE); /* pole adresu */
     fb_rect(wx + 142, ay + 12, 14, 16,
             brave_shields_on() ? 0xFB542B : 0x9AA0A6);   /* Shields */
     fb_rect(wx + 146, ay + 16, 6, 8, 0xFFFFFF);
@@ -2118,7 +2157,7 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
     /* pasek zakladek */
     int py = ay + 40;
     if (brave_bookmarks_bar_on()) {
-        fb_rect(wx, py, ww, 26, 0xF8F9FA);
+        fb_rect(wx, py, ww, 26, GUI_YELLOW);
         fb_text(wx + 12, py + 5, "*", 0xFB8C00);
         int bx = wx + 32;
         if (!brave_bookmark_count())
@@ -2238,11 +2277,11 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
    edytora, menu kontekstowe "Open Terminal Here", panel
    terminala (armash) na dole. */
 static void fb_draw_atom(int wx, int wy, int ww, int wh) {
-    fb_rect(wx, wy, ww, wh, 0x21252B);              /* tlo Atom dark */
-    fb_rect(wx, wy, ww, 28, 0x1B1E23);              /* pasek tytulu */
-    fb_text(wx + 10, wy + 6, "Atom - README.md - ArmaniOS", 0xD7DAE0);
+    fb_rect(wx, wy, ww, wh, GUI_YELLOW);              /* okno zolte */
+    fb_rect(wx, wy, ww, 28, GUI_GREEN);              /* pasek tytulu zielony */
+    fb_text(wx + 10, wy + 6, "Atom - README.md - ArmaniOS", GUI_YELLOW_PALE);
     { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x3A3F4B, 0x3A3F4B, 0xC62828 };
+      const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
       for (int b = 0; b < 3; b++) {
           int bx = wx + ww - 108 + b * 36;
           fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
@@ -2250,29 +2289,29 @@ static void fb_draw_atom(int wx, int wy, int ww, int wh) {
       } }
     /* drzewo plikow po lewej */
     int tw = 220;
-    fb_rect(wx, wy + 28, tw, wh - 28, 0x282C34);
-    fb_text(wx + 10, wy + 36, "Project", 0x9DA5B4);
+    fb_rect(wx, wy + 28, tw, wh - 28, GUI_GREEN_PALE);
+    fb_text(wx + 10, wy + 36, "Project", GUI_GREEN_DARK);
     const char *tree[] = { "v home/armani", "  README.md", "  hello.sh",
         "  czytaj.txt", "  .ssh/", "v mnt/jrk (JRK)",
         "  (pliki uzytkownika)", "> bin/", "> usr/bin (getit)",
         "> etc/", "> opt/" };
     for (int i = 0; i < 11; i++) {
         int ty2 = wy + 62 + i * 22;
-        if (i == 1) fb_rect(wx + 4, ty2 - 3, tw - 8, 20, 0x3A3F4B);
+        if (i == 1) fb_rect(wx + 4, ty2 - 3, tw - 8, 20, GUI_YELLOW);
         fb_text(wx + 12, ty2, tree[i],
-                i == 1 ? 0xFFFFFF : 0xABB2BF);
+                GUI_TEXT);
     }
     /* zakladki edytora */
     int ex = wx + tw;
-    fb_rect(ex, wy + 28, ww - tw, 32, 0x21252B);
-    fb_rect(ex + 6, wy + 32, 150, 28, 0x282C34);
-    fb_text(ex + 16, wy + 38, atom_current_file(), 0xFFFFFF);
+    fb_rect(ex, wy + 28, ww - tw, 32, GUI_GREEN);
+    fb_rect(ex + 6, wy + 32, 150, 28, GUI_YELLOW);
+    fb_text(ex + 16, wy + 38, atom_current_file(), GUI_TEXT);
     fb_text(ex + 138, wy + 38, "x", 0x9DA5B4);
-    fb_rect(ex + 162, wy + 32, 120, 28, 0x1B1E23);
+    fb_rect(ex + 162, wy + 32, 120, 28, GUI_GREEN_PALE);
     fb_text(ex + 172, wy + 38, "hello.sh", 0x9DA5B4);
     fb_text(ex + 292, wy + 38, "+", 0x9DA5B4);
     /* edytor: README.md z numerami linii */
-    fb_rect(ex, wy + 60, ww - tw, wh - 60 - 170, 0x282C34);
+    fb_rect(ex, wy + 60, ww - tw, wh - 60 - 170, GUI_YELLOW_PALE);
     const char *code[] = { "# ArmaniOS", "",
         "Kernel bare-metal w C, pulpit framebuffer,",
         "shell armash (/bin/armash), agenci AI,",
@@ -2285,23 +2324,23 @@ static void fb_draw_atom(int wx, int wy, int ww, int wh) {
         char nb[8]; num_str(nb, (u64)(i + 1), 10, 2);
         fb_text(ex + 10, wy + 74 + i * 22, nb, 0x636D83);
         fb_text(ex + 42, wy + 74 + i * 22, code[i],
-                i == 0 || i == 8 || i == 12 ? 0xE06C75 : 0xABB2BF);
+                i == 0 || i == 8 || i == 12 ? GUI_GREEN_DARK : GUI_TEXT);
     }
     /* menu kontekstowe (jak na zdjeciu) */
     int mx = wx + 250, my = wy + 270;
-    fb_rect(mx, my, 250, 128, 0x353B45);
-    fb_rect(mx, my, 250, 2, 0x528BFF);
+    fb_rect(mx, my, 250, 128, GUI_YELLOW);
+    fb_rect(mx, my, 250, 2, GUI_GREEN);
     const char *menu[] = { "Open Terminal Here", "New File",
                            "New Folder", "Rename", "Delete" };
     for (int i = 0; i < 5; i++) {
-        if (i == 0) fb_rect(mx + 4, my + 6, 242, 22, 0x528BFF);
+        if (i == 0) fb_rect(mx + 4, my + 6, 242, 22, GUI_GREEN);
         fb_text(mx + 14, my + 10 + i * 24, menu[i],
-                i == 0 ? 0xFFFFFF : 0xD7DAE0);
+                i == 0 ? GUI_YELLOW_PALE : GUI_TEXT);
     }
     /* panel terminala na dole */
     int py = wy + wh - 170;
-    fb_rect(ex, py, ww - tw, 170, 0x1B1E23);
-    fb_rect(ex, py, ww - tw, 24, 0x21252B);
+    fb_rect(ex, py, ww - tw, 170, GUI_GREEN_DARK);
+    fb_rect(ex, py, ww - tw, 24, GUI_GREEN);
     fb_text(ex + 10, py + 4, "Terminal (armash) - ", 0x9DA5B4);
     fb_text(ex + 170, py + 4, atom_terminal_dir(), 0x7EE787);
     int ty = py + 36;
@@ -2365,13 +2404,13 @@ static void dd_sort_parts(struct dd_part *parts, int np) {
             }
 }
 static void fb_draw_disks(int wx, int wy, int ww, int wh) {
-    fb_rect(wx, wy, ww, wh, 0xECEFF1);
-    fb_rect(wx, wy, ww, 30, 0x0D2B52);
+    fb_rect(wx, wy, ww, wh, GUI_YELLOW);
+    fb_rect(wx, wy, ww, 30, GUI_GREEN);
     fb_text(wx + 12, wy + 7,
             "Acronis Disk Director - Zarzadzanie dyskami (ArmaniOS)",
             0xFFFFFF);
     { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
       for (int b = 0; b < 3; b++) {
           int bx = wx + ww - 108 + b * 36;
           fb_rect(bx, wy + 5, 32, 20, btn_bg[b]);
@@ -2380,26 +2419,26 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
     /* toolbar operacji */
     for (int i = 0; i < 11; i++) {
         int ox = wx + 12 + i * 81;
-        u32 bg = i == 9 ? 0x2E7D32 : i == 10 ? 0xEF6C00 : 0xFFFFFF;
+        u32 bg = i == 9 ? GUI_GREEN : i == 10 ? GUI_YELLOW_BTN : GUI_YELLOW_PALE;
         fb_rect(ox, wy + 38, 75, 40, bg);
-        fb_rect(ox, wy + 38, 75, 4, 0x1565C0);
+        fb_rect(ox, wy + 38, 75, 4, GUI_GREEN);
         fb_text(ox + 6, wy + 52, dd_toolbar_labels[i],
-                i >= 9 ? 0xFFFFFF : 0x0D2B52);
+                i == 9 ? GUI_YELLOW_PALE : GUI_TEXT);
     }
     int sel_disk = diskdirector_selected_disk();
     int sel_part = diskdirector_selected_part();
     /* lista dyskow po lewej */
-    fb_rect(wx + 12, wy + 88, 210, 470, 0xFFFFFF);
-    fb_text(wx + 22, wy + 96, "Dyski", 0x1565C0);
+    fb_rect(wx + 12, wy + 88, 210, 470, GUI_YELLOW_PALE);
+    fb_text(wx + 22, wy + 96, "Dyski", GUI_GREEN_DARK);
     const char *disk_names[3] = { "/dev/sda", "/dev/sdb", "/dev/ram0" };
     const char *disk_sub[3] = { "LIVE", "cel MBR", "JRK" };
     for (int i = 0; i < 3; i++) {
         int ry = wy + 118 + i * 54;
         if (i == sel_disk) {
-            fb_rect(wx + 16, ry, 202, 48, 0xBBDEFB);
-            fb_rect(wx + 16, ry, 202, 3, 0x1565C0);
+            fb_rect(wx + 16, ry, 202, 48, GUI_GREEN_PALE);
+            fb_rect(wx + 16, ry, 202, 3, GUI_GREEN);
         }
-        fb_text(wx + 24, ry + 6, disk_names[i], 0x0D2B52);
+        fb_text(wx + 24, ry + 6, disk_names[i], GUI_TEXT);
         char tmp[26]; tmp[0] = 0;
         if (i == 2) scpy(tmp, "JRK ramdysk 256 KiB", 26);
         else {
@@ -2431,7 +2470,7 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
     /* graficzny pasek partycji */
     int bx = wx + 238, bw = ww - 262;
     fb_text(bx, wy + 96, "Pasek partycji (klik segmentu = wybor)",
-            0x1565C0);
+            GUI_GREEN_DARK);
     struct dd_part parts[8]; unsigned total = 0;
     int np = diskdirector_partitions(parts, 8, &total);
     struct dd_part sorted[8];
@@ -2472,8 +2511,8 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
                 fb_rect(xs[i], wy + 198, ws[i], 4, 0xFFFFFF);
                 fb_rect(xs[i], wy + 118, 4, 84, 0xFFFFFF);
                 fb_rect(xs[i] + ws[i] - 4, wy + 118, 4, 84, 0xFFFFFF);
-                fb_rect(xs[i], wy + 118, ws[i], 2, 0x0D2B52);
-                fb_rect(xs[i], wy + 200, ws[i], 2, 0x0D2B52);
+                fb_rect(xs[i], wy + 118, ws[i], 2, GUI_TEXT);
+                fb_rect(xs[i], wy + 200, ws[i], 2, GUI_TEXT);
             }
             char tmp[24]; scpy(tmp, pt->label, 24);
             fb_text(xs[i] + 8, wy + 128, tmp, 0xFFFFFF);
@@ -2489,7 +2528,7 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
     /* tabela partycji */
     int ty0 = wy + 216;
     fb_rect(bx, ty0, bw, 210, 0xFFFFFF);
-    fb_rect(bx, ty0, bw, 28, 0x0D2B52);
+    fb_rect(bx, ty0, bw, 28, GUI_TEXT);
     const char *cols_h[6] = { "Partycja", "FS", "Rozmiar", "Boot",
                               "Etykieta", "Status" };
     const int cols_x[6] = { 12, 150, 250, 360, 430, 540 };
@@ -2538,7 +2577,7 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
     }
     /* pasek statusu */
     int sy = wy + wh - 92;
-    fb_rect(wx + 12, sy, ww - 24, 26, 0x0D2B52);
+    fb_rect(wx + 12, sy, ww - 24, 26, GUI_TEXT);
     char st[110]; st[0] = 0;
     scat(st, "Wybrany: ", 110);
     scat(st, disk_names[sel_disk], 110);
@@ -2554,19 +2593,19 @@ static void fb_draw_disks(int wx, int wy, int ww, int wh) {
    status kolorami: zielony aktualny, pomaranczowy aktualizacja,
    szary dostepny. */
 static void fb_draw_programy(int wx, int wy, int ww, int wh) {
-    fb_rect(wx, wy, ww, wh, 0xF6F7EB);
+    fb_rect(wx, wy, ww, wh, GUI_YELLOW);
     fb_rect(wx, wy, ww, 28, 0x2E7D32);
     fb_text(wx + 10, wy + 6, "Programy - instalacja/aktualizacja (getit + python-pip)", 0xFFFFFF);
     { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
       for (int b = 0; b < 3; b++) {
           int bx = wx + ww - 108 + b * 36;
           fb_rect(bx, wy + 4, 32, 20, btn_bg[b]);
           fb_text(bx + (b == 1 ? 8 : 12), wy + 6, btns[b], 0xFFFFFF);
       } }
     int colw = (ww - 36) / 2;
-    fb_rect(wx + 12, wy + 42, colw, wh - 96, 0xFFFFFF);
-    fb_rect(wx + 24 + colw, wy + 42, colw, wh - 96, 0xFFFFFF);
+    fb_rect(wx + 12, wy + 42, colw, wh - 96, GUI_YELLOW_PALE);
+    fb_rect(wx + 24 + colw, wy + 42, colw, wh - 96, GUI_GREEN_PALE);
     fb_text(wx + 24, wy + 52, "GETIT (sudo getit install/upgrade)", 0x2E7D32);
     int ty = wy + 84;
     for (int i = 0; i < getit_pkg_count(); i++) {
@@ -2616,11 +2655,11 @@ static void fb_draw_programy(int wx, int wy, int ww, int wh) {
 /* Okno Szachy (framebuffer): plansza 8x8 z figurami (litery),
    wspolrzedne, status partii i podpowiedzi komend. */
 static void fb_draw_chess(int x, int y, int w, int h) {
-    fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_rect(x, y, w, h, GUI_YELLOW);
+    fb_rect(x, y, w, 26, GUI_GREEN);
     fb_text(x + 10, y + 5, "Szachy (GUI)", 0xFFFFFF);
     const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
     for (int b = 0; b < 3; b++) {
         int bx = x + w - 108 + b * 36;
         fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
@@ -2683,11 +2722,11 @@ static void fb_draw_chess(int x, int y, int w, int h) {
    postepu, GOM Audio slupki equalizera; linie GUI pod spodem. */
 static void fb_draw_media(int which, int x, int y, int w, int h) {
     u32 bg = which == 26 ? 0x3E2723 : which == 27 ? 0x212121 : 0x10222E;
-    fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_rect(x, y, w, h, GUI_YELLOW);
+    fb_rect(x, y, w, 26, GUI_GREEN);
     fb_text(x + 10, y + 5, app_title(which), 0xFFFFFF);
     const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
     for (int b = 0; b < 3; b++) {
         int bx = x + w - 108 + b * 36;
         fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
@@ -2763,11 +2802,11 @@ static void fb_draw_media(int which, int x, int y, int w, int h) {
 /* Okno Rufusa (4.9): pola jak w Rufusie (urzadzenie, obraz,
    schemat, system docelowy), pasek postepu i przycisk START. */
 static void fb_draw_rufus(int x, int y, int w, int h) {
-    fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x2E86AB);
+    fb_rect(x, y, w, h, GUI_YELLOW);
+    fb_rect(x, y, w, 26, GUI_GREEN);
     fb_text(x + 10, y + 5, app_title(31), 0xFFFFFF);
     const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
     for (int b = 0; b < 3; b++) {
         int bx = x + w - 108 + b * 36;
         fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
@@ -2787,7 +2826,7 @@ static void fb_draw_rufus(int x, int y, int w, int h) {
     int ln = rufus_gui_lines(lines, 16);
     int ly = y + 52;
     for (int i = 1; i < ln && ly < y + h - 120; i++, ly += 34) {
-        fb_rect(x + 200, ly, w - 240, 28, 0xFFFFFF);
+        fb_rect(x + 200, ly, w - 240, 28, GUI_YELLOW_FIELD);
         fb_rect(x + 200, ly, w - 240, 2, 0xB0BEC5);
         fb_text(x + 212, ly + 6, lines[i], 0x10222E);
     }
@@ -2798,12 +2837,12 @@ static void fb_draw_rufus(int x, int y, int w, int h) {
         fb_rect(x + 200, y + h - 104, bw * rufus_progress() / 100,
                 18, rufus_done() ? 0x43A047 : 0x00838F);
     fb_rect(x + w - 220, y + h - 72, 180, 44,
-            rufus_done() ? 0x43A047 : 0x1565C0);
+            rufus_done() ? GUI_GREEN_BTN : GUI_GREEN_DARK);
     fb_text(x + w - 164, y + h - 58,
             rufus_done() ? "GOTOWE" : "START", 0xFFFFFF);
     fb_text(x + 200, y + h - 58,
             "sudo rufus write ZAPISZ (kasuje pendrive!)",
-            0xC62828);
+            GUI_YELLOW_BTN);
 }
 
 
@@ -2841,66 +2880,70 @@ static void agents_dropdown_rect(int dd, int *x, int *y,
 static void fb_dropdown_field(int x, int y, int w, int h,
                               const char *label, const char *value,
                               int open) {
-    fb_rect(x, y, w, h, 0xFFFFFF);
-    fb_rect(x, y, w, 2, open ? 0x6A1B9A : 0x90A4AE);
-    fb_rect(x, y + h - 2, w, 2, open ? 0x6A1B9A : 0x90A4AE);
-    fb_rect(x, y, 2, h, open ? 0x6A1B9A : 0x90A4AE);
-    fb_rect(x + w - 2, y, 2, h, open ? 0x6A1B9A : 0x90A4AE);
+    fb_rect(x, y, w, h, GUI_YELLOW_FIELD);
+    fb_rect(x, y, w, 2, open ? GUI_GREEN_DARK : GUI_GREEN);
+    fb_rect(x, y + h - 2, w, 2, open ? GUI_GREEN_DARK : GUI_GREEN);
+    fb_rect(x, y, 2, h, open ? GUI_GREEN_DARK : GUI_GREEN);
+    fb_rect(x + w - 2, y, 2, h, open ? GUI_GREEN_DARK : GUI_GREEN);
     char text[64]; text[0] = 0;
     scat(text, label, sizeof(text)); scat(text, ": ", sizeof(text));
     scat(text, value, sizeof(text));
     char tmp[40]; scpy(tmp, text, sizeof(tmp));
-    fb_text(x + 10, y + h / 2 - 8, tmp, 0x10222E);
+    fb_text(x + 10, y + h / 2 - 8, tmp, GUI_TEXT);
     fb_rect(x + w - 34, y + 2, 32, h - 4,
-            open ? 0x6A1B9A : 0xECEFF1);
+            open ? GUI_GREEN_DARK : GUI_GREEN);
     fb_text(x + w - 22, y + h / 2 - 8, "v",
-            open ? 0xFFFFFF : 0x37474F);
+            GUI_YELLOW_PALE);
 }
 static void fb_gui_button(int x, int y, int w, int h,
                           const char *label, u32 bg) {
     fb_rect(x, y, w, h, bg);
-    fb_rect(x, y, w, 3, 0xFFFFFF);
+    fb_rect(x, y, w, 3, GUI_YELLOW_PALE);
+    fb_rect(x, y + h - 3, w, 3, GUI_GREEN_DARK);
+    fb_rect(x, y, 3, h, GUI_GREEN_DARK);
+    fb_rect(x + w - 3, y, 3, h, GUI_GREEN_DARK);
     int tx = x + (w - slen(label) * 8) / 2;
     if (tx < x + 4) tx = x + 4;
-    fb_text(tx, y + h / 2 - 8, label, 0xFFFFFF);
+    fb_text(tx, y + h / 2 - 8, label,
+            bg == GUI_YELLOW_BTN ? GUI_TEXT : GUI_YELLOW_PALE);
 }
 static void fb_draw_agents(int x, int y, int w, int h) {
     struct agents_gui_state st;
     agents_gui_get_state(&st);
-    fb_rect(x, y, w, h, 0xF6F7EB);
-    fb_rect(x, y, w, 26, 0x6A1B9A);
+    fb_rect(x, y, w, h, GUI_YELLOW);
+    fb_rect(x, y, w, 26, GUI_GREEN);
     fb_text(x + 10, y + 5, "Agenci AI (GUI) - dropdowny i +/-",
             0xFFFFFF);
     const char *btns[3] = { "_", "[]", "X" };
-    const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+    const u32 btn_bg[3] = { 0x455A64, 0x455A64, GUI_YELLOW_BTN };
     for (int b = 0; b < 3; b++) {
         int bx = x + w - 108 + b * 36;
         fb_rect(bx, y + 3, 32, 20, btn_bg[b]);
         fb_text(bx + (b == 1 ? 8 : 12), y + 5, btns[b], 0xFFFFFF);
     }
     /* lewy panel: filtr (dropdown) + lista agentow */
-    fb_rect(x + 24, y + 48, 520, 560, 0xFFFFFF);
-    fb_rect(x + 24, y + 48, 520, 3, 0x6A1B9A);
-    fb_text(x + 40, y + 62, "Lista agentow", 0x6A1B9A);
-    fb_text(x + 360, y + 62, "klik = zaznacz", 0x78909C);
+    fb_rect(x + 24, y + 48, 520, 560, GUI_YELLOW_PALE);
+    fb_rect(x + 24, y + 48, 520, 3, GUI_GREEN);
+    fb_text(x + 40, y + 62, "Lista agentow", GUI_GREEN_DARK);
+    fb_text(x + 360, y + 62, "klik = zaznacz", GUI_TEXT_MUTED);
     { int fx, fy, fw, fh;
       agents_field_rect(AGENTS_DD_FILTER, &fx, &fy, &fw, &fh);
       fb_dropdown_field(fx, fy, fw, fh, "Filtr", st.filter,
                         st.dropdown == AGENTS_DD_FILTER); }
     fb_text(x + 40, y + 140, "Stan   Agent            Rodzaj / rola",
-            0x546E7A);
+            GUI_GREEN);
     struct agents_gui_item items[16];
     int n = agents_gui_items(items, 16);
     for (int i = 0; i < n; i++) {
         int ry = y + 164 + i * 27;
         if (items[i].selected)
-            fb_rect(x + 32, ry, 504, 25, 0xE1BEE7);
+            fb_rect(x + 32, ry, 504, 25, GUI_YELLOW);
         fb_rect(x + 40, ry + 3, 44, 19,
-                items[i].enabled ? 0x43A047 : 0x90A4AE);
+                items[i].enabled ? GUI_GREEN_BTN : GUI_YELLOW_BTN);
         fb_text(x + 48, ry + 5, items[i].enabled ? "ON" : "off",
                 0xFFFFFF);
         char tmp[36]; scpy(tmp, items[i].name, sizeof(tmp));
-        fb_text(x + 96, ry + 5, tmp, 0x10222E);
+        fb_text(x + 96, ry + 5, tmp, GUI_TEXT);
         char detail[48]; detail[0] = 0;
         scat(detail, items[i].kind, sizeof(detail));
         scat(detail, " / ", sizeof(detail));
@@ -2908,64 +2951,64 @@ static void fb_draw_agents(int x, int y, int w, int h) {
         scat(detail, items[i].builtin ? " [wbud.]" : " [dodany]",
              sizeof(detail));
         scpy(tmp, detail, sizeof(tmp));
-        fb_text(x + 272, ry + 5, tmp, 0x37474F);
+        fb_text(x + 272, ry + 5, tmp, GUI_TEXT_MUTED);
     }
     if (!n)
         fb_text(x + 40, y + 170, "(brak agentow dla tego filtra)",
-                0x78909C);
+                GUI_TEXT_MUTED);
     /* prawy panel: wybrany agent, uprawnienie, nowy agent */
-    fb_rect(x + 568, y + 48, 328, 560, 0xFFFFFF);
-    fb_rect(x + 568, y + 48, 328, 3, 0x6A1B9A);
-    fb_text(x + 592, y + 62, "Wybrany agent", 0x6A1B9A);
+    fb_rect(x + 568, y + 48, 328, 560, GUI_GREEN_PALE);
+    fb_rect(x + 568, y + 48, 328, 3, GUI_GREEN);
+    fb_text(x + 592, y + 62, "Wybrany agent", GUI_GREEN_DARK);
     { char tmp[20]; scpy(tmp, st.selected, sizeof(tmp));
-      fb_text_big(x + 592, y + 86, tmp, 0x10222E, 2); }
+      fb_text_big(x + 592, y + 86, tmp, GUI_TEXT, 2); }
     { char detail[64]; detail[0] = 0;
       scat(detail, st.selected_kind, sizeof(detail));
       scat(detail, " / ", sizeof(detail));
       scat(detail, st.selected_role, sizeof(detail));
       char tmp[40]; scpy(tmp, detail, sizeof(tmp));
-      fb_text(x + 592, y + 124, tmp, 0x37474F); }
+      fb_text(x + 592, y + 124, tmp, GUI_TEXT_MUTED); }
     fb_text(x + 592, y + 146,
             st.selected_builtin ? "wbudowany - tylko wylaczysz"
                                 : "dodany - mozesz usunac [-]",
-            0x78909C);
+            GUI_TEXT_MUTED);
     fb_gui_button(x + 592, y + 168, 280, 38,
                   st.selected_enabled ? "Wylacz agenta"
                                       : "Wlacz agenta",
-                  st.selected_enabled ? 0x546E7A : 0x43A047);
+                  st.selected_enabled ? GUI_GREEN : GUI_GREEN_BTN);
     fb_text(x + 592, y + 228, "Uprawnienie (rozwijane menu):",
-            0x6A1B9A);
+            GUI_GREEN_DARK);
     { int fx, fy, fw, fh;
       agents_field_rect(AGENTS_DD_PERM, &fx, &fy, &fw, &fh);
       fb_dropdown_field(fx, fy, fw, fh, st.perm,
                         st.perm_on ? "ON" : "off",
                         st.dropdown == AGENTS_DD_PERM); }
-    fb_gui_button(x + 796, y + 252, 38, 38, "+", 0x43A047);
-    fb_gui_button(x + 840, y + 252, 38, 38, "-", 0xC62828);
+    fb_gui_button(x + 796, y + 252, 38, 38, "+", GUI_GREEN_BTN);
+    fb_gui_button(x + 840, y + 252, 38, 38, "-", GUI_YELLOW_BTN);
     fb_text(x + 592, y + 302, "[+] nadaj  [-] odbierz uprawnienie",
-            0x78909C);
-    fb_text(x + 592, y + 330, "Nowy agent:", 0x6A1B9A);
-    fb_text(x + 592, y + 352, "Rodzaj (rozwijane menu):", 0x37474F);
+            GUI_TEXT_MUTED);
+    fb_text(x + 592, y + 330, "Nowy agent:", GUI_GREEN_DARK);
+    fb_text(x + 592, y + 352, "Rodzaj (rozwijane menu):", GUI_TEXT_MUTED);
     { int fx, fy, fw, fh;
       agents_field_rect(AGENTS_DD_KIND, &fx, &fy, &fw, &fh);
       fb_dropdown_field(fx, fy, fw, fh, "Rodzaj", st.new_kind,
                         st.dropdown == AGENTS_DD_KIND); }
-    fb_text(x + 592, y + 428, "Rola (rozwijane menu):", 0x37474F);
+    fb_text(x + 592, y + 428, "Rola (rozwijane menu):", GUI_TEXT_MUTED);
     { int fx, fy, fw, fh;
       agents_field_rect(AGENTS_DD_ROLE, &fx, &fy, &fw, &fh);
       fb_dropdown_field(fx, fy, fw, fh, "Rola", st.new_role,
                         st.dropdown == AGENTS_DD_ROLE); }
-    fb_gui_button(x + 592, y + 500, 136, 48, "+ Dodaj", 0x43A047);
-    fb_gui_button(x + 736, y + 500, 136, 48, "- Usun", 0xC62828);
+    fb_gui_button(x + 592, y + 500, 136, 48, "+ Dodaj", GUI_GREEN_BTN);
+    fb_gui_button(x + 736, y + 500, 136, 48, "- Usun", GUI_YELLOW_BTN);
     fb_text(x + 592, y + 560, "Zmiany: sudo (haslo), audyt:",
-            0x78909C);
-    fb_text(x + 592, y + 582, "agents log", 0x78909C);
+            GUI_TEXT_MUTED);
+    fb_text(x + 592, y + 582, "agents log", GUI_TEXT_MUTED);
     /* otwarte rozwijane menu na wierzchu paneli */
     if (st.dropdown != AGENTS_DD_NONE) {
         int dx, dy, dw, dh;
         agents_dropdown_rect(st.dropdown, &dx, &dy, &dw, &dh);
-        fb_rect(dx - 2, dy - 2, dw + 4, dh + 4, 0x6A1B9A);
-        fb_rect(dx, dy, dw, dh, 0xFFFFFF);
+        fb_rect(dx - 2, dy - 2, dw + 4, dh + 4, GUI_GREEN_DARK);
+        fb_rect(dx, dy, dw, dh, GUI_YELLOW_FIELD);
         int oh = agents_option_h(st.dropdown);
         int count = agents_gui_dropdown_count();
         for (int i = 0; i < count; i++) {
@@ -2975,12 +3018,12 @@ static void fb_draw_agents(int x, int y, int w, int h) {
                                        &current);
             int oy = dy + 2 + i * oh;
             if (current) fb_rect(dx + 2, oy, dw - 4, oh - 2,
-                                 0xE1BEE7);
+                                 GUI_GREEN_PALE);
             char tmp[32]; scpy(tmp, label, sizeof(tmp));
-            fb_text(dx + 10, oy + oh / 2 - 8, tmp, 0x10222E);
+            fb_text(dx + 10, oy + oh / 2 - 8, tmp, GUI_TEXT);
             if (current)
                 fb_text(dx + dw - 22, oy + oh / 2 - 8, "<",
-                        0x6A1B9A);
+                        GUI_GREEN_DARK);
         }
     }
 }
@@ -3134,8 +3177,9 @@ static void fb_draw_gui_controls(int which) {
     if (!c) return;
     int bx, by, bw, bh;
     gui_bar_rect(which, &bx, &by, &bw, &bh);
-    fb_rect(bx, by, bw, bh, 0xECEFF1);
-    fb_rect(bx, by, bw, 3, 0x2E86AB);
+    fb_rect(bx, by, bw, bh, GUI_GREEN_PALE);
+    fb_rect(bx, by, bw, 3, GUI_YELLOW_BTN);
+    fb_rect(bx, by + bh - 3, bw, 3, GUI_GREEN);
     int fx, fy, fw, fh;
     gui_field_rect(which, &fx, &fy, &fw, &fh);
     fb_dropdown_field(fx, fy, fw, fh, c->field,
@@ -3143,30 +3187,30 @@ static void fb_draw_gui_controls(int which) {
                       gui_open_app == which);
     int px, py, pw, ph;
     gui_plus_rect(which, &px, &py, &pw, &ph);
-    fb_gui_button(px, py, pw, ph, c->plus_label, 0x43A047);
+    fb_gui_button(px, py, pw, ph, c->plus_label, GUI_GREEN_BTN);
     int mx, my, mw, mh;
     gui_minus_rect(which, &mx, &my, &mw, &mh);
-    fb_gui_button(mx, my, mw, mh, c->minus_label, 0xC62828);
-    if (mx + mw + 170 < bx + bw)
-        fb_text(mx + mw + 14, fy + 9,
-                "klik: menu / + / -", 0x546E7A);
+    fb_gui_button(mx, my, mw, mh, c->minus_label, GUI_YELLOW_BTN);
+    { int ax, ay, aw, ah;
+      gui_action_rect(which, &ax, &ay, &aw, &ah);
+      fb_gui_button(ax, ay, aw, ah, "Wykonaj", GUI_GREEN_DARK); }
     if (gui_open_app == which) {
         int dx, dy, dw, dh;
         gui_menu_rect(which, &dx, &dy, &dw, &dh);
-        fb_rect(dx, dy, dw, dh, 0xFFFFFF);
-        fb_rect(dx, dy, dw, 2, 0x2E86AB);
-        fb_rect(dx, dy + dh - 2, dw, 2, 0x2E86AB);
-        fb_rect(dx, dy, 2, dh, 0x2E86AB);
-        fb_rect(dx + dw - 2, dy, 2, dh, 0x2E86AB);
+        fb_rect(dx, dy, dw, dh, GUI_YELLOW_FIELD);
+        fb_rect(dx, dy, dw, 2, GUI_GREEN);
+        fb_rect(dx, dy + dh - 2, dw, 2, GUI_GREEN);
+        fb_rect(dx, dy, 2, dh, GUI_GREEN);
+        fb_rect(dx + dw - 2, dy, 2, dh, GUI_GREEN);
         for (int i = 0; i < c->nopts; i++) {
             int oy = dy + 2 + i * 26;
             if (i == gui_sel[which])
-                fb_rect(dx + 2, oy, dw - 4, 26, 0xBBDEFB);
+                fb_rect(dx + 2, oy, dw - 4, 26, GUI_GREEN_PALE);
             char line[64]; line[0] = 0;
             scat(line, i == gui_sel[which] ? "[x] " : "[ ] ",
                  sizeof(line));
             scat(line, c->opts[i].value, sizeof(line));
-            fb_text(dx + 12, oy + 5, line, 0x10222E);
+            fb_text(dx + 12, oy + 5, line, GUI_TEXT);
         }
     }
 }
@@ -3180,9 +3224,9 @@ static int draw_fb(int verbose) {
 
     if (wallpaper_on) fb_draw_wallpaper();   /* tapeta: bialy wegorz */
     else fb_rect(0, 0, FB_W, FB_H, 0x1B3A4B); /* jednolite tlo */
-    fb_rect(0, 0, FB_W, 28, 0x10222E);                /* gorny pasek */
+    fb_rect(0, 0, FB_W, 28, GUI_GREEN);                /* gorny pasek */
     fb_text(10, 6, "ArmaniOS (kernel " KERNEL_NAME " " KERNEL_VERSION ")"
-            " - pulpit (LXDE/Openbox style)", 0xFFFFFF);
+            " - pulpit (LXDE/Openbox style)", GUI_YELLOW_PALE);
     /* Ikony aplikacji z rejestru (5.1): autorozmieszczanie
        w siatce slotow albo uklad reczny; kolejnosc po
        sortowaniu (desktop icons sort nazwa|kategoria). */
@@ -3194,11 +3238,11 @@ static int draw_fb(int verbose) {
             fb_draw_desk_icon(icon, ix, iy, pass);
         }
     /* okno terminala (Atom) */
-    fb_rect(120, 48, 600, 430, 0x111111);
-    fb_rect(120, 48, 600, 24, 0x333333);
-    fb_text(130, 52, "Terminal - armash (/bin/armash)", 0xFFFFFF);
+    fb_rect(120, 48, 600, 430, GUI_GREEN_DARK);
+    fb_rect(120, 48, 600, 24, GUI_GREEN);
+    fb_text(130, 52, "Terminal - armash (/bin/armash)", GUI_YELLOW_PALE);
     { const char *btns[3] = { "_", "[]", "X" };
-      const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+      const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
       for (int b = 0; b < 3; b++) {
           int bx = 120 + 600 - 108 + b * 36;
           fb_rect(bx, 51, 32, 18, btn_bg[b]);
@@ -3215,14 +3259,14 @@ static int draw_fb(int verbose) {
     }
     fb_text(130, ty, "armani@armanios:~$ _", 0x7EE787);
     /* monitor zasobow PO PRAWEJ (default) */
-    fb_rect(740, 48, 268, 430, 0x10222E);
-    fb_rect(740, 48, 268, 24, 0x2E86AB);
+    fb_rect(740, 48, 268, 430, GUI_YELLOW);
+    fb_rect(740, 48, 268, 24, GUI_GREEN);
     char mon[12][48]; int mn;
     monitor_lines(mon, &mn);
     for (int i = 0; i < mn; i++) {
         char tmp[34]; scpy(tmp, mon[i], 34); /* szerokosc okna */
         fb_text(750, 56 + i * 22, tmp,
-                i == 0 ? 0xFFFFFF : 0xD9E6EC);
+                i == 0 ? GUI_YELLOW_PALE : GUI_TEXT);
     }
     /* okno aplikacji GUI, jesli otwarte (nie zminimalizowane).
        Przyciski po prawej stronie paska tytulu:
@@ -3257,12 +3301,12 @@ static int draw_fb(int verbose) {
             /* Agenci: duzy panel z dropdownami i +/- */
             fb_draw_agents(84, 36, 920, 660);
         } else {
-        fb_rect(wx, wy, ww, wh, 0xF6F7EB);
-        fb_rect(wx, wy, ww, 26, 0x2E86AB);
-        fb_text(wx + 10, wy + 5, app_title(app_open), 0xFFFFFF);
+        fb_rect(wx, wy, ww, wh, GUI_YELLOW);
+        fb_rect(wx, wy, ww, 26, GUI_GREEN);
+        fb_text(wx + 10, wy + 5, app_title(app_open), GUI_YELLOW_PALE);
         /* przyciski: minimalizuj / maksymalizuj / zamknij */
         const char *btns[3] = { "_", "[]", "X" };
-        const u32 btn_bg[3] = { 0x455A64, 0x455A64, 0xC62828 };
+        const u32 btn_bg[3] = { GUI_GREEN_DARK, GUI_GREEN_DARK, GUI_YELLOW_BTN };
         for (int b = 0; b < 3; b++) {
             int bx = wx + ww - 108 + b * 36;
             fb_rect(bx, wy + 3, 32, 20, btn_bg[b]);
@@ -3272,18 +3316,25 @@ static int draw_fb(int verbose) {
         int maxrows = maxed ? 30 : 15;
         for (int i = 0; i < ln && i < maxrows; i++) {
             char tmp[72]; scpy(tmp, lines[i], 72);
-            fb_text(wx + 10, wy + 36 + i * 20, tmp, 0x10222E);
+            fb_text(wx + 10, wy + 36 + i * 20, tmp, GUI_TEXT);
         }
         }
     }
-    if (app_open && win_state[app_open] != 2)
+    if (app_open && win_state[app_open] != 2) {
+        int fx, fy, fw, fh;
+        app_window_rect(app_open, &fx, &fy, &fw, &fh);
+        fb_rect(fx, fy, fw, 4, GUI_YELLOW_BTN);
+        fb_rect(fx, fy + fh - 4, fw, 4, GUI_GREEN);
+        fb_rect(fx, fy, 4, fh, GUI_GREEN);
+        fb_rect(fx + fw - 4, fy, 4, fh, GUI_GREEN);
         fb_draw_gui_controls(app_open);
+    }
     /* pasek zadan na dole (samoukrywajacy): ikona sieci + zegar */
     if (taskbar_visible) {
-        fb_rect(0, FB_H - 36, FB_W, 36, 0x10222E);
+        fb_rect(0, FB_H - 36, FB_W, 36, GUI_GREEN);
         /* logo ArmaniOS zamiast przycisku START (lewy koniec):
            klik otwiera menu aplikacji (komenda: menu) */
-        fb_rect(0, FB_H - 36, 56, 36, start_menu_open ? 0x263238 : 0x000000);
+        fb_rect(0, FB_H - 36, 56, 36, start_menu_open ? GUI_GREEN_DARK : GUI_YELLOW_BTN);
         fb_logo(28, FB_H - 18, 28, 0);
         if (start_menu_open) {
             const char *items[] = { "Terminal", "Dyski", "Siec",
@@ -3295,15 +3346,15 @@ static int draw_fb(int verbose) {
                 "GIMP", "VLC", "GOM Audio", "Zegar", "Ustawienia",
                 "Rufus" };
             int mh = 32 * 20 + 44;
-            fb_rect(0, FB_H - 36 - mh, 230, mh, 0x10222E);
-            fb_rect(0, FB_H - 36 - mh, 230, 40, 0x000000);
+            fb_rect(0, FB_H - 36 - mh, 230, mh, GUI_YELLOW);
+            fb_rect(0, FB_H - 36 - mh, 230, 40, GUI_GREEN);
             fb_logo(30, FB_H - 36 - mh + 20, 32, 0);
-            fb_text(52, FB_H - 36 - mh + 6, "ArmaniOS", 0xFFFFFF);
+            fb_text(52, FB_H - 36 - mh + 6, "ArmaniOS", GUI_YELLOW_PALE);
             fb_text(52, FB_H - 36 - mh + 22,
-                    "kernel " KERNEL_NAME " " KERNEL_VERSION, 0x90A4AE);
+                    "kernel " KERNEL_NAME " " KERNEL_VERSION, GUI_YELLOW);
             for (int i = 0; i < 32; i++)
                 fb_text(18, FB_H - 36 - mh + 46 + i * 20,
-                        items[i], 0xFFFFFF);
+                        items[i], GUI_TEXT);
         }
         /* tylko uruchomione programy: aktywny jasny, zminimalizowany
            szary, zasloniety ciemny; nieuruchomionych ikon tu nie ma */
@@ -3317,9 +3368,9 @@ static int draw_fb(int verbose) {
             int tw = 8 * slen(lbl) + 16;
             int active = i == app_open && win_state[i] != 2;
             fb_rect(tx, FB_H - 32, tw, 28,
-                    active ? 0x2E86AB :
-                    win_state[i] == 2 ? 0x546E7A : 0x263238);
-            fb_text(tx + 8, FB_H - 26, lbl, 0xFFFFFF);
+                    active ? GUI_YELLOW_BTN :
+                    win_state[i] == 2 ? GUI_GREEN_PALE : GUI_GREEN_DARK);
+            fb_text(tx + 8, FB_H - 26, lbl, active ? GUI_TEXT : GUI_YELLOW_PALE);
             tx += tw + 6;
         }
         /* prawa strona paska w kolejnosci (4.6): ikona glosnika,
@@ -3354,17 +3405,17 @@ static int draw_fb(int verbose) {
         fb_text(kbd_x, FB_H - 26, kbd_part, 0xFFD54F);
         fb_text(dt_x, FB_H - 26, dt_part, 0x7EE787);
     } else {
-        fb_rect(0, FB_H - 4, FB_W, 4, 0x2E86AB); /* ukryty pasek */
+        fb_rect(0, FB_H - 4, FB_W, 4, GUI_YELLOW_BTN); /* ukryty pasek */
     }
     /* menu pulpitu (5.1): klik pustego miejsca / desktop menu */
     if (desktop_menu_open) {
         int mx = desktop_menu_x, my = desktop_menu_y;
-        fb_rect(mx, my, 252, 24 + 5 * 24 + 6, 0x10222E);
-        fb_rect(mx, my, 252, 24, 0x2E86AB);
-        fb_text(mx + 10, my + 4, "Menu pulpitu - ikony", 0xFFFFFF);
+        fb_rect(mx, my, 252, 24 + 5 * 24 + 6, GUI_YELLOW);
+        fb_rect(mx, my, 252, 24, GUI_GREEN);
+        fb_text(mx + 10, my + 4, "Menu pulpitu - ikony", GUI_YELLOW_PALE);
         for (int i = 0; i < 5; i++)
             fb_text(mx + 14, my + 30 + i * 24,
-                    desktop_menu_items[i], 0xFFFFFF);
+                    desktop_menu_items[i], GUI_TEXT);
     }
     /* kursor myszy PS/2 na wierzchu */
     if (input_mouse_ready()) {
@@ -3544,6 +3595,14 @@ void desktop_mouse_click(int x, int y) {
             if (gui_in_rect(x, y, mx2, my2, mw2, mh2)) {
                 kputs("mysz: klik przycisku [-] GUI\n");
                 shell_execute("gui minus");
+                draw_fb(0);
+                return;
+            }
+            int ax, ay, aw, ah;
+            gui_action_rect(app_open, &ax, &ay, &aw, &ah);
+            if (gui_in_rect(x, y, ax, ay, aw, ah)) {
+                kputs("mysz: klik przycisku [Wykonaj] GUI\n");
+                shell_execute("gui action");
                 draw_fb(0);
                 return;
             }
@@ -4161,9 +4220,18 @@ int desktop_gui_handle(const char *line) {
 if (starts(line, "gui ") &&
     (starts(line + 4, "dropdown") || starts(line + 4, "choose ") ||
      streq(line + 4, "plus") || streq(line + 4, "minus") ||
+     streq(line + 4, "action") || streq(line + 4, "button") ||
+     streq(line + 4, "apply") || streq(line + 4, "wykonaj") ||
+     streq(line + 4, "theme") || streq(line + 4, "motyw") ||
      streq(line + 4, "status") || streq(line + 4, "controls") ||
      streq(line + 4, "add-button") ||
      streq(line + 4, "remove-button"))) {
+    if (!app_open && (streq(line + 4, "theme") ||
+                      streq(line + 4, "motyw"))) {
+        kputs("gui: motyw okien zolty/zielony (zolte tlo i pola, "
+              "zielone paski tytulu, ramki i przyciski)\n");
+        return 1;
+    }
     if (!app_open) {
         kputs("gui: brak aktywnego okna (otworz np. 'brave' "
               "albo 'gui brave dropdown')\n");
@@ -4192,6 +4260,12 @@ if (starts(line, "gui ") && app_by_name(line + 4) > 0) {
          starts(line + fn + 5, "choose ") ||
          streq(line + fn + 5, "plus") ||
          streq(line + fn + 5, "minus") ||
+         streq(line + fn + 5, "action") ||
+         streq(line + fn + 5, "button") ||
+         streq(line + fn + 5, "apply") ||
+         streq(line + fn + 5, "wykonaj") ||
+         streq(line + fn + 5, "theme") ||
+         streq(line + fn + 5, "motyw") ||
          streq(line + fn + 5, "status") ||
          streq(line + fn + 5, "controls"))) {
         gui_controls_action(which, line + fn + 5);
@@ -4212,6 +4286,12 @@ if (starts(line, "gui ") && app_by_name(line + 4) > 0) {
              starts(rest + sn + 1, "choose ") ||
              streq(rest + sn + 1, "plus") ||
              streq(rest + sn + 1, "minus") ||
+             streq(rest + sn + 1, "action") ||
+             streq(rest + sn + 1, "button") ||
+             streq(rest + sn + 1, "apply") ||
+             streq(rest + sn + 1, "wykonaj") ||
+             streq(rest + sn + 1, "theme") ||
+             streq(rest + sn + 1, "motyw") ||
              streq(rest + sn + 1, "status"))) {
             gui_controls_action(w2, rest + sn + 1);
             cmd_app_window(w2);

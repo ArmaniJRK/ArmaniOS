@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Agenci ArmaniOS
+Comment=Status agentow i samonauka szachowa
+Exec=xfce4-terminal -e "armani-agents list; echo; armani-agents status; bash"
+Icon=utilities-terminal
+Terminal=false
+Categories=System;

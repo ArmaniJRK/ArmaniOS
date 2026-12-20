@@ -188,7 +188,7 @@ static const char *bin_programs[] = {
     "su", "sudo", "passwd", "export", "useradd", "userdel",
     "persist", "trwalosc",
     "getit", "apt", "dpkg", "chmod", "hood", "lscpu", "lspci", "lsusb", "lsmod", "dmesg",
-    "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib",
+    "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib", "agentos", "agentctl",
     "security", "update", "selinux", "sestatus", "getenforce", "setenforce",
     "chcon", "restorecon", "getsebool", "setsebool", "semanage",
     "ausearch", "matchpathcon", "amd-info", "amd-gpu", "amd64", "desktop", "gui", "wallpaper", "tapeta", "monitor", "top",
@@ -223,7 +223,7 @@ static const char *bin_programs[] = {
     "libs", "sha256sum", "md5sum", "vt", "virustotal-cli", "cython", "c2py",
     "usermode", "elf", "browser", "silnik",
     "appclass", "klasyfikacja", "languages", "jezyki",
-    "crosslib", "xlib",
+    "crosslib", "xlib", "gcloud", "gsutil", "bq", "repo", "git-repo", "git",
     "rustc", "cargo", "kotlin", "kotlinc", "ruby",
     "javascript", "js", "node", "nodejs", "java", "javac", "html",
     "busybox", "uname", "gemini", "grok", "Muse", "chatgpt", "pendrive",
@@ -318,6 +318,10 @@ static int is_admin_command(const char *line) {
         starts(line, "agents provider ") ||
         starts(line, "agents apikey") ||
         starts(line, "agents ssh regen") ||
+        starts(line, "agentos mode ") ||
+        starts(line, "agentctl mode ") ||
+        streq(line, "agentos learn reset") ||
+        streq(line, "agentctl learn reset") ||
         starts(line, "agents exec")) return 1;
     if (starts(line, "mkfs.jrk") || starts(line, "mount ") ||
         starts(line, "umount")) return 1;
