@@ -772,8 +772,11 @@ buf_seg:    .word 0
 sectors_left: .long 0
 lba_cur:      .long 0
 dest_cur:     .long 0x100000
-/* znacznik + liczba sektorow kernela, patchowane przez make_images.py */
-.long 0x484f4f44
+/* unikalny znacznik 8 B + liczba sektorow kernela, patchowane
+   przez make_images.py (sam 'HOOD' wystepuje tez jako immediate
+   w fill_bootinfo i przy innym ukladzie linkera rfind mogl
+   trafic w kod zamiast w dane) */
+.ascii "HOODKSEC"
 kernel_sectors: .long 64
 .align 4
 dap:

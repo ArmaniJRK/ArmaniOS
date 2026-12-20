@@ -1,7 +1,7 @@
 #ifndef USERMODE_H
 #define USERMODE_H
 
-/* Userspace x86_64 (kernel ROBIN 6.7): mapa pamieci fizycznej
+/* Userspace x86_64 (kernel ROBIN 6.7, hardening 7.1): mapa pamieci fizycznej
    (BIOS E820 / UEFI GetMemoryMap / Multiboot mmap), bitmapowy
    alokator stron 4 KiB ponizej 4 GiB, IDT wyjatkow CPU 0-31,
    GDT z deskryptorami user code/data i TSS, wejscie do ring 3
@@ -32,6 +32,12 @@ void usermode_mem_stats(unsigned long long *total_kib,
                         unsigned long long *free_kib);
 int usermode_memory_regions(void);   /* liczba regionow mapy, 0 = brak */
 int usermode_ring3_ready(void);      /* 1 = IDT/GDT/TSS/alokator gotowe */
+/* Weryfikacja jednolitych tablic stron kernela W^X/NX (7.1):
+   kod RO+X, rodata RO+NX, reszta RW+NX supervisor. 0 na ARM. */
+int usermode_wx_verify(void);
+/* Statystyki filtra syscalli procesu ring 3 (dozwolone/odrzucone). */
+void usermode_syscall_stats(unsigned long long *allowed,
+                            unsigned long long *denied);
 
 /* Uruchom statyczny ELF64 w ring 3 z kanalem I/O (ROBIN 6.7):
    proces czyta input przez syscall read=0 (fd 0), a jego write=1

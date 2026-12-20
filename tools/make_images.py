@@ -68,14 +68,19 @@ def make_disk():
     if KERNEL_LBA + kernel_sectors > ESP_LBA:
         sys.exit("kernel nie miesci sie przed partycja ESP")
 
-    # patch liczby sektorow kernela w stage2 (za znacznikiem 'HOOD';
-    # bierzemy OSTATNIE wystapienie - pierwsze to immediate w kodzie
-    # fill_bootinfo, patchowanie go psulo stage2 przy wiekszym kernelu)
-    magic = struct.pack("<I", 0x484F4F44)
-    idx = stage2.rfind(magic)
-    if idx < 0:
-        sys.exit("nie znaleziono znacznika HOOD w stage2")
-    struct.pack_into("<I", stage2, idx + 4, kernel_sectors)
+    # patch liczby sektorow kernela w stage2 za unikalnym
+    # znacznikiem 8 B 'HOODKSEC' (sam 'HOOD' wystepuje tez jako
+    # immediate w fill_bootinfo; przy innym ukladzie linkera
+    # patchowanie ostatniego wystapienia moglo trafic w kod
+    # i stage2 ladowalby domyslne 64 sektory kernela)
+    magic = b"HOODKSEC"
+    if stage2.count(magic) != 1:
+        sys.exit("znacznik HOODKSEC w stage2: oczekiwano 1, jest "
+                 f"{stage2.count(magic)}")
+    idx = stage2.find(magic)
+    struct.pack_into("<I", stage2, idx + len(magic), kernel_sectors)
+    if struct.unpack_from("<I", stage2, idx + len(magic))[0] != kernel_sectors:
+        sys.exit("weryfikacja patcha kernel_sectors nieudana")
 
     img = bytearray(TOTAL_SECTORS * SECTOR)
     # MBR: kod stage1 + tablica partycji + sygnatura

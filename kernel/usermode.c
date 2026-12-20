@@ -67,6 +67,11 @@ void usermode_mem_stats(u64 *total_kib, u64 *free_kib) {
 }
 int usermode_memory_regions(void) { return 0; }
 int usermode_ring3_ready(void) { return 0; }
+int usermode_wx_verify(void) { return 0; }
+void usermode_syscall_stats(u64 *allowed, u64 *denied) {
+    if (allowed) *allowed = 0;
+    if (denied) *denied = 0;
+}
 int usermode_run_elf_io(const unsigned char *elf, int elf_len,
                         const char *name,
                         const char *input, int input_len,
@@ -251,7 +256,22 @@ static void write_cr3(u64 v) {
     __asm__ volatile("mov %0, %%cr3" :: "r"(v) : "memory");
 }
 
+static int nx_supported;
+static u64 *kernel_pt[8];   /* PT dla pierwszych 16 MiB (obraz kernela) */
+static int kernel_pt_count;
+
 static int page_tables_init(void) {
+    /* NX, jesli CPU zglasza (CPUID 80000001h EDX.20). */
+    u32 eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx),
+                     "=d"(edx) : "a"(0x80000000u));
+    nx_supported = 0;
+    if (eax >= 0x80000001u) {
+        __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx),
+                         "=d"(edx) : "a"(0x80000001u));
+        nx_supported = (edx >> 20) & 1;
+    }
+    u64 nx = nx_supported ? PTE_NX : 0;
     kernel_pml4 = (u64 *)alloc_pages(1);
     kernel_pdpt = (u64 *)alloc_pages(1);
     if (!kernel_pml4 || !kernel_pdpt) return 0;
@@ -260,8 +280,34 @@ static int page_tables_init(void) {
         if (!kernel_pd[i]) return 0;
         for (int j = 0; j < 512; j++)
             kernel_pd[i][j] = ((u64)i * 512 + (u64)j) * 0x200000ull |
-                              PTE_P | PTE_RW | PTE_PS;
+                              PTE_P | PTE_RW | PTE_PS | nx;
         kernel_pdpt[i] = (u64)kernel_pd[i] | PTE_P | PTE_RW;
+    }
+    /* Jednolite W^X (7.1): zakres obrazu kernela mapowany
+       stronami 4 KiB - .text RO+X, .rodata RO+NX, .data/.bss/
+       stos RW+NX; reszta identycznie RW+NX (MMIO). Zadna strona
+       nie jest jednoczesnie zapisywalna i wykonywalna, a strony
+       kernela sa supervisor (bez PTE_US) takze w PML4 procesu. */
+    extern char _text_start, _rodata_start, _rodata_end, _bss_end;
+    u64 img_end = ((u64)&_bss_end + 0x1fffffull) & ~0x1fffffull;
+    kernel_pt_count = (int)(img_end / 0x200000ull);
+    if (kernel_pt_count > 8) kernel_pt_count = 8;
+    for (int t = 0; t < kernel_pt_count; t++) {
+        kernel_pt[t] = (u64 *)alloc_pages(1);
+        if (!kernel_pt[t]) return 0;
+        for (int i = 0; i < 512; i++) {
+            u64 addr = ((u64)t << 21) + ((u64)i << 12);
+            u64 flags;
+            if (addr >= (u64)&_text_start && addr < (u64)&_rodata_start)
+                flags = PTE_P;                 /* kod: RO+X */
+            else if (addr >= (u64)&_rodata_start &&
+                     addr < (u64)&_rodata_end)
+                flags = PTE_P | nx;            /* rodata: RO+NX */
+            else
+                flags = PTE_P | PTE_RW | nx;   /* dane/stos/MMIO */
+            kernel_pt[t][i] = addr | flags;
+        }
+        kernel_pd[0][t] = (u64)kernel_pt[t] | PTE_P | PTE_RW;
     }
     kernel_pml4[0] = (u64)kernel_pdpt | PTE_P | PTE_RW;
     kernel_cr3 = (u64)kernel_pml4;
@@ -269,15 +315,43 @@ static int page_tables_init(void) {
     return 1;
 }
 
-/* Self-test translacji: wpis PD dla adresu kernela obecny,
-   supervisor, duza strona 2 MiB. */
+/* Weryfikacja W^X: zadna strona kernela W+X, kod RO+X,
+   rodata/dane NX, duze strony NX, wszystko supervisor. */
+int usermode_wx_verify(void) {
+    if (!nx_supported || !kernel_pt_count) return 0;
+    extern char _text_start, _rodata_start, _rodata_end;
+    for (int t = 0; t < kernel_pt_count; t++)
+        for (int i = 0; i < 512; i++) {
+            u64 pte = kernel_pt[t][i];
+            u64 addr = ((u64)t << 21) + ((u64)i << 12);
+            if (pte & PTE_US) return 0;
+            if ((pte & PTE_RW) && !(pte & PTE_NX)) return 0;
+            if (addr >= (u64)&_text_start && addr < (u64)&_rodata_start &&
+                ((pte & PTE_RW) || (pte & PTE_NX))) return 0;
+            if (addr >= (u64)&_rodata_start && !(pte & PTE_NX))
+                return 0;
+        }
+    for (int g = 0; g < 4; g++)
+        for (int j = 0; j < 512; j++) {
+            if (g == 0 && j < kernel_pt_count) continue;
+            u64 pde = kernel_pd[g][j];
+            if (!(pde & PTE_NX) || (pde & PTE_US)) return 0;
+        }
+    return 1;
+}
+
+/* Self-test translacji: wpis dla adresu kernela obecny,
+   supervisor, kod RO+X w PT 4 KiB. */
 static int translation_selftest(void) {
     u64 va = (u64)&_load_start;
-    u64 pdpt_idx = (va >> 30) & 3, pd_idx = (va >> 21) & 511;
-    u64 pde = kernel_pd[pdpt_idx][pd_idx];
-    return (pde & PTE_P) && (pde & PTE_PS) && !(pde & PTE_US) &&
-           (pde & ~0x1fffffull & 0xfffffffff000ull) ==
-               (va & ~0x1fffffull);
+    u64 pd_idx = (va >> 21) & 511;
+    if (!(kernel_pd[0][pd_idx] & PTE_P)) return 0;
+    if (pd_idx < (u64)kernel_pt_count) {
+        u64 pte = kernel_pt[pd_idx][(va >> 12) & 511];
+        return (pte & PTE_P) && !(pte & PTE_US) &&
+               (pte & 0x000ffffffffff000ull) == (va & ~0xfffull);
+    }
+    return 1;
 }
 
 /* ---------- GDT z user code/data + TSS ---------- */
@@ -385,6 +459,11 @@ static void cpu_protection_init(void) {
     if (smep_enabled) cr4 |= 1ull << 20;
     if (smap_enabled) cr4 |= 1ull << 21;
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    /* CR0.WP: supervisor tez respektuje read-only stron kodu. */
+    u64 cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= 1ull << 16;
+    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
 }
 
 /* ---------- pulapki: syscall int 0x80 i wyjatki ---------- */
@@ -404,7 +483,20 @@ static int ring3_ready;
 
 #define USER_BASE 0x40000000ull          /* 1 GiB, osobny PD procesu */
 #define USER_SIZE 0x1e0000ull            /* kod/dane ELF: <1.875 MiB */
-#define USER_STACK_TOP (USER_BASE + 0x1f0000ull)
+/* Stos: 16 stron RW/NX na gorze regionu, pod nim 64 KiB guard
+   page (niezmapowane) oddzielajace stos od segmentow ELF. */
+#define USER_STACK_TOP (USER_BASE + 0x200000ull)
+#define USER_STACK_PAGES 16
+/* Filtr syscalli (7.1): allowlista read/write/exit, limit
+   wywolan i bajtow write na proces, audyt odmow. */
+#define SYSCALL_MAX_CALLS 100000ull
+#define SYSCALL_MAX_WRITE 1048576ull
+static u64 syscall_allowed_total, syscall_denied_total;
+static u64 process_syscalls, process_write_bytes;
+void usermode_syscall_stats(u64 *allowed, u64 *denied) {
+    if (allowed) *allowed = syscall_allowed_total;
+    if (denied) *denied = syscall_denied_total;
+}
 static u64 *process_pt;                  /* PT dla USER_BASE..+2MiB */
 
 static int user_range_mapped(u64 addr, u64 len) {
@@ -455,9 +547,28 @@ void usermode_trap_handler(struct trap_frame *f) {
     usermode_trap_action = 0;
     if (f->vector == 0x80) {
         if (!process_running || (f->cs & 3) != 3) {
+            syscall_denied_total++;
             f->rax = (u64)-1;
             return;
         }
+        if (++process_syscalls > SYSCALL_MAX_CALLS) {
+            syscall_denied_total++;
+            security_event("filtr syscalli: limit wywolan procesu, "
+                           "proces zakonczony");
+            usermode_result = -125;      /* ECANCELED */
+            usermode_trap_action = 1;
+            return;
+        }
+        if (f->rax != 0 && f->rax != 1 && f->rax != 60) {
+            syscall_denied_total++;
+            if (syscall_denied_total <= 8 ||
+                (syscall_denied_total & 0xff) == 0)
+                security_event("filtr syscalli: odrzucono syscall "
+                               "spoza allowlisty read/write/exit");
+            f->rax = (u64)-38;           /* ENOSYS */
+            return;
+        }
+        syscall_allowed_total++;
         if (f->rax == 0) {               /* read(fd, buf, len) */
             if (f->rdi != 0 || f->rdx > 65536 ||
                 !user_range_writable(f->rsi, f->rdx)) {
@@ -478,6 +589,14 @@ void usermode_trap_handler(struct trap_frame *f) {
                 f->rax = (u64)-14;       /* EFAULT */
                 return;
             }
+            if (process_write_bytes + f->rdx > SYSCALL_MAX_WRITE) {
+                syscall_denied_total++;
+                security_event("filtr syscalli: limit bajtow write "
+                               "procesu przekroczony");
+                f->rax = (u64)-28;       /* ENOSPC */
+                return;
+            }
+            process_write_bytes += f->rdx;
             u64 done = 0;
             while (done < f->rdx) {
                 char buf[129];
@@ -556,8 +675,12 @@ static u64 process_alloc_page(void) {
     return page;
 }
 static void process_cleanup(void) {
-    for (int i = 0; i < process_alloc_count; i++)
+    /* Zerowanie stron procesu przed zwolnieniem: dane procesu
+       (dokumenty, klucze) nie zostaja w wolnej pamieci. */
+    for (int i = 0; i < process_alloc_count; i++) {
+        mem_zero((void *)process_allocs[i], PAGE_SIZE);
         free_pages(process_allocs[i], 1);
+    }
     process_alloc_count = 0;
     process_pt = 0;
 }
@@ -616,7 +739,18 @@ static u64 elf_load(const u8 *elf, u64 len, const char **err) {
     int loads = 0;
     for (int i = 0; i < phnum; i++) {
         const u8 *ph = elf + phoff + (u64)i * phentsize;
-        if (elf32(ph) != 1) continue;    /* tylko PT_LOAD */
+        u32 ptype = elf32(ph);
+        if (ptype == 3) {                /* PT_INTERP */
+            *err = "PT_INTERP odrzucony (tylko statyczny ELF, "
+                   "bez dynamic linking)";
+            return 0;
+        }
+        if (ptype == 0x6474e551u &&      /* PT_GNU_STACK */
+            (elf32(ph + 4) & 1)) {
+            *err = "wykonywalny stos (PT_GNU_STACK X) odrzucony";
+            return 0;
+        }
+        if (ptype != 1) continue;        /* tylko PT_LOAD */
         u32 flags = elf32(ph + 4);
         u64 offset = elf64(ph + 8), vaddr = elf64(ph + 16);
         u64 filesz = elf64(ph + 32), memsz = elf64(ph + 40);
@@ -653,6 +787,13 @@ static u64 elf_load(const u8 *elf, u64 len, const char **err) {
     if (!user_range_mapped(entry, 1)) {
         *err = "entry nie jest zmapowane";
         return 0;
+    }
+    {
+        u64 idx = (entry - USER_BASE) / PAGE_SIZE;
+        if (process_pt[idx] & PTE_NX) {
+            *err = "entry w segmencie niewykonywalnym (NX) odrzucone";
+            return 0;
+        }
     }
     return entry;
 }
@@ -693,9 +834,9 @@ static int elf_run_io(const u8 *elf, u64 len, const char *name,
         process_cleanup();
         return -1;
     }
-    /* Stos procesu: 16 stron RW/NX pod USER_STACK_TOP
-       (runtime przegladarki: rekurencja parsera JS). */
-    for (u64 va = USER_STACK_TOP - 16 * PAGE_SIZE;
+    /* Stos procesu: 16 stron RW/NX na gorze regionu, pod nimi
+       guard page; poczatkowy rsp losowany (ASLR stosu). */
+    for (u64 va = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE;
          va < USER_STACK_TOP; va += PAGE_SIZE) {
         u64 phys = process_alloc_page();
         if (!phys || !map_user_page(va, phys, 1, 0)) {
@@ -721,10 +862,16 @@ static int elf_run_io(const u8 *elf, u64 len, const char *name,
     io_capture = output != 0;
     if (output && output_cap) output[0] = 0;
     fault_vector = fault_error = fault_rip = fault_cr2 = 0;
+    process_syscalls = 0;
+    process_write_bytes = 0;
     process_running = 1;
+    security_ibpb();
     write_cr3(pml4);
-    int result = usermode_enter(entry, USER_STACK_TOP - 16);
+    u64 stack_aslr = (security_random_u64() & 0x3ff) << 4;
+    int result = usermode_enter(entry,
+                                USER_STACK_TOP - 16 - stack_aslr);
     write_cr3(kernel_cr3);
+    security_ibpb();
     process_running = 0;
     if (output_len) *output_len = io_output_len;
     io_capture = 0;
@@ -911,7 +1058,7 @@ void usermode_init(void) {
 }
 
 static void print_status(void) {
-    kputs("usermode (ROBIN 6.7, x86_64):\n");
+    kputs("usermode (ROBIN 7.1, x86_64):\n");
     kputs("  mapa pamieci: ");
     kputs(map_source);
     kputs(", regionow ");
@@ -930,6 +1077,10 @@ static void print_status(void) {
     kputs(smap_enabled ? "on" : "off");
     kputs("\n  ELF: statyczny ELF64 ET_EXEC x86_64, PT_LOAD, "
           "jeden proces naraz, bez schedulera/PIE/dynamic linking\n");
+    kputs("  hardening: W^X kernela ");
+    kputs(usermode_wx_verify() ? "zweryfikowane" : "BLAD");
+    kputs(", guard page + ASLR stosu, filtr syscalli "
+          "read/write/exit z limitami, zerowanie stron procesu\n");
     kputs("  komendy: usermode status|memory|test|run [plik.elf]|fault\n");
 }
 

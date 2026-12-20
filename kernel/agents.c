@@ -426,6 +426,8 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "elf test") || starts(line, "elf fault") ||
         starts(line, "appclass run") || starts(line, "appclass test") ||
         starts(line, "klasyfikacja run") || starts(line, "klasyfikacja test") ||
+        starts(line, "crosslib call") || starts(line, "crosslib test") ||
+        starts(line, "xlib call") || starts(line, "xlib test") ||
         starts(line, "languages test") || starts(line, "languages sample") ||
         starts(line, "jezyki test") || starts(line, "jezyki sample") ||
         starts(line, "rustc ") || starts(line, "cargo ") ||
@@ -1317,6 +1319,15 @@ static void agent_ssh_random_seed(struct agent *ag,
         }
     }
 #endif
+    /* CSPRNG kernela (7.1) jako dodatkowe zrodlo puli. */
+    {
+        u8 cs[32];
+        security_random_bytes(cs, sizeof(cs));
+        for (int i = 0; i < 32; i++)
+            pool[i % 256] ^= cs[i];
+        if (n < 256) n = 256;
+        ssh_wipe_bytes(cs, sizeof(cs));
+    }
     lib_sha256(pool, n, seed);
     ssh_wipe_bytes(pool, sizeof(pool));
     /* seed zerowy albo rowny poprzedniemu: domieszaj licznik */

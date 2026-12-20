@@ -2,8 +2,17 @@
 # Potrzebne: clang + ld.lld (cross-compile), qemu-system-* do uruchomienia.
 
 CLANG   ?= clang
+# Hardening kompilatora (ROBIN 7.1, wbudowane w kernel):
+# stack canary, zerowanie zmiennych automatycznych, brak
+# optymalizacji zakladajacej brak null-deref/overflow UB,
+# format-security. x86_64 dodatkowo retpoline + CET (endbr64),
+# ARM64 branch-protection (PAC/BTI, hinty na starszym CPU).
 CFLAGS  := -ffreestanding -fstack-protector-strong -fno-pie -fno-pic -nostdlib \
+           -ftrivial-auto-var-init=zero -fno-delete-null-pointer-checks \
+           -fwrapv -fno-strict-aliasing -Wformat=2 -Wformat-security \
            -Wall -Wextra -O2 -Ikernel
+X86_HARDEN := -mretpoline -fcf-protection=full
+ARM64_HARDEN := -mbranch-protection=standard
 BUILD   := build
 X86_64_CFLAGS ?=
 X86_64_PROBE_DEP := $(if $(findstring USERMODE_SELFTEST,$(X86_64_CFLAGS)),$(BUILD)/usermode_probe.h)
@@ -20,22 +29,22 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 # --- x86_64 (Multiboot1, QEMU -kernel) ---
-$(BUILD)/kernel-x86_64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c $(HEADERS) arch/x86_64/arch.c arch/x86_64/boot.S arch/x86_64/usermode.S arch/x86_64/linker.ld $(X86_64_PROBE_DEP) $(BUILD)/browser_runtime.h $(BUILD)/app_runtime.h | $(BUILD)
-	$(CLANG) --target=x86_64-elf $(CFLAGS) $(X86_64_CFLAGS) -I$(BUILD) -DARCH_X86_64 -mcmodel=small -mno-red-zone -mno-mmx -mno-sse \
+$(BUILD)/kernel-x86_64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c $(HEADERS) arch/x86_64/arch.c arch/x86_64/boot.S arch/x86_64/usermode.S arch/x86_64/linker.ld $(X86_64_PROBE_DEP) $(BUILD)/browser_runtime.h $(BUILD)/app_runtime.h | $(BUILD)
+	$(CLANG) --target=x86_64-elf $(CFLAGS) $(X86_HARDEN) $(X86_64_CFLAGS) -I$(BUILD) -DARCH_X86_64 -mcmodel=small -mno-red-zone -mno-mmx -mno-sse \
 	    -fuse-ld=lld -Wl,--no-pie -T arch/x86_64/linker.ld \
-	    arch/x86_64/boot.S arch/x86_64/usermode.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/x86_64/arch.c -o $@
+	    arch/x86_64/boot.S arch/x86_64/usermode.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/x86_64/arch.c -o $@
 
 # --- ARM 32-bit (QEMU virt, Cortex-A15) ---
-$(BUILD)/kernel-arm.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm/arch.c arch/arm/aeabi.c arch/arm/boot.S arch/arm/linker.ld $(HEADERS) $(STARTUP_VOICE_H) | $(BUILD)
+$(BUILD)/kernel-arm.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm/arch.c arch/arm/aeabi.c arch/arm/boot.S arch/arm/linker.ld $(HEADERS) $(STARTUP_VOICE_H) | $(BUILD)
 	$(CLANG) --target=arm-none-eabi -mcpu=cortex-a15 $(CFLAGS) -DARCH_ARM \
 	    -fuse-ld=lld -Wl,--no-pie -T arch/arm/linker.ld \
-	    arch/arm/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm/arch.c arch/arm/aeabi.c -o $@
+	    arch/arm/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm/arch.c arch/arm/aeabi.c -o $@
 
 # --- ARM64 / AArch64 (QEMU virt, Cortex-A57) ---
-$(BUILD)/kernel-arm64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm64/arch.c arch/arm64/boot.S arch/arm64/linker.ld $(HEADERS) $(STARTUP_VOICE_H) | $(BUILD)
-	$(CLANG) --target=aarch64-none-elf -mcpu=cortex-a57 $(CFLAGS) -DARCH_ARM64 -mgeneral-regs-only \
+$(BUILD)/kernel-arm64.elf: kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm64/arch.c arch/arm64/boot.S arch/arm64/linker.ld $(HEADERS) $(STARTUP_VOICE_H) | $(BUILD)
+	$(CLANG) --target=aarch64-none-elf -mcpu=cortex-a57 $(CFLAGS) $(ARM64_HARDEN) -DARCH_ARM64 -mgeneral-regs-only \
 	    -fuse-ld=lld -Wl,--no-pie -T arch/arm64/linker.ld \
-	    arch/arm64/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm64/arch.c -o $@
+	    arch/arm64/boot.S kernel/kernel.c kernel/getit.c kernel/hood.c kernel/drivers.c kernel/agents.c kernel/ed25519.c kernel/security.c kernel/desktop.c kernel/users.c kernel/vfs.c kernel/snake.c kernel/chess.c kernel/fs.c kernel/tasks.c kernel/python.c kernel/ssh.c kernel/installer.c kernel/crypto.c kernel/tools.c kernel/armash.c kernel/input.c kernel/atom.c kernel/help.c kernel/programs.c kernel/editor.c kernel/exe.c kernel/win32.c kernel/agentlib.c kernel/remote.c kernel/busybox.c kernel/aiapps.c kernel/netstack.c kernel/tls.c kernel/tornet.c kernel/tordaemon.c kernel/libs.c kernel/vt.c kernel/cython.c kernel/selinux.c kernel/usermode.c kernel/browser.c kernel/browser_engine.c kernel/app_engine.c kernel/appclass.c kernel/languages.c kernel/crosslib.c kernel/protonmail.c kernel/media.c kernel/locale.c kernel/rufus.c kernel/amd.c kernel/persist.c kernel/wifi.c kernel/x509.c arch/arm64/arch.c -o $@
 
 # Probe ELF ring 3 (USERMODE_SELFTEST): generowany naglowek z
 # statycznymi ELF64 do testu usermode; wlaczany przez
@@ -47,7 +56,7 @@ $(BUILD)/usermode_probe.h: tools/make_usermode_probe.py | $(BUILD)
 # ELF64 z silnikiem HTML/CSS/JS, osadzany w kernelu x86_64 jako
 # naglowek bajtowy; ARM/ARM64 uzywa silnika w kernelu (fallback).
 $(BUILD)/browser_runtime.elf: user/browser_runtime.c kernel/browser_engine.c kernel/browser_engine.h user/browser.ld | $(BUILD)
-	$(CLANG) --target=x86_64-elf -ffreestanding -fno-stack-protector -fno-pie -fno-pic -nostdlib -Wall -Wextra -O2 -Ikernel -mcmodel=small -mno-red-zone -mno-mmx -mno-sse -fuse-ld=lld -Wl,--no-pie -T user/browser.ld user/browser_runtime.c kernel/browser_engine.c -o $@
+	$(CLANG) --target=x86_64-elf -ffreestanding -fno-stack-protector -fno-pie -fno-pic -nostdlib -Wall -Wextra -O2 -Ikernel -mretpoline -fcf-protection=full -mcmodel=small -mno-red-zone -mno-mmx -mno-sse -fuse-ld=lld -Wl,--no-pie -T user/browser.ld user/browser_runtime.c kernel/browser_engine.c -o $@
 
 $(BUILD)/browser_runtime.h: $(BUILD)/browser_runtime.elf
 	python3 -c "d=open('$<','rb').read(); open('$@','w').write('static const unsigned char browser_runtime_elf[]={'+','.join(str(b) for b in d)+'};\nstatic const unsigned long long browser_runtime_elf_len=%d;\n'%len(d))"
@@ -57,7 +66,7 @@ browser-runtime: $(BUILD)/browser_runtime.elf
 # Runtime aplikacji userspace ring 3 (ROBIN 6.8): statyczny ELF64
 # z logika aplikacji (kernel/app_engine.c), jak browser_runtime.
 $(BUILD)/app_runtime.elf: user/app_runtime.c kernel/app_engine.c kernel/app_engine.h user/browser.ld | $(BUILD)
-	$(CLANG) --target=x86_64-elf -ffreestanding -fno-stack-protector -fno-pie -fno-pic -nostdlib -Wall -Wextra -O2 -Ikernel -mcmodel=small -mno-red-zone -mno-mmx -mno-sse -fuse-ld=lld -Wl,--no-pie -T user/browser.ld user/app_runtime.c kernel/app_engine.c -o $@
+	$(CLANG) --target=x86_64-elf -ffreestanding -fno-stack-protector -fno-pie -fno-pic -nostdlib -Wall -Wextra -O2 -Ikernel -mretpoline -fcf-protection=full -mcmodel=small -mno-red-zone -mno-mmx -mno-sse -fuse-ld=lld -Wl,--no-pie -T user/browser.ld user/app_runtime.c kernel/app_engine.c -o $@
 
 $(BUILD)/app_runtime.h: $(BUILD)/app_runtime.elf
 	python3 -c "d=open('$<','rb').read(); open('$@','w').write('static const unsigned char app_runtime_elf[]={'+','.join(str(b) for b in d)+'};\nstatic const unsigned long long app_runtime_elf_len=%d;\n'%len(d))"
@@ -91,11 +100,14 @@ test-qemu: all
 # usermode - ring 3, syscall int 0x80, loader ELF64, konta/sudo,
 # SELinux Enforcing i bramka uprawnien agentow.
 FEATURE_TIMEOUT ?= 60
+# Boot obrazu live (HOOD BIOS + UEFI) na wolnym runnerze CI
+# (TCG bez KVM) potrzebuje wiecej czasu niz boot -kernel.
+BOOT_TIMEOUT ?= 180
 test-interrupts: all
 	python3 tools/test_kernel_features.py interrupts --timeout $(FEATURE_TIMEOUT)
 
 test-boot-memory: images
-	python3 tools/test_kernel_features.py boot-memory --timeout $(FEATURE_TIMEOUT)
+	python3 tools/test_kernel_features.py boot-memory --timeout $(BOOT_TIMEOUT)
 
 test-usermode: all
 	python3 tools/test_kernel_features.py usermode --timeout $(FEATURE_TIMEOUT)
@@ -123,10 +135,20 @@ test-full: all
 	python3 tools/check_full.py
 	python3 tools/test_kernel_features.py full --timeout $(FEATURE_TIMEOUT)
 
+# Test zabezpieczen kernela (ROBIN 7.1): W^X, CSPRNG, integralnosc,
+# mitigacje CPU, filtr syscalli, lockdown.
+test-security: all
+	python3 tools/test_kernel_features.py security --timeout $(FEATURE_TIMEOUT)
+
+# Test bibliotek cross-jezykowych (ROBIN 7.1): jedno ABI dla
+# C/Python/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML.
+test-crosslib: all
+	python3 tools/test_kernel_features.py crosslib --timeout $(FEATURE_TIMEOUT)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all run-x86_64 run-arm run-arm64 test-qemu test-interrupts test-boot-memory test-usermode test-browser test-appclass test-languages test-media test-full browser-runtime app-runtime clean
+.PHONY: all run-x86_64 run-arm run-arm64 test-qemu test-interrupts test-boot-memory test-usermode test-browser test-appclass test-languages test-media test-full test-security test-crosslib browser-runtime app-runtime clean
 
 # --- HOOD BIOS (stage1 MBR + stage2 menu) ---
 $(BUILD)/hood-stage1.bin: boot/hood_bios_stage1.S boot/stage1.ld | $(BUILD)
@@ -151,7 +173,9 @@ $(BUILD)/BOOTX64.EFI: boot/hood_uefi.c $(BUILD)/kernel_blob.h | $(BUILD)
 # Wymaga: mtools, xorriso.
 images: $(BUILD)/armanios-live.img $(BUILD)/armanios-live.iso
 
-$(BUILD)/armanios-live.img $(BUILD)/armanios-live.iso: $(BUILD)/hood-stage1.bin $(BUILD)/hood-stage2.bin $(BUILD)/kernel-x86_64.bin $(BUILD)/BOOTX64.EFI tools/make_images.py
+# &: grouped target (GNU make >= 4.3) - jedna recepta buduje
+# img i iso naraz, bez drugiego przebiegu make_images.py.
+$(BUILD)/armanios-live.img $(BUILD)/armanios-live.iso &: $(BUILD)/hood-stage1.bin $(BUILD)/hood-stage2.bin $(BUILD)/kernel-x86_64.bin $(BUILD)/BOOTX64.EFI tools/make_images.py
 	python3 tools/make_images.py
 
 OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd

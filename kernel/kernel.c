@@ -47,6 +47,7 @@
 #include "browser.h"
 #include "appclass.h"
 #include "languages.h"
+#include "crosslib.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -162,6 +163,7 @@ static void print_help(void) {
     kputs("  usermode/elf status|memory|test|run [plik.elf] - ring 3, IDT, alokator stron, loader ELF64 (x86_64)\n");
     kputs("  appclass list|show|run|deps|full|ensure|verify - klasyfikacja i pelna funkcjonalnosc programow\n");
     kputs("  rustc/cargo/kotlin/ruby/js/node/java/html - jezyki userspace (languages list|test)\n");
+    kputs("  crosslib/xlib list|call|bindings|test - biblioteki cross-jezykowe (jedno ABI)\n");
     kputs("  useradd/userdel - konta (zainstalowany: zapisywane na JRK)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
@@ -192,6 +194,7 @@ int shell_execute_raw(const char *line) {
     if (browser_handle(line)) return 1;
     if (appclass_handle(line)) return 1;
     if (languages_handle(line)) return 1;
+    if (crosslib_handle(line)) return 1;
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;

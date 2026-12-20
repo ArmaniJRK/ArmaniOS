@@ -1,8 +1,8 @@
-# ArmaniOS — kernel ROBIN 7.0
+# ArmaniOS — kernel ROBIN 7.1
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **7.0**) obsługuje trzy architektury,
+**ROBIN** (aktualna wersja **7.1**) obsługuje trzy architektury,
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
 (alias `apt=getit`), własny system plików **JRK**, agentów AI jako
 administratorów, sieć TCP/IP z HTTPS, IPv6 i Torem, **SELinux
@@ -11,11 +11,17 @@ MAC targeted**, **userspace ring 3 z loaderem ELF64** (x86_64)
 **klasyfikację aplikacji kernel/userspace/hybryda** z runtime
 aplikacji ring 3, **języki Rust, Kotlin, Ruby, JavaScript,
 Java, Node.js i HTML** w userspace, **75 kodeków
-multimedialnych i playlisty VLC/GOM** oraz **pełną
-funkcjonalność sklasyfikowanych programów**: wszystkie 251
-programów `/bin` ma klasyfikację, zależności (biblioteki
-i pakiety getit/pip), audyt `appclass full` i dociąganie
-brakujących pakietów `appclass ensure` (runtime ring 3
+multimedialnych i playlisty VLC/GOM**, **pełną
+funkcjonalność sklasyfikowanych programów** (wszystkie 253
+programy `/bin` mają klasyfikację, zależności bibliotek
+i pakietów getit/pip, audyt `appclass full` i dociąganie
+brakujących pakietów `appclass ensure`), **wszystkie
+zabezpieczenia wbudowane w kernel** (W^X/NX, SMEP/SMAP/UMIP,
+retpoline/CET, IBRS/STIBP/SSBD/IBPB, CSPRNG, integralność
+obrazu, filtr syscalli ring 3, SELinux, lockdown) oraz
+**biblioteki cross-językowe** (`crosslib`: jedno ABI dla
+C, Pythona, Rusta, Kotlina, Ruby, JavaScript, Javy, Node.js
+i HTML, ten sam wynik w każdym języku; runtime ring 3
 na x86_64, fallback kernela na ARM/ARM64). Przy starcie lokalny build może odtwarzać prywatny
 głos Armaniego, a przy zamykaniu systemu pohukuje syntezowana
 **sowa** („hu-hu” przez AC97).
@@ -27,20 +33,23 @@ i wracają po reboot.
 
 ![Pulpit ArmaniOS](docs/pulpit.png)
 
-## Wydanie 6.5 i bieżący kernel 7.0
+## Wydanie 7.0.0
 
-Publiczne wydanie to **czyste ISO bez prywatnego głosu startowego**,
-zbudowane wyłącznie z kodu z repozytorium:
+Aktualne publiczne wydanie to **czyste ISO bez prywatnego głosu
+startowego**, zbudowane wyłącznie z kodu z repozytorium.
+Poprzednie wydanie v6.5.0 zastępuje wydanie v7.0.0:
 
-- plik: `ArmaniOS_ROBIN_v6.5.0.iso`
+- plik: `ArmaniOS_ROBIN_v7.0.0.iso`
 - suma SHA256 podawana jest razem z plikiem ISO w notatkach wydania
-  oraz w pliku `.sha256`
+  (`release-notes-v7.0.0.md`) oraz w pliku
+  `ArmaniOS_ROBIN_v7.0.0.iso.sha256`
 - ISO bootuje przez BIOS (El Torito) i UEFI; ten sam obraz live
   działa też jako dysk bootowalny BIOS+UEFI (partycja ESP)
 - prywatny asset `private/startup_voice.h` jest poza git
   (`.gitignore` obejmuje `private/`, `build/`, `*.iso`, `*.img`);
   obrazy zbudowane lokalnie z tym assetem zawierają głos i **nie**
-  nadają się na publiczny release
+  nadają się na publiczny release — ISO wydania budowane jest po
+  czasowym odsunięciu assetu i zweryfikowane bootem w QEMU
 
 Najważniejsze zmiany ostatnich etapów: źródła sieciowe
 `apt`/`getit update` (6.3), SELinux MAC targeted zgodny
@@ -59,8 +68,10 @@ i kontrola `tools/check_full.py`, prawdziwy DEFLATE/inflate
 (zlib/gzip) w libz, dekodery pikseli PNG/GIF/BMP w GIMP,
 WAV PCM/G.711 grający przez AC97 DMA, `.deb` z `.tar.gz`,
 archiwa tar/tar.gz/zip (`tar`/`zip`/`unzip`) oraz HTTP/HTTPS
-gzip+chunked (7.0). Publiczne ISO 6.5.0
-pozostaje ostatnim wydaniem; kernel 7.0 jest w repo.
+gzip+chunked (7.0) oraz wszystkie zabezpieczenia wbudowane
+w kernel i biblioteki cross-językowe `crosslib` (7.1, po
+wydaniu v7.0.0). Wydanie v7.0.0 obejmuje etapy 6.6–7.0
+i zastępuje poprzednie publiczne wydanie v6.5.0.
 Pełna historia: [CHANGELOG.md](CHANGELOG.md).
 
 ## Zasady projektu
@@ -71,7 +82,7 @@ Pełna historia: [CHANGELOG.md](CHANGELOG.md).
   sterownik, pakiet jedną wersję; starsza lub równa wersja jest
   odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Pilnuje tego
-  `tools/check_help.py` (obecnie 251 programów w `/bin`, 265 stron
+  `tools/check_help.py` (obecnie 253 programy w `/bin`, 267 stron
   man; kontrola obejmuje też komendy pakietów getit oraz parę
   ikony pulpitu ↔ pliki `.desktop`).
 - **GUI odpowiada realnym komendom**, nie makietom. Pola wyboru
@@ -90,7 +101,8 @@ Pełna historia: [CHANGELOG.md](CHANGELOG.md).
 - Testy w QEMU przed commitem: boot trzech architektur
   (`make test-qemu`) oraz funkcje kernela x86_64
   (`make test-interrupts test-boot-memory test-usermode
-  test-browser test-appclass test-languages test-media test-full`);
+  test-browser test-appclass test-languages test-media test-full
+  test-security test-crosslib`);
   commity lokalne, push wykonuje Armani z Termuxa.
 
 ## Architektury, budowanie i uruchamianie
@@ -120,6 +132,8 @@ make test-usermode     # ring 3/ELF/syscall, konta/sudo, SELinux, agenci
 make test-browser      # silnik HTML/CSS/JS ring 3 + Brave engine-test
 make test-media        # kodeki VLC/GOM + playlisty M3U
 make test-full         # pelna funkcjonalnosc programow (appclass full/ensure)
+make test-security     # zabezpieczenia kernela: W^X/CSPRNG/integralnosc/lockdown
+make test-crosslib     # biblioteki cross-jezykowe: ABI + most FFI jezykow
 make browser-runtime   # sam runtime przeglądarki (ELF ring 3)
 make X86_64_CFLAGS=-DUSERMODE_SELFTEST   # probe ELF wbudowany w kernel
 python3 tools/check_help.py   # -help/man + powiązania rejestrów
@@ -140,12 +154,23 @@ make run-live-uefi  # ISO live (El Torito UEFI)
 CI GitLaba (`.gitlab-ci.yml`, obraz `debian:bookworm-slim`)
 instaluje `clang lld llvm make python3 gcc libc6-dev
 qemu-system-x86 qemu-system-arm mtools xorriso ovmf`, uruchamia
-`check_help`, a potem jedną komendą
-`make test-qemu test-interrupts test-boot-memory test-usermode
-test-browser test-appclass test-languages test-media test-full`
+`check_help` i `check_full`, a potem jedną komendą
+`make QEMU_TIMEOUT=120 FEATURE_TIMEOUT=180 BOOT_TIMEOUT=180
+test-qemu test-interrupts test-boot-memory test-usermode
+test-browser test-appclass test-languages test-media test-full
+test-security test-crosslib`
 (boot trzech architektur, funkcje kernela x86_64, silnik
-przeglądarki i boot obrazu
-live przez BIOS oraz UEFI/OVMF). Starszy clang z Debiana
+przeglądarki i boot obrazu live przez BIOS oraz UEFI/OVMF).
+Runner GitLaba działa w QEMU TCG bez KVM, więc timeouty bootu
+są dłuższe niż lokalnie, a test `boot-memory` jest odporny na
+wolny start: wysyła Enter co 3 s, żeby ominąć 5-sekundowe menu
+HOOD BIOS, bootuje obraz dysku w trybie snapshot (bez blokady
+pliku i mutacji obrazu), przy timeoucie ponawia próbę raz na
+świeżym QEMU i raportuje rozmiar transkryptu seriala oraz kod
+wyjścia QEMU. Liczba sektorów kernela w stage2 HOOD jest
+patchowana za unikalnym znacznikiem `HOODKSEC` i weryfikowana
+przy budowie obrazów (`tools/make_images.py`), niezależnie od
+układu sekcji starszego linkera z Debiana. Starszy clang z Debiana
 emituje dla ARM32 wywołania runtime `__aeabi_*`; kernel ma własne
 implementacje w `arch/arm/aeabi.c` (dzielenie RTABI zwraca iloraz
 i resztę w rejestrach — rdzenie w C plus naked wrappery
@@ -276,7 +301,7 @@ skrypt inline do 1,5 KiB.
 
 ![Brave z silnikiem HTML/CSS/JS](docs/brave-engine.png)
 
-## Klasyfikacja aplikacji, języki i pełna funkcjonalność (6.8, 7.0)
+## Klasyfikacja aplikacji, języki, pełna funkcjonalność i biblioteki cross-językowe (6.8, 7.0, 7.1)
 
 **Klasyfikacja kernel/userspace/hybryda** (`appclass`,
 alias `klasyfikacja`): w kernelu zostają sprzęt, sterowniki,
@@ -300,11 +325,11 @@ aplikacja/pakiet/moduł domyślnie userspace), wypisuje klasę
 i powód oraz dopisuje manifest `/mnt/jrk/appclass.txt`.
 
 **Pełna funkcjonalność programów (7.0):** rejestr klasyfikacji
-obejmuje **wszystkie 251 programów `/bin`** (kernel 51,
-userspace 133, hybryda 65) oraz komendy pakietów getit
-i aliasy — razem 265 wpisów. Każdy program ma określone
+obejmuje **wszystkie 253 programy `/bin`** (kernel 51,
+userspace 137, hybryda 65) oraz komendy pakietów getit
+i aliasy — razem 267 wpisów. Każdy program ma określone
 **zależności**: biblioteki systemowe z rejestru `libs`
-(26 bibliotek, np. Brave: `libbrowser libnet libssl`,
+(28 bibliotek, np. Brave: `libbrowser libnet libssl`,
 VLC/GOM: `libavcodec libavformat libaudio`, SELinux:
 `libselinux`) oraz pakiety wymagane getit/pip (języki:
 `rust/kotlin/ruby/nodejs/openjdk/html5`, HTML/Brave:
@@ -340,6 +365,35 @@ i pip (`html5lib`, `dukpy`). Podzbiory języków wykonuje silnik
 JS Brave w ring 3; HTML/CSS/JS renderuje Brave
 (`brave file:///mnt/jrk/<plik.html>`). Uczciwie: to nie pełne
 rustc/JVM/CRuby/V8 i bez pobierania crate/gem/npm/Maven.
+
+**Biblioteki cross-językowe (7.1, `crosslib`/`xlib`,
+`libcross`):** jedno kanoniczne ABI bibliotek systemowych —
+`sha256`, `md5`, `sha1`, `base64_encode/decode`, `crc32`,
+`json_get`, `json_valid`, `xml_text`, `kv_set`, `kv_get`,
+`sqrt1000`, `random_hex` (CSPRNG kernela), `version`, `upper`
+— dostępne z każdego języka systemu tym samym zestawem
+funkcji i tym samym wynikiem: C
+(`crosslib_call("sha256", "abc", 0, out, sizeof(out))`),
+Python (`armanios.sha256("abc")`,
+`armanios.crosslib("crc32", "123456789")`), Rust
+(`armanios::sha256("abc")`), Kotlin/Ruby/Java
+(`ArmaniOS.sha256("abc")`), JavaScript
+(`armanios.sha256("abc")`), Node.js
+(`require("armanios").sha256("abc")`) i HTML
+(`{{crosslib:sha256:abc}}` podstawiane przy renderze
+w Brave). Komendy: `crosslib list|langs|show <fn>|call <fn>
+[arg...]|bindings <język>|test`; próbki każdego języka
+(`rustc sample`, `kotlin sample`, …) drukują też
+`sha256=ba7816bf…` z tego ABI, a dziedzina agentów
+`armanios.crosslib` działa przez uprawnienia i audyt
+(call/test wymaga uprawnienia `kod`). Uczciwie o mechanice:
+języki userspace to podzbiory wykonywane silnikiem Brave
+w ring 3, więc wywołanie crosslib z literałem stringa
+rozwiązuje most FFI kernela przy transpilacji i wstawia
+literał wyniku; czysta logika programu dalej działa w ring 3.
+Python i C wołają to samo ABI bezpośrednio. To nie jest
+dynamiczne linkowanie `.so`/`.dll` ani pełne upstream
+runtime języków.
 
 ## Pulpit i aplikacje GUI
 
@@ -504,7 +558,7 @@ Remmina i PuTTY mają ikony GUI; usb-modeswitch, macchanger i adb są
 terminalowe. Transport SSH systemu jest loopback i niezgodny
 z OpenSSH na drucie (klucze agentów mają format OpenSSH).
 
-## Bezpieczeństwo: SELinux i szyfrowanie
+## Bezpieczeństwo: wszystkie zabezpieczenia wbudowane w kernel (7.1), SELinux i szyfrowanie
 
 **SELinux MAC targeted (6.4, interfejs userspace 3.12):** konteksty
 `user:role:type:level`, tryby Enforcing (domyślnie), Permissive
@@ -519,9 +573,54 @@ tylko człowiek/root; lockdown blokuje osłabienie; odmowy w audycie
 AVC. Tryb, booleany i etykiety trwałe na JRK. To natywny silnik
 ArmaniOS, nie port Linux/libselinux ani binarna polityka `.pp`.
 
-Do tego: stack canary, W^X/NX i SMEP/SMAP gdzie wspierane, walidacja
-i rate-limit agentów, sumy integralności, lockdown, audyt
-`security log`, szyfrowanie JRK ChaCha20, auto-update newest-wins.
+**Wszystkie zabezpieczenia wbudowane w kernel (7.1,
+`security status|test|integrity|mitigations|random|log`,
+biblioteka `libsecurity`):**
+
+- **Kompilator:** stack canary `-fstack-protector-strong`
+  z guardem losowanym przy starcie w boot asm (TSC x86_64,
+  licznik timera ARM/ARM64), zerowanie zmiennych
+  automatycznych, `-fno-delete-null-pointer-checks`, `-fwrapv`,
+  `-fno-strict-aliasing`, format-security; x86_64 dodatkowo
+  **retpoline** i **CET** (`endbr64` w kodzie kernela
+  i runtime ring 3), ARM64 **branch-protection** (PAC/BTI).
+- **Pamięć x86_64:** jednolite tablice stron kernela **W^X/NX**
+  (kod RO+X, rodata RO+NX, dane/stos/MMIO RW+NX, supervisor;
+  weryfikowane `usermode_wx_verify`), `CR0.WP`, **SMEP/SMAP**
+  i **UMIP**, gdy CPU je zgłasza. Proces ring 3: osobne PML4,
+  W^X segmentów ELF, **guard page** pod stosem, **ASLR stosu**,
+  **filtr syscalli** (allowlista `read`/`write`/`exit`, limity
+  wywołań i bajtów write, audyt odmów), walidacja wskaźników
+  użytkownika z kopiowaniem SMAP-aware, ELF bez RWX,
+  `PT_INTERP` i wykonywalnego `PT_GNU_STACK`, entry tylko
+  w segmencie wykonywalnym, **zerowanie stron procesu**
+  przy zwalnianiu.
+- **Mitigacje CPU x86_64:** **IBRS/STIBP/SSBD** włączane przez
+  `IA32_SPEC_CTRL`, gdy CPU je zgłasza, **IBPB** przy wejściu
+  i wyjściu procesu ring 3; stan pokazuje
+  `security mitigations` (domyślne QEMU `qemu64` tych funkcji
+  nie zgłasza i status mówi to wprost).
+- **CSPRNG kernela:** DRBG SHA-256 z ratchetem i reseedem,
+  entropia RDRAND/RDSEED/TSC (x86_64) albo licznik timera
+  (ARM/ARM64) plus RTC; `security random [bajty]`,
+  `crosslib call random_hex`, klucze SSH i seedy agentów
+  czerpią z tego generatora.
+- **Integralność:** SHA-256 sekcji `.text+.rodata` liczony
+  przy starcie i weryfikowany w czasie stałym
+  (`security integrity`), sumy kontrolne sterowników
+  i pakietów getit, newest-wins bez dublowania.
+- **Polityka:** SELinux MAC (wyżej), konta/sudo z audytem,
+  role i uprawnienia agentów AI z walidacją komend
+  i rate-limitem, lockdown, audyt `security log`, firewall
+  domyślny, szyfrowanie JRK ChaCha20, TLS 1.3 z weryfikacją CA,
+  auto-update newest-wins, porównanie w czasie stałym
+  i bezpieczne zerowanie pamięci jako prymitywy kernela.
+
+Uczciwie: KASLR brak (stały adres ładowania; ASLR dotyczy
+stosu procesu), shadow stack CET włączany tylko przy wsparciu
+CPU i konfiguracji MSR/stron cienia (sam `endbr64` jest
+w kodzie zawsze), MMU W^X na ARM/ARM64 brak (raportowane
+wprost), auto-update sprawdza manifest wbudowany.
 
 ## Sprzęt, instalator i ustawienia
 
@@ -568,11 +667,13 @@ repeat off|one|all|save [plik.m3u]|load [plik.m3u]`
 (zapis/odczyt M3U na JRK, domyślnie
 `/mnt/jrk/vlc-playlist.m3u` i `/mnt/jrk/gom-playlist.m3u`),
 do tego play/pauza/stop/next/prev/seek/głośność/tempo,
-napisy i ścieżki w VLC oraz equalizer w GOM. MP3 i H.264 mają
+napisy i ścieżki w VLC oraz equalizer w GOM. Prawdziwe dekodery
+mają PPM/BMP/PNG/GIF (piksele, otwierane w GIMP) oraz WAV PCM
+i G.711 (próbki grane przez AC97 DMA); MP3 i H.264 mają
 prawdziwe parsery, ale nie dekodery próbek/pikseli; pozostałe
 kodeki mają status wprost w rejestrze (`rejestr` = dekodera brak),
-więc odtwarzanie skompresowanych plików to oś czasu i raport,
-nie dekodowanie klatek/próbek.
+więc odtwarzanie skompresowanych plików wideo/audio to oś czasu
+i raport, nie dekodowanie klatek/próbek.
 
 ## Struktura repozytorium
 
@@ -595,6 +696,7 @@ README.md       ten plik, zawsze od nowa jako całość
 .gitlab-ci.yml  CI: check_help + test-qemu + test-interrupts
                 + test-boot-memory + test-usermode + test-browser
                 + test-appclass + test-languages + test-media + test-full
+                + test-security + test-crosslib
 Makefile        make / make images / make test-* / make run-*
 LICENSE         MIT, autor ArmaniJRK
 ```
@@ -637,14 +739,20 @@ Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
   dokument do 16 KiB, skrypt inline do 1,5 KiB. Brave Rewards bez
   portfela BAT; VPN bez WireGuard. Aplikacje AI i Proton bez
   prawdziwego logowania/API/E2E.
-- Bez dekoderów wideo/audio mimo rejestru 75 kodeków — MP3/H.264
-  tylko parsery, pozostałe status `rejestr`; GIMP bez XCF.
+- Dekodery tylko dla PPM/BMP/PNG/GIF i WAV PCM/G.711 mimo rejestru
+  75 kodeków — MP3/H.264 tylko parsery, pozostałe status `rejestr`;
+  GIMP bez XCF, płótno maks. 64×48.
 - SELinux to natywny silnik MAC zgodny z interfejsem userspace 3.12,
   nie port Linux/libselinux; JRK bez xattr.
 - Win32/DOS i Python to minimalne podzbiory; Cython tłumaczy tylko
   podzbiór C; Rust/Kotlin/Ruby/Java/Node.js to podzbiory ArmaniOS
   na silniku JS Brave (bez pełnego rustc/JVM/CRuby/V8, crate/gem/
-  npm/Maven); samonauka to proste wagi TD.
+  npm/Maven); biblioteki cross-językowe rozwiązują literały
+  mostem FFI przy transpilacji (bez dynamicznego linkowania);
+  samonauka to proste wagi TD.
+- Zabezpieczenia: KASLR brak, CET shadow stack tylko przy wsparciu
+  CPU, MMU W^X na ARM/ARM64 brak, mitigacje IBRS/STIBP/SSBD/IBPB
+  i RDRAND/RDSEED zależą od zgłoszeń CPU (domyślne QEMU ich nie ma).
 - ARM/ARM64: pulpit tekstowy, brak live install, zapisu dysku
   i AC97 (głos startowy i sowa tam nie grają); silnik
   przeglądarki, aplikacji i języków działa tam w kernelu

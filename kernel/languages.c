@@ -7,6 +7,7 @@
 #include "browser.h"
 #include "fs.h"
 #include "security.h"
+#include "crosslib.h"
 static int slen_(const char*s){int n=0;while(s&&s[n])n++;return n;}
 static int streq_(const char*a,const char*b){int i=0;while(a[i]&&a[i]==b[i])i++;return a[i]==b[i];}
 static int starts_(const char*s,const char*p){while(*p)if(*s++!=*p++)return 0;return 1;}
@@ -35,19 +36,19 @@ const char *languages_syntax_for_file(const char *path){
 struct lang_info{const char*id;const char*name;const char*cmds;const char*ext;const char*sample;};
 static const struct lang_info langs[]={
  {"rust","Rust","rustc, cargo",".rs",
-  "fn main() { let x = 6; let y = 7; println!(\"Rust {}x{}={}\", x, y, x*y); }"},
+  "fn main() { let x = 6; let y = 7; println!(\"Rust {}x{}={}\", x, y, x*y); println!(\"sha256={}\", armanios::sha256(\"abc\")); }"},
  {"kotlin","Kotlin","kotlin, kotlinc",".kt/.kts",
-  "fun main() { val x = 6; val y = 7; println(\"Kotlin \" + x + \"x\" + y + \"=\" + (x*y)) }"},
+  "fun main() { val x = 6; val y = 7; println(\"Kotlin \" + x + \"x\" + y + \"=\" + (x*y)); println(\"sha256=\" + ArmaniOS.sha256(\"abc\")) }"},
  {"ruby","Ruby","ruby",".rb",
-  "x = 6\ny = 7\nputs \"Ruby #{x}x#{y}=#{x*y}\""},
+  "x = 6\ny = 7\nputs \"Ruby #{x}x#{y}=#{x*y}\"\nputs ArmaniOS.sha256(\"abc\")"},
  {"javascript","JavaScript","javascript, js",".js",
-  "let x=6; let y=7; console.log('JavaScript '+x+'x'+y+'='+(x*y));"},
+  "let x=6; let y=7; console.log('JavaScript '+x+'x'+y+'='+(x*y)); console.log('sha256='+armanios.sha256(\"abc\"));"},
  {"java","Java","java, javac",".java",
-  "public class Main { public static void main(String[] args) { int x=6; int y=7; System.out.println(\"Java \"+x+\"x\"+y+\"=\"+(x*y)); } }"},
+  "public class Main { public static void main(String[] args) { int x=6; int y=7; System.out.println(\"Java \"+x+\"x\"+y+\"=\"+(x*y)); System.out.println(\"sha256=\"+ArmaniOS.sha256(\"abc\")); } }"},
  {"node","Node.js","node, nodejs",".js/.mjs/.cjs",
-  "const x=6; const y=7; console.log('Node.js '+x+'x'+y+'='+(x*y)); console.log(process.argv[0]);"},
+  "const armanios = require(\"armanios\"); const x=6; const y=7; console.log('Node.js '+x+'x'+y+'='+(x*y)); console.log('sha256='+armanios.sha256(\"abc\"));"},
  {"html","HTML","html, brave, browser",".html/.htm",
-  "<!DOCTYPE html><html><head><title>HTML ArmaniOS</title><style>h1{color:#ffd700;text-align:center}</style></head><body><h1>HTML dziala</h1><p id=s>JS</p><script>document.getElementById('s').textContent='HTML+CSS+JavaScript w Brave';console.log('html ok');</script></body></html>"},
+  "<!DOCTYPE html><html><head><title>HTML ArmaniOS</title><style>h1{color:#ffd700;text-align:center}</style></head><body><h1>HTML dziala</h1><p id=s>JS</p><p>sha256={{crosslib:sha256:abc}}</p><script>document.getElementById('s').textContent='HTML+CSS+JavaScript w Brave';console.log('html ok');</script></body></html>"},
 };
 #define NLANG (int)(sizeof(langs)/sizeof(langs[0]))
 static const struct lang_info*find_lang(const char*id){
@@ -57,13 +58,16 @@ static const struct lang_info*find_lang(const char*id){
     return 0;
 }
 static void print_list(void){
-    kputs("Jezyki programowania ArmaniOS (userspace, ROBIN 6.8):\n");
+    kputs("Jezyki programowania ArmaniOS (userspace, ROBIN 7.1):\n");
     for(int i=0;i<NLANG;i++){
         kputs("  ");kputs(langs[i].name);kputs(" - komendy: ");
         kputs(langs[i].cmds);kputs(", pliki ");kputs(langs[i].ext);
         kputs(", edytory atom/nano/msedit, getit/pip\n");
     }
     kputs("Tryb: ");kputs(browser_mode());kputs("\n");
+    kputs("Biblioteki cross-jezykowe: crosslib list|call|bindings|test "
+          "(armanios::sha256 Rust, ArmaniOS.sha256 Kotlin/Ruby/Java, "
+          "armanios.sha256 JS/Node/Python, {{crosslib:sha256:abc}} HTML).\n");
     kputs("Uczciwie: podzbiory ArmaniOS (bez pelnego rustc/JVM/CRuby/V8, "
           "bez crate/gem/npm/Maven pobierania), HTML/CSS/JS silnika Brave.\n");
 }
@@ -255,15 +259,28 @@ static int run_js(const char*label,const char*code){
 }
 static int run_source(const struct lang_info*lang,const char*src){
     if(streq_(lang->id,"html")){
-        if(!browser_render_document("armanios://html",src,slen_(src),-1,0)){
+        static char doc[8192];scpy_(doc,src,sizeof(doc));
+        crosslib_bridge_html(doc,sizeof(doc));
+        if(!browser_render_document("armanios://html",doc,slen_(doc),-1,0)){
             kputs("html: blad renderu Brave\n");return 0;
         }
         browser_print_dom();
         kputs("html: wyrenderowano w Brave (silnik userspace)\n");
         return 1;
     }
+    static char bridged[8192];scpy_(bridged,src,sizeof(bridged));
+    /* Node: require("armanios") -> obiekt armanios mostu FFI */
+    replace_all(bridged,sizeof(bridged),"require(\"armanios\")","armanios");
+    replace_all(bridged,sizeof(bridged),"require('armanios')","armanios");
+    replace_all(bridged,sizeof(bridged),"const armanios = armanios;","");
+    replace_all(bridged,sizeof(bridged),"let armanios = armanios;","");
+    replace_all(bridged,sizeof(bridged),"var armanios = armanios;","");
+    int nbridge=crosslib_bridge_source(bridged,sizeof(bridged));
     static char js[8192];
-    transpile(lang->id,src,js,sizeof(js));
+    transpile(lang->id,bridged,js,sizeof(js));
+    if(nbridge){kputs("crosslib: most FFI rozwiazal ");char nb[8];
+        nb[0]=(char)('0'+(nbridge%10));nb[1]=0;kputs(nb);
+        kputs(" wywolanie/wywolan ABI kernela\n");}
     kputs(lang->name);kputs(" userspace (");kputs(browser_mode());kputs("):\n");
     int ok=run_js(lang->id,js);
     if(ok)security_event("languages: wykonano kod userspace");
@@ -287,7 +304,7 @@ static int read_jrk_file(const char*arg,char*buf,int cap,char*path,int pcap){
 }
 static void print_version(const struct lang_info*lang){
     kputs(lang->name);
-    kputs(" ArmaniOS 6.8 (podzbior userspace, silnik Brave ring 3; "
+    kputs(" ArmaniOS 7.1 (podzbior userspace, silnik Brave ring 3; "
           "nie pelny upstream)\n");
 }
 static int handle_lang(const struct lang_info*lang,const char*cmd,

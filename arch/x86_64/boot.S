@@ -58,6 +58,13 @@ gdt64_ptr64:
 _start:
     mov $stack_top, %esp
     mov %ebx, g_boot_info
+    /* Stack canary: guard losowany z TSC przy kazdym boocie
+       (ROBIN 7.1), przed pierwszym kodem C. */
+    rdtsc
+    xor $0xA5C3F00D, %eax
+    xor $0x12345678, %edx
+    mov %eax, __stack_chk_guard
+    mov %edx, __stack_chk_guard+4
 
     /* PML4[0] -> PDPT, PDPT[0] -> PD, PD[i] = i*2MiB | present|write|huge */
     mov $pdpt, %eax
@@ -150,6 +157,14 @@ long_mode:
     mov %ax, %es
     mov %ax, %ss
     mov $stack_top, %rsp
+    /* Stack canary: guard z TSC (sciezka UEFI _start64 tez tu
+       trafia; sciezka BIOS nadpisuje wartosc drugi raz). */
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    movabs $0xA5C3F00D12345678, %rdx
+    xor %rdx, %rax
+    mov %rax, __stack_chk_guard(%rip)
     call kernel_main
 2:  hlt
     jmp 2b

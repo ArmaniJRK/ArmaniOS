@@ -1,22 +1,23 @@
-/* Natywne zabezpieczenia kernela i systemu ArmaniOS.
+/* Wszystkie zabezpieczenia wbudowane w kernel ROBIN (7.1).
    Patrz security.h. Uczciwy zakres: zrodlo sieciowe aktualizacji
-   nie jest wpiete (stack TCP/IP dziala), wiec auto-update
-   sprawdza wbudowany manifest wersji i raportuje to wprost
-   zamiast udawac pobieranie. */
+   nie jest wpiete, wiec auto-update sprawdza wbudowany manifest
+   wersji i raportuje to wprost zamiast udawac pobieranie. */
 #include "security.h"
 #include "arch.h"
 #include "drivers.h"
 #include "getit.h"
+#include "libs.h"
 #include "selinux.h"
+#include "usermode.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
 /* ---------- stack canary (-fstack-protector-strong) ---------- */
-/* Guard staly: przy starcie kernela nie ma dobrego zrodla entropii
-   na wszystkich architekturach. Canary dalej wykrywa nadpisanie
-   ramki stosu, ale wartosc jest znana z obrazu - mowimy to wprost
-   w security status. */
+/* Guard losowany przy starcie w boot asm (TSC x86_64, licznik
+   timera ARM/ARM64) przed kernel_main, wiec wartosc jest inna
+   przy kazdym boocie; ponizsza stala to tylko fallback, gdyby
+   boot asm jej nie nadpisal. */
 unsigned long __stack_chk_guard = (unsigned long)0xA5C3F00D12345678ULL;
 __attribute__((noreturn)) void __stack_chk_fail(void) {
     kputs("\nPANIC: stack canary naruszony (przepelnienie stosu) - halt\n");
@@ -113,102 +114,201 @@ static int update_checks;
 
 int security_lockdown_active(void) { return lockdown; }
 
-/* ---------- W^X / NX / SMEP / SMAP (x86_64) ---------- */
+/* ---------- prymitywy: secure zero / const-time ---------- */
+void security_secure_zero(void *ptr, int len) {
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    for (int i = 0; i < len; i++) p[i] = 0;
+    __asm__ volatile("" ::: "memory");
+}
+int security_consttime_eq(const unsigned char *a,
+                          const unsigned char *b, int len) {
+    unsigned char diff = 0;
+    for (int i = 0; i < len; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+/* ---------- entropia i CSPRNG (DRBG SHA-256) ---------- */
+static unsigned char drbg_state[32];
+static unsigned long long drbg_counter;
+static int drbg_ready;
+static const char *entropy_source = "brak (przed security_init)";
+
 #ifdef ARCH_X86_64
-static int wx_enabled;        /* tablice stron W^X aktywne */
-static int nx_supported;
-static int smep_enabled, smap_enabled, wp_enabled;
+static void cpuid_(u32 leaf, u32 sub, u32 *a, u32 *b, u32 *c, u32 *d) {
+    __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+                     : "a"(leaf), "c"(sub));
+}
+static u64 rdtsc_(void) {
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((u64)hi << 32) | lo;
+}
+static int rdrand64(u64 *out) {
+    unsigned char ok = 0;
+    for (int i = 0; i < 10 && !ok; i++)
+        __asm__ volatile("rdrand %0; setc %1"
+                         : "=r"(*out), "=qm"(ok));
+    return ok;
+}
+static int rdseed64(u64 *out) {
+    unsigned char ok = 0;
+    for (int i = 0; i < 10 && !ok; i++)
+        __asm__ volatile("rdseed %0; setc %1"
+                         : "=r"(*out), "=qm"(ok));
+    return ok;
+}
 #endif
 
+/* Zbierz entropie sprzetowa do bufora; zwraca liczbe bajtow
+   z prawdziwego zrodla sprzetowego (RDRAND/RDSEED), reszta
+   bufora to TSC/timer/RTC domieszane zawsze. */
+static int gather_entropy(unsigned char *buf, int len) {
+    for (int i = 0; i < len; i++) buf[i] = 0;
+    int hw = 0;
 #ifdef ARCH_X86_64
-/* Wlasne tablice stron: identyczne mapowanie 4 GiB.
-   0-4 MiB przez strony 4 KiB (kod RO+X, dane RW+NX),
-   reszta strony 2 MiB RW+NX. Zadna strona nie jest jednoczesnie
-   zapisywalna i wykonywalna (W^X). */
-static u64 sec_pml4[512] __attribute__((aligned(4096)));
-static u64 sec_pdpt[512] __attribute__((aligned(4096)));
-static u64 sec_pd[4][512] __attribute__((aligned(4096)));
-static u64 sec_pt[2][512] __attribute__((aligned(4096)));
-extern char _load_start, _rodata_end;
-
-static void cpuid(u32 leaf, u32 *a, u32 *b, u32 *c, u32 *d) {
-    __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
-                     : "a"(leaf), "c"(0));
-}
-#define PTE_P   0x1ULL
-#define PTE_W   0x2ULL
-#define PTE_PS  0x80ULL
-#define PTE_NX  (1ULL << 63)
-
-static void wx_init_x86(void) {
     u32 a, b, c, d;
-    cpuid(0x80000001, &a, &b, &c, &d);
-    nx_supported = (d >> 20) & 1;              /* NX bit */
-    u64 nx = nx_supported ? PTE_NX : 0;
-    u64 code_lo = (u64)(unsigned long)&_load_start;
-    u64 code_hi = (u64)(unsigned long)&_rodata_end;
-
-    for (int t = 0; t < 2; t++)
-        for (int i = 0; i < 512; i++) {
-            u64 addr = ((u64)t << 21) + ((u64)i << 12);
-            u64 flags;
-            if (addr >= code_lo && addr < code_hi)
-                flags = PTE_P;                 /* kod/rodata: RO+X */
-            else
-                flags = PTE_P | PTE_W | nx;    /* dane/stos/MMIO: RW+NX */
-            sec_pt[t][i] = addr | flags;
-        }
-    /* 4 GiB identycznie: MMIO PCI (VGA fb, e1000) jest powyzej
-       1 GiB, np. 0xfd000000 - bez tego framebuffer/siec faultuja. */
-    for (int g = 0; g < 4; g++) {
-        for (int i = 0; i < 512; i++) {
-            if (g == 0 && i < 2)
-                sec_pd[g][i] = (u64)(unsigned long)sec_pt[i] | PTE_P | PTE_W;
-            else
-                sec_pd[g][i] = (((u64)g << 30) + ((u64)i << 21))
-                               | PTE_P | PTE_W | PTE_PS | nx;
-        }
-        sec_pdpt[g] = (u64)(unsigned long)sec_pd[g] | PTE_P | PTE_W;
+    cpuid_(1, 0, &a, &b, &c, &d);
+    int has_rdrand = (c >> 30) & 1;
+    cpuid_(7, 0, &a, &b, &c, &d);
+    int has_rdseed = (b >> 18) & 1;
+    for (int off = 0; off + 8 <= len; off += 8) {
+        u64 v = 0;
+        int got = 0;
+        if (has_rdseed) got = rdseed64(&v);
+        if (!got && has_rdrand) got = rdrand64(&v);
+        if (got) hw += 8;
+        v ^= rdtsc_() + (u64)off * 0x9e3779b97f4a7c15ULL;
+        for (int i = 0; i < 8; i++) buf[off + i] = (unsigned char)(v >> (8 * i));
     }
-    sec_pml4[0] = (u64)(unsigned long)sec_pdpt | PTE_P | PTE_W;
-
-    if (nx_supported) {
-        u32 lo, hi;
-        __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080));
-        lo |= (1u << 11);                      /* EFER.NXE */
-        __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(0xC0000080));
+    entropy_source = has_rdseed ? "RDSEED+RDRAND+TSC"
+                     : has_rdrand ? "RDRAND+TSC" : "TSC (CPU bez RDRAND)";
+#elif defined(ARCH_ARM64)
+    unsigned long long v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    for (int off = 0; off + 8 <= len; off += 8) {
+        unsigned long long t;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+        v = v * 6364136223846793005ULL + t + (unsigned)off;
+        for (int i = 0; i < 8; i++) buf[off + i] = (unsigned char)(v >> (8 * i));
     }
-    /* CR0.WP: supervisor tez respektuje read-only stron kodu. */
-    unsigned long cr0;
-    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
-    cr0 |= (1UL << 16);
-    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
-    wp_enabled = 1;
-    /* SMEP/SMAP jesli CPU wspiera (brak user mode, ale natywnie on). */
-    cpuid(7, &a, &b, &c, &d);
-    unsigned long cr4;
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    if ((b >> 7) & 1) { cr4 |= (1UL << 20); smep_enabled = 1; }
-    if ((b >> 20) & 1) { cr4 |= (1UL << 21); smap_enabled = 1; }
-    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
-    /* Zaladuj wlasne tablice (flush TLB). */
-    __asm__ volatile("mov %0, %%cr3" :: "r"((unsigned long)sec_pml4)
-                     : "memory");
-    wx_enabled = nx_supported;
+    entropy_source = "licznik timera ARM64 (cntvct_el0)";
+#else
+    unsigned int lo, hi;
+    __asm__ volatile("mrrc p15, 0, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    unsigned long long v = ((unsigned long long)hi << 32) | lo;
+    for (int off = 0; off + 8 <= len; off += 8) {
+        unsigned int l2, h2;
+        __asm__ volatile("mrrc p15, 0, %0, %1, c14" : "=r"(l2), "=r"(h2));
+        v = v * 6364136223846793005ULL +
+            (((unsigned long long)h2 << 32) | l2) + (unsigned)off;
+        for (int i = 0; i < 8; i++) buf[off + i] = (unsigned char)(v >> (8 * i));
+    }
+    entropy_source = "licznik timera ARM (CNTPCT)";
+#endif
+    /* domieszaj czas RTC/NTP i uptime, jesli dostepne */
+    unsigned epoch = 0;
+    if (drivers_utc_epoch(&epoch))
+        for (int i = 0; i < 4 && i < len; i++)
+            buf[i] ^= (unsigned char)(epoch >> (8 * i));
+    return hw;
 }
-static int wx_verify(void) {
-    /* Zadna strona 4 KiB nie moze byc W i X naraz; strony 2 MiB NX. */
-    for (int t = 0; t < 2; t++)
-        for (int i = 0; i < 512; i++) {
-            u64 pte = sec_pt[t][i];
-            if ((pte & PTE_W) && !(pte & PTE_NX)) return 0;
-        }
-    for (int g = 0; g < 4; g++)
-        for (int i = (g == 0 ? 2 : 0); i < 512; i++)
-            if (!(sec_pd[g][i] & PTE_NX)) return 0;
-    return 1;
+
+static void drbg_reseed(void) {
+    unsigned char seed[64];
+    gather_entropy(seed, sizeof(seed));
+    unsigned char mix[96];
+    for (int i = 0; i < 32; i++) mix[i] = drbg_state[i];
+    for (int i = 0; i < 64; i++) mix[32 + i] = seed[i];
+    lib_sha256(mix, sizeof(mix), drbg_state);
+    security_secure_zero(seed, sizeof(seed));
+    security_secure_zero(mix, sizeof(mix));
+    drbg_ready = 1;
+}
+
+void security_random_bytes(unsigned char *out, int len) {
+    if (!drbg_ready) drbg_reseed();
+    int done = 0;
+    while (done < len) {
+        unsigned char block_in[40];
+        for (int i = 0; i < 32; i++) block_in[i] = drbg_state[i];
+        u64 ctr = ++drbg_counter;
+        for (int i = 0; i < 8; i++)
+            block_in[32 + i] = (unsigned char)(ctr >> (8 * i));
+        unsigned char block[32];
+        lib_sha256(block_in, sizeof(block_in), block);
+        int n = len - done < 32 ? len - done : 32;
+        for (int i = 0; i < n; i++) out[done + i] = block[i];
+        done += n;
+        security_secure_zero(block, sizeof(block));
+        security_secure_zero(block_in, sizeof(block_in));
+    }
+    /* ratchet: stan po generacji nie odtwarza poprzednich wyjsc */
+    unsigned char next[32];
+    lib_sha256(drbg_state, 32, next);
+    for (int i = 0; i < 32; i++) drbg_state[i] = next[i];
+    security_secure_zero(next, sizeof(next));
+    if ((drbg_counter & 0xff) == 0) drbg_reseed();
+}
+unsigned long long security_random_u64(void) {
+    unsigned char b[8];
+    security_random_bytes(b, 8);
+    u64 v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | b[i];
+    security_secure_zero(b, sizeof(b));
+    return v;
+}
+const char *security_entropy_source(void) { return entropy_source; }
+
+/* ---------- mitigacje CPU (x86_64) / detekcja ARM64 ---------- */
+#ifdef ARCH_X86_64
+static int cpu_ibrs, cpu_ibpb, cpu_stibp, cpu_ssbd, cpu_cet;
+static int cpu_umip, cpu_rdrand, cpu_rdseed, spec_ctrl_set;
+
+static u64 rdmsr_(u32 msr) {
+    u32 lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((u64)hi << 32) | lo;
+}
+static void wrmsr_(u32 msr, u64 v) {
+    __asm__ volatile("wrmsr" :: "a"((u32)v), "d"((u32)(v >> 32)),
+                     "c"(msr));
+}
+static void mitigations_init_x86(void) {
+    u32 a, b, c, d;
+    cpuid_(1, 0, &a, &b, &c, &d);
+    cpu_rdrand = (c >> 30) & 1;
+    cpuid_(0, 0, &a, &b, &c, &d);
+    if (a >= 7) {
+        cpuid_(7, 0, &a, &b, &c, &d);
+        cpu_rdseed = (b >> 18) & 1;
+        cpu_umip = (c >> 2) & 1;
+        cpu_cet = ((c >> 7) & 1) || ((d >> 20) & 1);
+        /* IA32_ARCH_CAPABILITIES / SPEC_CTRL: leaf 7 EDX */
+        cpu_ibrs = (d >> 26) & 1;      /* IBRS/IBPB */
+        cpu_ibpb = (d >> 26) & 1;
+        cpu_stibp = (d >> 27) & 1;
+        cpu_ssbd = (d >> 31) & 1;
+    }
+    if (cpu_umip) {
+        unsigned long cr4;
+        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= (1UL << 11);            /* CR4.UMIP */
+        __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    }
+    if (cpu_ibrs || cpu_stibp || cpu_ssbd) {
+        u64 v = rdmsr_(0x48);          /* IA32_SPEC_CTRL */
+        if (cpu_ibrs) v |= 1;          /* IBRS */
+        if (cpu_stibp) v |= 2;         /* STIBP */
+        if (cpu_ssbd) v |= 4;          /* SSBD */
+        wrmsr_(0x48, v);
+        spec_ctrl_set = 1;
+    }
+}
+void security_ibpb(void) {
+    if (cpu_ibpb) wrmsr_(0x49, 1);     /* IA32_PRED_CMD: IBPB */
 }
 #else
+void security_ibpb(void) { }
 static int mmu_enabled(void) {
 #ifdef ARCH_ARM64
     unsigned long sctlr;
@@ -220,7 +320,55 @@ static int mmu_enabled(void) {
     return (int)(sctlr & 1);
 #endif
 }
+#ifdef ARCH_ARM64
+static int arm64_pac, arm64_bti;
+static void mitigations_init_arm64(void) {
+    unsigned long long isar1, pfr1;
+    __asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(isar1));
+    __asm__ volatile("mrs %0, id_aa64pfr1_el1" : "=r"(pfr1));
+    arm64_pac = ((isar1 >> 4) & 0xf) != 0 || ((isar1 >> 8) & 0xf) != 0;
+    arm64_bti = ((pfr1 >> 0) & 0xf) != 0;
+}
 #endif
+#endif
+
+/* ---------- integralnosc obrazu kernela ---------- */
+extern char _load_start, _rodata_end;
+static unsigned char image_hash[32];
+static int image_hash_ready;
+static void integrity_measure(void) {
+    int len = (int)(&_rodata_end - &_load_start);
+    lib_sha256((const unsigned char *)&_load_start, len, image_hash);
+    image_hash_ready = 1;
+}
+int security_integrity_ok(void) {
+    if (!image_hash_ready) return 0;
+    unsigned char now[32];
+    int len = (int)(&_rodata_end - &_load_start);
+    lib_sha256((const unsigned char *)&_load_start, len, now);
+    int ok = security_consttime_eq(now, image_hash, 32);
+    security_secure_zero(now, sizeof(now));
+    return ok;
+}
+
+int security_selftest(void) {
+    int ok = 1;
+    unsigned char a[16], b[16];
+    security_random_bytes(a, sizeof(a));
+    security_random_bytes(b, sizeof(b));
+    ok = ok && !security_consttime_eq(a, b, 16);
+    ok = ok && security_consttime_eq(a, a, 16);
+    unsigned char z[8] = {1,2,3,4,5,6,7,8};
+    security_secure_zero(z, sizeof(z));
+    for (int i = 0; i < 8; i++) ok = ok && z[i] == 0;
+    ok = ok && security_integrity_ok();
+#ifdef ARCH_X86_64
+    ok = ok && usermode_wx_verify();
+#endif
+    security_secure_zero(a, sizeof(a));
+    security_secure_zero(b, sizeof(b));
+    return ok;
+}
 
 /* ---------- manifest aktualizacji (wbudowany, zrodlo sieciowe nie wpiete) ---------- */
 struct manifest_entry {
@@ -359,11 +507,39 @@ static void update_apply(const char *name, const char *ver_str) {
 /* ---------- status ---------- */
 static void onoff(int v) { kputs(v ? "wlaczone" : "wylaczone"); }
 
+static void mitigations_print(void) {
+#ifdef ARCH_X86_64
+    kputs("  mitigacje CPU x86_64: retpoline w kodzie kernela, "
+          "CET endbr64 w kodzie");
+    kputs(cpu_cet ? " (CPU zglasza CET, shadow stack nie wlaczony "
+                    "bez konfiguracji MSR/stron cienia)\n"
+                  : " (CPU bez CET - endbr64 to NOP)\n");
+    kputs("    IBRS: "); onoff(cpu_ibrs && spec_ctrl_set);
+    kputs("  STIBP: "); onoff(cpu_stibp && spec_ctrl_set);
+    kputs("  SSBD: "); onoff(cpu_ssbd && spec_ctrl_set);
+    kputs("  IBPB przy procesie ring 3: "); onoff(cpu_ibpb);
+    kputs("\n    UMIP: "); onoff(cpu_umip);
+    kputs("  RDRAND: "); onoff(cpu_rdrand);
+    kputs("  RDSEED: "); onoff(cpu_rdseed); kputs("\n");
+    kputs("    SMEP/SMAP/CR0.WP: w tablicach stron kernela "
+          "(usermode status)\n");
+#elif defined(ARCH_ARM64)
+    kputs("  mitigacje CPU ARM64: branch-protection w kodzie "
+          "(PAC/BTI hinty), CPU PAC: ");
+    onoff(arm64_pac); kputs("  BTI: "); onoff(arm64_bti);
+    kputs("\n");
+#else
+    kputs("  mitigacje CPU ARM: stack canary i zerowanie zmiennych "
+          "w kodzie; PXN/UXN wymaga MMU (brak mapowan)\n");
+#endif
+}
+
 static void security_status(void) {
     int dok = 0, dtotal = 0, pok = 0, ptotal = 0;
     drivers_integrity(&dok, &dtotal);
     getit_integrity(&pok, &ptotal);
-    kputs("Zabezpieczenia ArmaniOS "); kputs(KERNEL_VERSION);
+    kputs("Zabezpieczenia wbudowane w kernel ROBIN ");
+    kputs(KERNEL_VERSION);
     kputs(" (architektura: "); kputs(arch_name()); kputs(")\n");
     kputs("  auto-update (flaga): ");
     kputs(auto_update ? "WLACZONA" : "wylaczona");
@@ -373,27 +549,39 @@ static void security_status(void) {
     kputs("  lockdown: "); onoff(lockdown);
     kputs(lockdown ? " (getit install/remove i agents enable zablokowane)\n"
                    : " (security lockdown on)\n");
-    kputs("  stack canary: wlaczone (-fstack-protector-strong, "
-          "guard staly - brak entropii przy starcie)\n");
+    kputs("  kompilator: stack canary -fstack-protector-strong "
+          "(guard losowany przy starcie), zerowanie zmiennych "
+          "automatycznych, format-security, fwrapv\n");
 #ifdef ARCH_X86_64
     kputs("  W^X/NX: ");
-    if (wx_enabled && wx_verify())
-        kputs("wlaczone (kod RO+X, dane RW+NX, zweryfikowane w tablicach stron)\n");
-    else if (!nx_supported)
-        kputs("brak (CPU bez NX)\n");
+    if (usermode_wx_verify())
+        kputs("wlaczone i zweryfikowane (kod RO+X, rodata RO+NX, "
+              "dane/stos/MMIO RW+NX, jednolite tablice kernela)\n");
     else
-        kputs("BLAD weryfikacji tablic stron\n");
-    kputs("  CR0.WP: "); onoff(wp_enabled);
-    kputs("  SMEP: "); onoff(smep_enabled);
-    kputs("  SMAP: "); onoff(smap_enabled); kputs("\n");
+        kputs("BLAD weryfikacji tablic stron kernela\n");
+    unsigned long long sc_ok = 0, sc_denied = 0;
+    usermode_syscall_stats(&sc_ok, &sc_denied);
+    kputs("  proces ring 3: osobne PML4, W^X, guard page pod "
+          "stosem, ASLR stosu, filtr syscalli read/write/exit "
+          "(dozwolone: ");
+    kputnum(sc_ok); kputs(", odrzucone: "); kputnum(sc_denied);
+    kputs("), ELF bez RWX/PT_INTERP, zerowanie stron procesu\n");
 #else
     kputs("  W^X/NX: brak (MMU ");
     kputs(mmu_enabled() ? "wlaczone, ale bez mapowan W^X"
                         : "wylaczone na QEMU virt");
     kputs(" - uczciwie, do zrobienia z MMU)\n");
-    kputs("  SMEP/SMAP: brak (to x86_64; odpowiednik PXN/UXN wymaga MMU)\n");
+    kputs("  ring 3/ELF: brak na tej architekturze (tylko x86_64)\n");
 #endif
-    kputs("  ASLR/KASLR: brak (staly adres ladowania kernela)\n");
+    mitigations_print();
+    kputs("  CSPRNG kernela: DRBG SHA-256, entropia: ");
+    kputs(entropy_source);
+    kputs(", ratchet + reseed (security random)\n");
+    kputs("  integralnosc obrazu kernela: SHA-256 .text+.rodata ");
+    kputs(security_integrity_ok() ? "OK (zgodna ze startem)\n"
+                                  : "BLAD (niezgodna ze startem)\n");
+    kputs("  ASLR: stos procesu ring 3 losowany; KASLR brak "
+          "(staly adres ladowania kernela)\n");
     kputs("  ochrona bufora shella: wlaczone (limit 127 znakow, "
           "za dluga linia odrzucana w calosci)\n");
     kputs("  walidacja komend agentow: wlaczone (metaznaki shella "
@@ -411,12 +599,20 @@ static void security_status(void) {
     kputs("  SELinux MAC: "); kputs(selinux_mode_name());
     kputs(" (targeted, userspace 3.12, sestatus/ausearch, "
           "kontekst: id -Z)\n");
+    kputs("  konta/sudo: root+armani, hasla, sudoers, audyt su/sudo\n");
+    kputs("  firewall: domyslny (tylko ruch do nas/broadcast, "
+          "ICMP echo odrzucane; komenda firewall)\n");
     kputs("  agenci zewnetrzni: domyslnie wylaczeni, wlacza czlowiek\n");
     kputs("  szyfrowanie systemu: wlaczone domyslnie (ChaCha20, JRK, crypto status)\n");
+    kputs("  TLS 1.3: klient z weryfikacja certyfikatu do magazynu CA\n");
 }
 
 static void security_help(void) {
     kputs("security status          - wszystkie zabezpieczenia i ich stan\n");
+    kputs("security test            - selftest: CSPRNG/const-time/zero/integralnosc/W^X\n");
+    kputs("security integrity       - SHA-256 .text+.rodata wzgledem startu\n");
+    kputs("security mitigations     - mitigacje CPU (retpoline/CET/IBRS/PAC/BTI)\n");
+    kputs("security random [bajty]  - losowe bajty CSPRNG kernela (hex)\n");
     kputs("security log             - audyt zdarzen bezpieczenstwa\n");
     kputs("security lockdown on|off - blokada instalacji i wlaczania agentow\n");
     kputs("security auto-update on|off|status - flaga automatycznej aktualizacji\n");
@@ -441,6 +637,44 @@ int security_handle(const char *line) {
         security_status(); return 1;
     }
     if (streq(line, "security help")) { security_help(); return 1; }
+    if (streq(line, "security test")) {
+        int ok = security_selftest();
+        kputs(ok ? "security test: PASS (CSPRNG, const-time, "
+                   "secure zero, integralnosc obrazu, W^X)\n"
+                 : "security test: FAIL\n");
+        security_event(ok ? "security test: PASS"
+                          : "security test: FAIL");
+        return 1;
+    }
+    if (streq(line, "security integrity")) {
+        char hex[65];
+        lib_hex(image_hash, 32, hex, sizeof(hex));
+        kputs("integralnosc kernela: SHA-256 .text+.rodata = ");
+        kputs(hex); kputs("\n");
+        kputs(security_integrity_ok()
+                  ? "integralnosc: OK (zgodna z wartoscia ze startu)\n"
+                  : "integralnosc: BLAD (obraz zmieniony od startu)\n");
+        return 1;
+    }
+    if (streq(line, "security mitigations")) {
+        mitigations_print();
+        return 1;
+    }
+    if (streq(line, "security random") ||
+        starts(line, "security random ")) {
+        int n = 16;
+        if (starts(line, "security random "))
+            n = lib_atoi(line + 16);
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        unsigned char buf[64]; char hex[129];
+        security_random_bytes(buf, n);
+        lib_hex(buf, n, hex, sizeof(hex));
+        security_secure_zero(buf, sizeof(buf));
+        kputs("CSPRNG ("); kputs(entropy_source); kputs("): ");
+        kputs(hex); kputs("\n");
+        return 1;
+    }
     if (streq(line, "security log")) {
         security_print_log();
         return 1;
@@ -512,17 +746,27 @@ void security_tick(void) {
 
 void security_init(void) {
 #ifdef ARCH_X86_64
-    wx_init_x86();
+    mitigations_init_x86();
+#elif defined(ARCH_ARM64)
+    mitigations_init_arm64();
+#endif
+    drbg_reseed();
+    integrity_measure();
+#ifdef ARCH_X86_64
     kputs("security: W^X/NX ");
-    kputs(wx_enabled ? "wlaczone (kod RO+X, dane RW+NX)"
-                     : "brak (CPU bez NX)");
-    kputs(", stack canary wlaczone, lockdown off\n");
+    kputs(usermode_wx_verify()
+              ? "wlaczone i zweryfikowane (kod RO+X, dane RW+NX)"
+              : "BLAD weryfikacji");
+    kputs(", CSPRNG "); kputs(entropy_source);
+    kputs(", integralnosc obrazu zmierzona, lockdown off\n");
 #else
     kputs("security: stack canary wlaczone, W^X brak (MMU ");
     kputs(mmu_enabled() ? "on bez mapowan" : "off");
-    kputs("), lockdown off\n");
+    kputs("), CSPRNG "); kputs(entropy_source);
+    kputs(", integralnosc obrazu zmierzona, lockdown off\n");
 #endif
-    security_event("security_init: zabezpieczenia natywne aktywne");
+    security_event("security_init: zabezpieczenia kernela aktywne "
+                   "(CSPRNG, mitigacje, integralnosc)");
     if (auto_update) {
         kputs("auto-update: flaga WLACZONA, sprawdzam manifest "
               "przy starcie...\n");

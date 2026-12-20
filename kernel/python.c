@@ -17,6 +17,7 @@
 #include "getit.h"
 #include "programs.h"
 #include "libs.h"
+#include "crosslib.h"
 
 typedef long long i64;
 typedef unsigned long long u64;
@@ -548,6 +549,26 @@ static struct Val call_named(const char *mod,const char *name,
                 return vint(shell_cmd_str("agents lib",b));
             }
             if(streq(name,"shell"))return vint(shell_execute(b)?0:1);
+            /* biblioteki cross-jezykowe: armanios.sha256("abc"),
+               armanios.crosslib("crc32","123456789") - to samo ABI */
+            if(streq(name,"crosslib")&&nargs>=1){
+                char a2[256];a2[0]=0;
+                if(nargs>=2)val_str(args[1],a2,sizeof(a2));
+                char a3[256];a3[0]=0;
+                if(nargs>=3)val_str(args[2],a3,sizeof(a3));
+                char out[512];
+                if(crosslib_call(b,a2,a3,out,sizeof(out))<0)
+                    return vnone();
+                return vstr(out);
+            }
+            if(crosslib_find(name)){
+                char a2[256];a2[0]=0;
+                if(nargs>=2)val_str(args[1],a2,sizeof(a2));
+                char out[512];
+                if(crosslib_call(name,b,a2,out,sizeof(out))<0)
+                    return vnone();
+                return vstr(out);
+            }
             const struct agent_lib *lib=agentlib_find(name);
             if(lib)return vint(shell_cmd_str(lib->base,b));
         }

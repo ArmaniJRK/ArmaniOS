@@ -223,6 +223,7 @@ static const char *bin_programs[] = {
     "libs", "sha256sum", "md5sum", "vt", "virustotal-cli", "cython", "c2py",
     "usermode", "elf", "browser", "silnik",
     "appclass", "klasyfikacja", "languages", "jezyki",
+    "crosslib", "xlib",
     "rustc", "cargo", "kotlin", "kotlinc", "ruby",
     "javascript", "js", "node", "nodejs", "java", "javac", "html",
     "busybox", "uname", "gemini", "grok", "Muse", "chatgpt", "pendrive",

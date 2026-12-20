@@ -37,16 +37,10 @@ static void putnum(int v) {
 }
 
 /* ---------- klucze w RAM (zalazek, nie kryptografia prod.) ---------- */
-/* Generator pseudolosowy: FNV-1a z ziarnem z czasu pracy i licznika.
-   Brak entropii sprzetowej - klucze sa tymczasowe, tylko w RAM. */
-static u64 rng_state = 1469598103934665603ULL;
+/* Losowosc z CSPRNG kernela (DRBG SHA-256, entropia sprzetowa
+   RDRAND/RDSEED/TSC albo timer ARM; ROBIN 7.1). */
 static u64 rng_next(void) {
-    rng_state ^= drivers_uptime_seconds() + 0x9e3779b97f4a7c15ULL;
-    rng_state *= 1099511628211ULL;
-    rng_state ^= rng_state >> 33;
-    rng_state *= 0xff51afd7ed558ccdULL;
-    rng_state ^= rng_state >> 33;
-    return rng_state;
+    return security_random_u64();
 }
 static void hex64(char *dst, u64 v) {
     const char *hex = "0123456789abcdef";

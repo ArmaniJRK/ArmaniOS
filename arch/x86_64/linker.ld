@@ -8,6 +8,7 @@ SECTIONS {
     _text_start = .;
     .text : { *(.text*) }
     . = ALIGN(4096);
+    _rodata_start = .;
     .rodata : { *(.rodata*) }
     . = ALIGN(4096);
     _rodata_end = .;

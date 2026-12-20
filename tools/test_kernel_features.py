@@ -10,6 +10,8 @@ Tryby (cele Makefile):
     make test-languages     -> languages
     make test-media         -> media
     make test-full          -> full
+    make test-security      -> security
+    make test-crosslib      -> crosslib
 
 Zakres uczciwie, zgodnie ze stanem kernela ROBIN 6.7:
 - interrupts: IDT wyjątków CPU 0-31 i bramka int 0x80; sprzętowe
@@ -34,6 +36,12 @@ Zakres uczciwie, zgodnie ze stanem kernela ROBIN 6.7:
 Każdy tryb bootuje QEMU, czeka na prompt armash i wysyła komendy
 po jednej, sprawdzając odpowiedź każdej komendy osobno (nie cały
 transkrypt, żeby banner bootu nie dawał fałszywego PASS).
+
+Odporność na wolny runner CI (GitLab, TCG bez KVM): boot-memory
+BIOS wysyła Enter co 3 s, żeby ominąć 5-sekundowe menu HOOD,
+obraz dysku bootuje w trybie snapshot (bez blokady pliku i bez
+mutacji obrazu), a timeout bootu ponawia próbę raz na świeżym
+QEMU i raportuje rozmiar transkryptu oraz kod wyjścia QEMU.
 
 Użycie:
     python3 tools/test_kernel_features.py <tryb> [--timeout 60]
@@ -164,8 +172,8 @@ COMMANDS = {
         ("man gom", ["wszystkie kodeki audio", "playlist list"]),
     ],
     "full": [
-        ("appclass full", ["sklasyfikowane programy=265",
-                           "/bin sklasyfikowane 251/251",
+        ("appclass full", ["sklasyfikowane programy=267",
+                           "/bin sklasyfikowane 253/253",
                            "appclass full: PASS"]),
         ("appclass deps brave", ["biblioteki wymagane:",
                                  "libbrowser", "getit:html5",
@@ -185,6 +193,54 @@ COMMANDS = {
          [r"2\.3\d"]),
         ("appclass -help", ["deps <app>", "ensure <app|all>"]),
         ("man appclass", ["pelnej funkcjonalnosci"]),
+    ],
+    "security": [
+        ("security status", ["Zabezpieczenia wbudowane w kernel ROBIN",
+                             r"W\^X/NX: wlaczone i zweryfikowane",
+                             "filtr syscalli",
+                             "CSPRNG kernela",
+                             "integralnosc obrazu kernela: SHA-256",
+                             "SELinux MAC: Enforcing"]),
+        ("security test", ["security test: PASS"]),
+        ("security integrity", ["integralnosc: OK"]),
+        ("security mitigations", ["mitigacje CPU x86_64: retpoline",
+                                  "IBRS:"]),
+        ("security random 8", [r"CSPRNG \(.+\): [0-9a-f]{16}"]),
+        ("usermode status", [r"hardening: W\^X kernela zweryfikowane",
+                             r"guard page \+ ASLR stosu"]),
+        ("usermode test", ["usermode test: PASS"]),
+        ("sudo security lockdown on", ["lockdown: WLACZONY"], "armani"),
+        ("sudo getit install calc", ["lockdown"], "armani"),
+        ("sudo security lockdown off", ["lockdown: wylaczony"], "armani"),
+        ("security -help", ["wszystkie zabezpieczenia wbudowane w kernel"]),
+        ("man security", ["filtr syscalli ring 3"]),
+    ],
+    "crosslib": [
+        ("crosslib list", ["Biblioteki cross-jezykowe",
+                           "sha256", "random_hex", "libcross"]),
+        ("crosslib langs", ["armanios::sha256", "ArmaniOS.sha256",
+                            "require"]),
+        ("crosslib call sha256 abc",
+         ["ba7816bf8f01cfea414140de5dae2223"
+          "b00361a396177a9cb410ff61f20015ad"]),
+        ("crosslib call crc32 123456789", ["cbf43926"]),
+        ("crosslib bindings rust", ["armanios::sha256",
+                                    "wynik sha256"]),
+        ("crosslib bindings node", ["require", "wynik sha256"]),
+        ("crosslib test", ["crosslib test: PASS"]),
+        ("rustc sample", ["Rust 6x7=42", "sha256=ba7816bf"]),
+        ("kotlin sample", ["Kotlin 6x7=42", "sha256=ba7816bf"]),
+        ("ruby sample", ["Ruby 6x7=42", "ba7816bf"]),
+        ("js sample", ["JavaScript 6x7=42", "sha256=ba7816bf"]),
+        ("java sample", ["Java 6x7=42", "sha256=ba7816bf"]),
+        ("node sample", ["Node.js 6x7=42", "sha256=ba7816bf"]),
+        ("html sample", ["HTML dziala", "sha256=ba7816bf"]),
+        ("python -c \"import armanios; print(armanios.sha256('abc'))\"",
+         ["ba7816bf8f01cfea414140de5dae2223"]),
+        ("libs test libcross", ["OK   libcross ABI"]),
+        ("libs test libsecurity", ["OK   libsecurity CSPRNG"]),
+        ("crosslib -help", ["biblioteki cross-jezykowe"]),
+        ("man crosslib", ["jedno ABI"]),
     ],
 }
 
@@ -234,8 +290,9 @@ class QemuSession:
             args, cwd=ROOT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-    def _read_until_prompt(self, deadline):
+    def _read_until_prompt(self, deadline, poke_enter=False):
         start = self.pos
+        last_poke = 0.0
         while True:
             idx = self.buf.find(PROMPT, start)
             if idx >= 0:
@@ -245,6 +302,18 @@ class QemuSession:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or self.proc.poll() is not None:
                 return None
+            # Menu HOOD BIOS czeka 5 s na klawisz; Enter z seriala
+            # wybiera wpis domyslny od razu. Na wolnym runnerze CI
+            # (TCG bez KVM) oszczedza to czas i omija zaleznosc od
+            # tickow BIOS. Nadmiarowe Entery trafiaja do shella jako
+            # puste linie i sa odrzucane przy oproznianiu kolejki.
+            if poke_enter and time.monotonic() - last_poke >= 3.0:
+                last_poke = time.monotonic()
+                try:
+                    self.proc.stdin.write(b"\r")
+                    self.proc.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    return None
             ready, _, _ = select.select(
                 [self.proc.stdout], [], [], min(remaining, 1.0))
             if ready:
@@ -253,10 +322,10 @@ class QemuSession:
                     return None
                 self.buf += chunk
 
-    def run_commands(self, commands):
+    def run_commands(self, commands, poke_enter=False):
         """Boot + komendy; zwraca (ok, opis_bledu)."""
         deadline = time.monotonic() + self.timeout
-        if self._read_until_prompt(deadline) is None:
+        if self._read_until_prompt(deadline, poke_enter) is None:
             return False, "timeout: brak promptu armash po boocie"
         # boot moze wydrukowac prompt kilka razy (desktop+shell):
         # oproznij kolejke, zeby odpowiedzi nie byly opoznione o jedna
@@ -308,25 +377,35 @@ class QemuSession:
                 self.proc.kill()
 
 
-def run_session(label, args, commands, timeout):
-    print(f"{label}: boot QEMU, komend: {len(commands)}")
-    try:
-        session = QemuSession(args, timeout)
-    except FileNotFoundError:
-        print(f"FAIL: {label}: brak qemu-system-x86_64 w PATH "
-              f"(Debian/Ubuntu: qemu-system-x86)")
-        return False
-    try:
-        ok, error = session.run_commands(commands)
-    finally:
-        transcript = session.buf
-        session.close()
-    if ok:
-        print(f"{label}: PASS")
-        return True
-    print(f"FAIL: {label}: {error}")
-    print("Ostatnie linie seriala:")
-    print(tail_lines(transcript))
+def run_session(label, args, commands, timeout, poke_enter=False,
+                retries=0):
+    for attempt in range(retries + 1):
+        if attempt:
+            print(f"{label}: ponawiam probe {attempt + 1} "
+                  f"(timeout {timeout} s)")
+        print(f"{label}: boot QEMU, komend: {len(commands)}")
+        try:
+            session = QemuSession(args, timeout)
+        except FileNotFoundError:
+            print(f"FAIL: {label}: brak qemu-system-x86_64 w PATH "
+                  f"(Debian/Ubuntu: qemu-system-x86)")
+            return False
+        try:
+            ok, error = session.run_commands(commands, poke_enter)
+        finally:
+            transcript = session.buf
+            returncode = session.proc.poll()
+            session.close()
+        if ok:
+            print(f"{label}: PASS")
+            return True
+        print(f"FAIL: {label}: {error} "
+              f"(transkrypt seriala: {len(transcript)} B, "
+              f"kod wyjscia QEMU: {returncode})")
+        print("Ostatnie linie seriala:")
+        print(tail_lines(transcript))
+        if not error.startswith("timeout"):
+            return False
     return False
 
 
@@ -362,13 +441,18 @@ def test_boot_memory(timeout):
         print("FAIL: boot-memory: brak build/armanios-live.img "
               "(najpierw `make images`; wymaga mtools i xorriso)")
         return False
+    # snapshot=on: zapisy goscia ida do tymczasowej nakladki,
+    # obraz nie jest blokowany ani mutowany przez test.
     bios_args = ["qemu-system-x86_64",
-                 "-drive", "file=build/armanios-live.img,format=raw,if=ide",
-                 "-boot", "order=c",
+                 "-drive",
+                 "file=build/armanios-live.img,format=raw,if=ide,"
+                 "index=0,media=disk,snapshot=on",
+                 "-boot", "order=c,menu=off",
                  "-display", "none", "-serial", "stdio",
                  "-monitor", "none", "-no-reboot"]
     ok = run_session("boot-memory BIOS", bios_args,
-                     boot_memory_commands("BIOS"), timeout)
+                     boot_memory_commands("BIOS"), timeout,
+                     poke_enter=True, retries=1)
     if not ok:
         return False
     code, variables = find_ovmf()
@@ -385,11 +469,13 @@ def test_boot_memory(timeout):
                      "-drive",
                      f"if=pflash,format=raw,file={vars_copy}",
                      "-drive",
-                     "file=build/armanios-live.img,format=raw,if=ide",
+                     "file=build/armanios-live.img,format=raw,if=ide,"
+                     "index=0,media=disk,snapshot=on",
                      "-display", "none", "-serial", "stdio",
                      "-monitor", "none", "-no-reboot"]
         return run_session("boot-memory UEFI", uefi_args,
-                           boot_memory_commands("UEFI"), timeout)
+                           boot_memory_commands("UEFI"), timeout,
+                           retries=1)
 
 
 def selftest():
@@ -435,7 +521,8 @@ def main():
     parser.add_argument("mode", nargs="?",
                         choices=["interrupts", "boot-memory",
                                  "usermode", "browser",
-                                 "appclass", "languages", "media", "full"])
+                                 "appclass", "languages", "media", "full", "security",
+                                 "crosslib"])
     parser.add_argument("--timeout", type=int, default=60,
                         help="timeout bootu/komendy w sekundach")
     parser.add_argument("--selftest", action="store_true",

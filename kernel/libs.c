@@ -11,6 +11,7 @@
 #include "fs.h"
 #include "agentlib.h"
 #include "security.h"
+#include "crosslib.h"
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -1520,9 +1521,17 @@ static const struct sys_lib sys_libs[] = {
       "appclass list|show|run|deps|full|ensure|verify|test; klasyfikacja instalacji getit/.deb/.exe/pip, manifest JRK",
       "logika aplikacji userspace; compositor/sterowniki/FS/stack w kernelu; GUI hybrydowe" },
     { "liblanguages", "1.0",
-      "jezyki Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML userspace",
-      "languages list|test; rustc/cargo/kotlin/ruby/js/node/java/html; skladnia edytorow",
+      "jezyki Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML userspace + biblioteki cross-jezykowe",
+      "languages list|test; rustc/cargo/kotlin/ruby/js/node/java/html; crosslib list|call|bindings; skladnia edytorow",
       "podzbiory ArmaniOS na silniku Brave ring 3; bez pelnego rustc/JVM/CRuby/V8" },
+    { "libsecurity", "1.0",
+      "zabezpieczenia wbudowane w kernel: CSPRNG DRBG SHA-256, mitigacje CPU, integralnosc obrazu, const-time, secure zero",
+      "security_random_bytes/security_random_u64/security_consttime_eq/security_secure_zero/security_integrity_ok; komendy security status|test|integrity|mitigations|random",
+      "W^X/ring 3/filtr syscalli tylko x86_64; KASLR brak, CET shadow stack tylko przy wsparciu CPU, MMU W^X ARM/ARM64 brak" },
+    { "libcross", "1.0",
+      "biblioteki cross-jezykowe: jedno ABI dla C/Python/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML",
+      "crosslib_call/crosslib_bridge_source/crosslib_bridge_html; komendy crosslib list|langs|show|call|bindings|test; Python: armanios.sha256/crosslib",
+      "most FFI rozwiazuje literaly przy transpilacji jezykow userspace (logika w ring 3); bez dynamicznego linkowania .so i pelnych upstream runtime" },
     { "libagent", "1.0",
       "biblioteki agentow AI: dziedziny zarzadzania + systemowe",
       "lib_agent_run/lib_agent_current; Python: armanios.* "
@@ -1909,6 +1918,11 @@ static int libs_test(const char *name) {
     if (all || streq(name, "libusb") || streq(name, "libaudio") ||
         streq(name, "libgui") || streq(name, "libagent"))
         test_libhw();
+    if (all || streq(name, "libcross"))
+        check("libcross ABI+most FFI", crosslib_selftest());
+    if (all || streq(name, "libsecurity"))
+        check("libsecurity CSPRNG/integralnosc/W^X",
+              security_selftest());
     if (!all && !libs_find(name)) {
         kputs("libs test: brak biblioteki '"); kputs(name);
         kputs("' (lista: libs list)\n");

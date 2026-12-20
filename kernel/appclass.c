@@ -110,6 +110,8 @@ static const struct app_entry registry[]={
  {"klasyfikacja",1,"klasyfikacja aplikacji userspace"},
  {"languages",1,"jezyki programowania userspace"},
  {"jezyki",1,"jezyki programowania userspace"},
+ {"crosslib",1,"biblioteki cross-jezykowe userspace"},
+ {"xlib",1,"biblioteki cross-jezykowe userspace"},
  {"info",1,"informacje o systemie userspace"},
  {"echo",1,"shell userspace"},
  {"ls",1,"lista plikow userspace"},
@@ -433,8 +435,10 @@ static const char *deps_libs(const char *name) {
         return "libc libm libgui libpng libjpeg libavcodec";
     if (name_in(name, "python python3 py pip python-pip cython c2py"))
         return "libc libm libcrypto libjson libxml libsqlite libnet libssl liblanguages";
+    if (name_in(name, "crosslib xlib"))
+        return "libc libcross libcrypto libz libjson libxml libsqlite libsecurity";
     if (name_in(name, "rustc cargo kotlin kotlinc ruby javascript js node nodejs java javac languages jezyki"))
-        return "libc liblanguages libbrowser";
+        return "libc liblanguages libbrowser libcross";
     if (name_in(name, "gemini grok Muse claude chatgpt protonmail proton remmina putty ssh ssh-keygen ssh-copy-id curl wget tls tornet nmap ping ping6 nslookup host dig netstat ss"))
         return "libc libnet libssl libcrypto libjson";
     if (name_in(name, "tor tordaemon"))
@@ -462,7 +466,7 @@ static const char *deps_libs(const char *name) {
     if (name_in(name, "appclass klasyfikacja"))
         return "libc libappclass libgui";
     if (name_in(name, "libs"))
-        return "libc libcrypto libz libjson libxml libsqlite";
+        return "libc libcrypto libz libjson libxml libsqlite libcross libsecurity";
     if (name_in(name, "sshd zapisz ssh-copy-id"))
         return "libc libcrypto libnet libssl";
     if (name_in(name, "getit apt dpkg programy sklep store"))

@@ -2,6 +2,127 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ROBIN 7.1: naprawa pipeline GitLab (boot-memory BIOS) — 2026-12-20
+
+- **Objaw:** pipeline GitLaba padał na `make test-boot-memory`:
+  `FAIL: boot-memory BIOS: timeout: brak promptu armash po
+  boocie` (obraz ISO zbudowany poprawnie, kernel 3922 sektory),
+  mimo że lokalnie ten sam test przechodził dla BIOS i UEFI.
+  Runner działa w QEMU TCG bez KVM i jest znacznie wolniejszy,
+  a boot obrazu live ma dodatkowo 5-sekundowe menu HOOD.
+- **Test odporny na wolny runner**
+  (`tools/test_kernel_features.py`): boot-memory BIOS wysyła
+  Enter co 3 s, żeby ominąć menu HOOD i zależność od ticków
+  BIOS; obraz dysku bootuje jako `snapshot=on` (bez blokady
+  pliku i mutacji obrazu) z `-boot order=c,menu=off`; timeout
+  bootu ponawia próbę raz na świeżym QEMU, a FAIL raportuje
+  rozmiar transkryptu seriala i kod wyjścia QEMU zamiast
+  pustych „ostatnich linii seriala".
+- **Timeouty:** `BOOT_TIMEOUT ?= 180` w Makefile dla
+  `test-boot-memory`; CI woła make z `QEMU_TIMEOUT=120
+  FEATURE_TIMEOUT=180 BOOT_TIMEOUT=180`.
+- **Znacznik HOODKSEC:** liczba sektorów kernela w stage2 jest
+  patchowana za unikalnym 8-bajtowym znacznikiem `HOODKSEC`
+  (wcześniej ostatnie wystąpienie `HOOD`, które występuje też
+  jako immediate w `fill_bootinfo` — przy innym układzie
+  linkera patch mógł trafić w kod i stage2 ładowałby domyślne
+  64 sektory); `tools/make_images.py` wymaga dokładnie jednego
+  znacznika i weryfikuje zapisany patch. Obrazy img+iso buduje
+  jedna recepta (grouped target `&:`).
+- **Weryfikacja jak runner:** czysta kopia repo bez `private/`
+  i `build/`, `check_help` + `check_full` i pełna sekwencja
+  testów z `.gitlab-ci.yml` lokalnie — wynik w raporcie
+  commita; pipeline po pushu Armaniego ma potwierdzić to samo
+  na GitLabie.
+
+## ROBIN 7.1: wszystkie zabezpieczenia wbudowane w kernel i biblioteki cross-jezykowe — 2026-12-20
+
+- **Wszystkie zabezpieczenia wbudowane w kernel**
+  (`kernel/security.c`, `libsecurity`, komendy
+  `security status|test|integrity|mitigations|random|log`):
+  kompilator z stack canary (guard losowany przy starcie
+  w boot asm: TSC x86_64, timer ARM/ARM64), zerowaniem
+  zmiennych automatycznych, `-fno-delete-null-pointer-checks`,
+  `-fwrapv`, format-security; x86_64 **retpoline + CET
+  endbr64** (kernel i runtime ring 3), ARM64
+  **branch-protection PAC/BTI**.
+- **Pamiec i proces x86_64:** jednolite tablice stron kernela
+  **W^X/NX** (kod RO+X, rodata RO+NX, dane/stos/MMIO RW+NX,
+  supervisor, weryfikacja `usermode_wx_verify`; usuniete
+  dublowane tablice security, ktore proces ring 3 gubil po
+  powrocie), `CR0.WP`, SMEP/SMAP/**UMIP**; proces ring 3:
+  osobne PML4, **guard page** pod stosem, **ASLR stosu**,
+  **filtr syscalli** (allowlista read/write/exit, limity
+  wywolan/bajtow, audyt odmow i liczniki), ELF bez RWX,
+  `PT_INTERP` i wykonywalnego `PT_GNU_STACK`, entry tylko
+  w segmencie X, **zerowanie stron procesu** przy zwalnianiu.
+- **Mitigacje CPU i CSPRNG:** **IBRS/STIBP/SSBD** przez
+  `IA32_SPEC_CTRL` i **IBPB** przy procesie ring 3, gdy CPU
+  je zglasza (`security mitigations`; domyslne QEMU qemu64
+  ich nie ma i status mowi to wprost); **CSPRNG kernela**
+  DRBG SHA-256 (ratchet+reseed, entropia RDRAND/RDSEED/TSC
+  albo timer ARM/ARM64 + RTC) uzywany przez `security random`,
+  crosslib `random_hex`, SSH i seedy kluczy agentow.
+  **Integralnosc obrazu:** SHA-256 `.text+.rodata` ze startu
+  weryfikowany w czasie stalym (`security integrity`);
+  prymitywy `security_consttime_eq`/`security_secure_zero`.
+  Uczciwie: KASLR brak, CET shadow stack tylko przy wsparciu
+  CPU, MMU W^X ARM/ARM64 brak.
+- **Biblioteki cross-jezykowe** (`kernel/crosslib.c`,
+  `libcross`, programy `crosslib`/`xlib` z `-help`/`man`,
+  klasyfikacja userspace, zaleznosci w `appclass deps`):
+  jedno ABI `sha256/md5/sha1/base64_encode/base64_decode/
+  crc32/json_get/json_valid/xml_text/kv_set/kv_get/sqrt1000/
+  random_hex/version/upper` dla **C** (`crosslib_call`),
+  **Pythona** (`armanios.sha256`, `armanios.crosslib`),
+  **Rusta** (`armanios::sha256`), **Kotlina/Ruby/Javy**
+  (`ArmaniOS.sha256`), **JavaScript** (`armanios.sha256`),
+  **Node.js** (`require("armanios").sha256`) i **HTML**
+  (`{{crosslib:sha256:abc}}` w Brave). Komendy
+  `crosslib list|langs|show|call|bindings <jezyk>|test`;
+  probki kazdego jezyka drukuja `sha256=ba7816bf...` z ABI;
+  dziedzina agentow `armanios.crosslib` (call/test: uprawnienie
+  `kod`). Most FFI rozwiazuje literaly przy transpilacji
+  jezykow userspace (logika dalej w ring 3); bez dynamicznego
+  linkowania `.so` i pelnych upstream runtime.
+- **Rejestry i testy:** 253 programy `/bin`, 267 stron man,
+  rejestr klasyfikacji 267 (kernel 54, userspace 148,
+  hybryda 65), 28 bibliotek; nowe `make test-security`
+  i `make test-crosslib` w QEMU oraz w CI GitLaba.
+  README przepisane jako calosc na 7.1.
+
+## Release ROBIN 7.0.0: README od nowa i czyste ISO — 2026-12-20
+
+- **Nowe wydanie v7.0.0** zastępuje poprzednie publiczne
+  wydanie v6.5.0 (poprzedni release do usunięcia po utworzeniu
+  nowego). Obejmuje etapy 6.6–7.0: mapa pamięci, alokator
+  stron, IDT wyjątków, ring 3, syscall `int 0x80` i loader
+  ELF64 (6.6), silnik przeglądarki HTML/CSS/JavaScript
+  w runtime userspace ring 3 podłączony do Brave (6.7),
+  klasyfikacja aplikacji kernel/userspace/hybryda z runtime
+  aplikacji, klasyfikacja podczas instalacji i języki
+  Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML (6.8),
+  pełny rejestr 75 kodeków VLC/GOM i playlisty M3U (6.9)
+  oraz pełna funkcjonalność wszystkich sklasyfikowanych
+  programów, DEFLATE/inflate, dekodery PNG/GIF/BMP,
+  WAV PCM/G.711 przez AC97, archiwa tar/tar.gz/zip
+  i HTTP/HTTPS gzip (7.0).
+- **Czyste ISO bez prywatnego głosu:**
+  `ArmaniOS_ROBIN_v7.0.0.iso` zbudowane wyłącznie z kodu
+  z repozytorium po czasowym odsunięciu
+  `private/startup_voice.h` (asset przywrócony lokalnie
+  po buildzie, nadal poza git); suma SHA256 w pliku
+  `ArmaniOS_ROBIN_v7.0.0.iso.sha256` i notatkach wydania
+  `release-notes-v7.0.0.md`. ISO bootuje przez BIOS
+  (El Torito) i UEFI; boot zweryfikowany w QEMU.
+- **README przepisane jako całość** systemu na wydanie
+  7.0.0 (sekcja wydania, zasady, architektury, HOOD/głos/
+  sowa, userspace ring 3/ELF, silnik przeglądarki,
+  klasyfikacja i języki, pulpit/GUI/Brave/Disk Director,
+  armash, JRK/ChaCha20, getit/apt, agenci AI z kluczami SSH,
+  sieć/HTTPS/Tor, SELinux, sprzęt/AMD64, instalator/Rufus,
+  multimedia i uczciwe braki).
+
 ## ROBIN 7.0: pelna funkcjonalnosc sklasyfikowanych programow — 2026-12-20
 
 - **Klasyfikacja kompletna 251/251:** rejestr `appclass`
