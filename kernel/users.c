@@ -188,7 +188,7 @@ static const char *bin_programs[] = {
     "su", "sudo", "passwd", "export", "useradd", "userdel",
     "persist", "trwalosc",
     "getit", "apt", "dpkg", "chmod", "hood", "lscpu", "lspci", "lsusb", "lsmod", "dmesg",
-    "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib", "agentos", "agentctl",
+    "date", "uptime", "vm", "sandbox", "agents", "agent", "agentlib", "agentos", "agentctl", "platform", "platforms",
     "security", "update", "selinux", "sestatus", "getenforce", "setenforce",
     "chcon", "restorecon", "getsebool", "setsebool", "semanage",
     "ausearch", "matchpathcon", "amd-info", "amd-gpu", "amd64", "desktop", "gui", "wallpaper", "tapeta", "monitor", "top",

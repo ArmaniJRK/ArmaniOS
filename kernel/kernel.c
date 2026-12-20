@@ -7,6 +7,7 @@
 #include "drivers.h"
 #include "agents.h"
 #include "agentos.h"
+#include "platform.h"
 #include "security.h"
 #include "desktop.h"
 #include "users.h"
@@ -254,6 +255,7 @@ int shell_execute_raw(const char *line) {
     if (tasks_handle(line)) return 1;
     if (desktop_handle(line)) return 1;
     if (security_handle(line)) return 1;
+    if (platform_handle(line)) return 1;
     if (agentos_handle(line)) return 1;
     if (agents_handle(line)) return 1;
     if (drivers_handle(line)) return 1;

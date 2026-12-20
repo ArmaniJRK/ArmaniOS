@@ -1,0 +1,14 @@
+#!/bin/sh
+# ArmaniOS: aplikacje webowe z pulpitu (Gemini, Grok, Muse,
+# ChatGPT, Proton Mail) otwieramy w przegladarce wydania Linux:
+# Brave na amd64/arm64, Chromium na armhf/riscv64 (Brave nie
+# wydaje tych platform), awaryjnie domyslna przegladarka xdg.
+# Uzycie: armani-webapp <adres>
+set -eu
+URL="${1:?Uzycie: armani-webapp <adres>}"
+for browser in brave-browser brave chromium chromium-browser; do
+    if command -v "$browser" >/dev/null 2>&1; then
+        exec "$browser" "$URL"
+    fi
+done
+exec xdg-open "$URL"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sieć
+Comment=Odpowiednik aplikacji Siec w wydaniu Linux: edytor polaczen NetworkManager
+Exec=nm-connection-editor
+Icon=network-wired
+Terminal=false
+Categories=Network;Settings;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Archiwa
+Comment=Archiwa w wydaniu Linux: Xarchiver (zip, tar, 7z i inne)
+Exec=xarchiver %F
+Icon=archive-manager
+Terminal=false
+Categories=Utility;Archiving;

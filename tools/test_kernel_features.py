@@ -181,8 +181,8 @@ COMMANDS = {
         ("man gom", ["wszystkie kodeki audio", "playlist list"]),
     ],
     "full": [
-        ("appclass full", ["sklasyfikowane programy=275",
-                           "/bin sklasyfikowane 261/261",
+        ("appclass full", ["sklasyfikowane programy=277",
+                           "/bin sklasyfikowane 263/263",
                            "appclass full: PASS"]),
         ("appclass deps brave", ["biblioteki wymagane:",
                                  "libbrowser", "getit:html5",
@@ -417,6 +417,27 @@ COMMANDS = {
         ("man agentos", ["Q-learning/TD", "szachy agent-agent"]),
         ("agentctl -help", ["alias agentos"]),
         ("agents log", ["agentos tick", "szachy"]),
+    ],
+    "platforms": [
+        ("platform list", ["Platformy ArmaniOS", "platforma amd64",
+                           "platforma arm64", "platforma armhf",
+                           "platforma riscv64", "linux/build-iso.sh"]),
+        ("platform show arm64", ["platforma arm64", "Brave",
+                                 "ISO live UEFI", "LXDE"]),
+        ("platform show aarch64", ["platforma arm64"]),
+        ("platform show arm", ["platforma armhf", "Chromium",
+                               "Raspberry Pi"]),
+        ("platform show riscv64", ["platforma riscv64",
+                                   "brak portu kernela ROBIN",
+                                   "Chromium"]),
+        ("platform current", ["biezaca architektura kernela ROBIN: x86_64",
+                              "platforma amd64"]),
+        ("platform test", ["platform test: PASS"]),
+        ("platform show sparc", ["nieznana platforma"]),
+        ("appclass show platform", ["platform -> userspace"]),
+        ("platform -help", ["rejestr platform ArmaniOS", "arm64"]),
+        ("man platform", ["riscv64", "Chromium armhf/riscv64"]),
+        ("platforms -help", ["alias platform"]),
     ],
     "gui": [
         ("gui theme", ["motyw okien zolty/zielony"]),
@@ -761,7 +782,7 @@ def main():
                                  "usermode", "browser",
                                  "appclass", "languages", "media", "full", "security",
                                  "crosslib", "gcloud", "gui", "gitrepo",
-                                 "agents-access", "agentos"])
+                                 "agents-access", "agentos", "platforms"])
     parser.add_argument("--timeout", type=int, default=60,
                         help="timeout bootu/komendy w sekundach")
     parser.add_argument("--selftest", action="store_true",

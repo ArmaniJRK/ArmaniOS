@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=LXTerminal
+Exec=lxterminal
+Icon=lxterminal
+Terminal=false
+Categories=System;TerminalEmulator;

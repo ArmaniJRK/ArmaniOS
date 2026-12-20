@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Remmina
+Comment=Remmina: zdalny pulpit RDP/VNC
+Exec=remmina
+Icon=remmina
+Terminal=false
+Categories=Network;RemoteAccess;

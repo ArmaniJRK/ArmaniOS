@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GOM Audio
+Comment=Odpowiednik GOM Audio w wydaniu Linux: odtwarzacz Audacious
+Exec=audacious %U
+Icon=multimedia-audio-player
+Terminal=false
+Categories=AudioVideo;Player;

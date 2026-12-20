@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VLC
+Comment=Odtwarzacz muzyki i wideo
+Exec=vlc %U
+Icon=vlc
+Terminal=false
+Categories=AudioVideo;Player;

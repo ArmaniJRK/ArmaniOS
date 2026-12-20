@@ -64,6 +64,8 @@ static const struct app_entry registry[]={
  {"agents",2,"GUI/logika userspace, zarzadzanie tylko root"},
  {"agentos",2,"zarzadzanie agentami hybryda, tryb tylko root"},
  {"agentctl",2,"alias agentos, tryb tylko root"},
+ {"platform",1,"rejestr platform userspace"},
+ {"platforms",1,"alias platform userspace"},
  {"agent",2,"agent userspace, uprawnienia kernela"},
  {"sound",2,"mikser userspace, AC97/HDA kernel"},
  {"alsamixer",2,"mikser userspace, sterownik kernel"},

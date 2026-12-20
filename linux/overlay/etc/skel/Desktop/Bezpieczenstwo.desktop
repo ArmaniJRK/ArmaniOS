@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bezpieczeństwo
+Comment=Odpowiednik aplikacji Bezpieczenstwo w wydaniu Linux: Gufw, graficzna zapora ufw
+Exec=gufw
+Icon=security-high
+Terminal=false
+Categories=System;Security;

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Zasoby ArmaniOS
+Comment=Widget zasobow systemu po prawej stronie pulpitu (Conky)
+Exec=conky -c /home/armani/.config/conky/conky.conf
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+X-GNOME-Autostart-enabled=true

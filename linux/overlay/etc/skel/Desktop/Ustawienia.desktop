@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ustawienia
+Comment=Ustawienia pulpitu LXDE
+Exec=lxappearance
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;

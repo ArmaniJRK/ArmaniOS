@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Dźwięk
+Comment=Dzwiek w wydaniu Linux: pavucontrol, mikser PipeWire/PulseAudio
+Exec=pavucontrol
+Icon=multimedia-volume-control
+Terminal=false
+Categories=AudioVideo;Settings;

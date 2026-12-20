@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Snake
+Comment=Gra Snake w terminalu (nsnake z Debiana)
+Exec=lxterminal -e /usr/games/nsnake
+Icon=applications-games
+Terminal=false
+Categories=Game;

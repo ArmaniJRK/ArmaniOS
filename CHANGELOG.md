@@ -2,6 +2,133 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ArmaniOS amd64: screen pulpitu LXDE z ikonami aplikacji — 2026-12-20
+
+- **Screen `docs/iso-amd64-lxde.png` wymieniony** na zrzut
+  z bootu ISO w QEMU po pelnym zaladowaniu sesji LXDE:
+  widac 36 ikon aplikacji (32 z pulpitu ROBIN + Aptitude,
+  Edytor tekstu, Zdjecia i Zasoby), tapete bialego wegorza
+  i widget zasobow Conky. Wczesniejszy zrzut zrobiono, zanim
+  pcmanfm narysowal ikony pod obciazeniem TCG.
+
+## ArmaniOS amd64: widget zasobow, aplikacje GUI z repo i stosy bibliotek — 2026-12-20
+
+- **Widget zasobow po prawej stronie pulpitu LXDE (Conky):**
+  zegar z data, wykresy i paski CPU/RAM, dysk, siec
+  (pobieranie/wysylanie) i najciezsze procesy; autostart
+  z sesja (`etc/skel/.config/autostart/armanios-zasoby.desktop`,
+  konfiguracja `etc/skel/.config/conky/conky.conf`), ikona
+  Zasoby na pulpicie do ponownego uruchomienia.
+- **Wszystkie aplikacje GUI z pulpitu ROBIN na pulpicie LXDE:**
+  36 ikon `.desktop` (Terminal, Dyski, Siec, Agenci, Brave,
+  VLC, GIMP, GOM Audio, Remmina, PuTTY, Midnight Commander,
+  Szachy, Snake, Zegar, Rufus, Gemini/Grok/Muse/ChatGPT/
+  Proton Mail przez `armani-webapp` i pozostale), kazda
+  uruchamia prawdziwy program Debiana; odpowiedniki nazwane
+  uczciwie w polu Comment. Logo ladowania i tapeta bialego
+  wegorza bez zmian.
+- **Stosy i biblioteki GUI pobrane z Debiana:** Conky, FFmpeg
+  + GStreamer (plugins-base/good/libav), mpv, ImageMagick,
+  File Roller, p7zip, GParted, Baobab, GVFS/Tumbler/
+  ffmpegthumbnailer, Mesa/Vulkan, CUPS + system-config-printer,
+  Simple Scan, Blueman/BlueZ, fonty Noto; naprawiony TMPDIR
+  chroota (`env -u TMPDIR`), przez ktory ssl-cert/cups nie
+  konfigurowaly sie przy budowie ISO.
+- **Testy przed ISO i commitem:** `check_help.py` OK
+  (263 programy, 277 man), `check_full.py` OK (263/263),
+  build kernela bez ostrzezen, walidacja ikon `.desktop`,
+  ISO amd64 przebudowane (1,3 GB, SHA256 w pliku .sha256)
+  i bootowane w QEMU: LXDE autologin, `lxsession`/`pcmanfm`/
+  `conky` dzialaja, 36 ikon w ~/Desktop, `systemctl
+  is-system-running` = `running`, Brave startuje (proces
+  zweryfikowany przez SSH; okno nie zdazylo sie pokazac
+  na screenie pod TCG), screen pulpitu z widgetem zasobow
+  w `docs/iso-amd64-lxde.png`. Uczciwie: instalacja Calamares
+  na prawdziwym laptopie nadal wymaga potwierdzenia
+  na sprzecie, obraz bez podpisu Secure Boot.
+
+## ArmaniOS amd64: tapeta z bialym wegorzem i aplikacje na pulpicie LXDE — 2026-12-20
+
+- **Tapeta pulpitu:** bialy wegorz na ciemnozielonym tle
+  (`linux/overlay/usr/share/backgrounds/armanios/bialy-wegorz.jpg`,
+  1920x1080) ustawiona w PCManFM/LXDE
+  (`etc/skel/.config/pcmanfm/LXDE/desktop-items-0.conf`),
+  XFCE (`xfce4-desktop.xml`) i ekranie logowania LightDM.
+- **Aplikacje na pulpicie LXDE:** Brave, VLC, GIMP, Terminal,
+  Pliki, Edytor tekstu, Zdjecia, Aptitude, Ustawienia,
+  Agenci ArmaniOS i instalator Calamares (11 ikon `.desktop`
+  w `etc/skel/Desktop/`).
+- **Budowa ISO:** `linux/build-iso.sh` kopiuje caly `etc/skel`
+  (pulpit + konfiguracja LXDE/XFCE) do konta `armani`, nie
+  tylko `Desktop` — inaczej pcmanfm startowal z czarnym tlem
+  i bez ikon; poprawiony tez `chmod 755,g-s` na `chmod 755`
+  (host odrzucal stary zapis i budowa padala).
+- **Testy przed ISO i commitem:** `check_help.py` OK
+  (263 programy, 277 man), `check_full.py` OK (263/263),
+  build kernela bez ostrzezen, `DRY_RUN` planu ISO, walidacja
+  ikon `.desktop`. ISO amd64 przebudowane i bootowane w QEMU
+  do LXDE: `lxsession`/`pcmanfm` dzialaja,
+  `systemctl is-system-running` = `running`, screen pulpitu
+  z tapeta i ikonami w `docs/iso-amd64-lxde.png`. Uczciwie:
+  instalacja Calamares na prawdziwym laptopie nadal wymaga
+  potwierdzenia na sprzecie, obraz bez podpisu Secure Boot.
+
+## ArmaniOS amd64: naprawa LXDE w ISO (dbus/sesja, bez podbicia kernela ROBIN) — 2026-12-20
+
+- **Przyczyna padającego LXDE znaleziona i naprawiona:** host
+  budujący ma `umask 0007` i katalog domowy setgid, więc
+  debootstrap i `cp -a` overlay tworzyły `/etc`, `/usr`, `/var`
+  jako `2770 root:nogroup`. W obrazie live dbus (użytkownik
+  `messagebus`), LightDM i sesja użytkownika nie miały dostępu
+  do systemu plików: `dbus.service` padał, NetworkManager
+  i wpa_supplicant za nim, a system kończył się na tty1.
+- **Naprawa w `linux/build-iso.sh`:** cała budowa na
+  `umask 022`, normalizacja uprawnień katalogów głównych
+  rootfs i wszystkiego z overlay (katalogi 755, pliki 644,
+  `armani-agents` 755; prywatne ścieżki pakietów bez zmian),
+  jawny `default.target=graphical.target` i symlink
+  `display-manager.service` w `graphical.target.wants`,
+  `TMPDIR` w katalogu budowy (mały tmpfs `/tmp` hosta urywał
+  `grub-mkrescue`).
+- **LXDE ma być i jest:** LightDM loguje konto `armani`
+  automatycznie prosto do sesji LXDE
+  (`autologin-user`/`autologin-session` w overlay; XFCE nadal
+  do wyboru). ISO amd64 przebudowane i bootowane w QEMU:
+  dbus działa, `systemctl is-system-running` zwraca `running`,
+  działają `lightdm`, Xorg, `lxsession`, `openbox`, `lxpanel`;
+  screen pulpitu w `docs/iso-amd64-lxde.png`. Uczciwie:
+  instalacja Calamares na prawdziwym laptopie nadal wymaga
+  potwierdzenia na sprzęcie, obraz bez podpisu Secure Boot.
+
+## ROBIN 7.8: wsparcie innych platform ARM/arm64/armhf/riscv64 — 2026-12-20
+
+- **Rejestr platform w kernelu** (`platform`/`platforms`
+  `list|show <arch>|current|test`, `kernel/platform.c`,
+  klasyfikacja userspace, `-help`/`man` — 263 programy `/bin`,
+  277 stron man): jedno źródło prawdy o wsparciu amd64
+  (x86_64), arm64 (aarch64), armhf (ARMv7), riscv64 i i386 —
+  kernel ROBIN, instalowalne wydanie Linux, przeglądarka
+  i boot każdej platformy, aliasy nazw. Nowy test
+  `make test-platforms` (też w CI GitLaba).
+- **Wieloplatformowe instalowalne wydanie Linux**
+  (`linux/build-iso.sh <amd64|arm64|armhf|riscv64>`, wspólny
+  overlay przeniesiony do `linux/overlay/`,
+  `amd64/build-iso.sh` jako wrapper zgodności): Debian 13,
+  LXDE+XFCE, aptitude, VLC, GIMP, Calamares i agenci na każdej
+  platformie; kernel i GRUB dobierane per architektura
+  (amd64 BIOS+UEFI, pozostałe UEFI/U-Boot), mikrokod tylko
+  amd64, budowa obcej architektury przez debootstrap
+  --foreign + qemu-user-static, `DRY_RUN=1` wypisuje plan.
+- **Przeglądarka per platforma:** Brave z oficjalnego repo na
+  amd64 i arm64; na armhf i riscv64 Chromium z Debiana, bo
+  Brave nie wydaje tych platform.
+- Instrukcja `docs/INSTALACJA-PLATFORMY.md` (macierz platform,
+  budowa, instalacja), README zaktualizowane jako całość
+  systemu do 7.8. Uczciwie: kernel ROBIN nie ma portu riscv64
+  ani i386 (i386 tylko HOOD BIOS), obrazy armhf/riscv64 nie
+  były testowane na fizycznym SBC, Raspberry Pi wymaga
+  firmware producenta.
+
 ## ArmaniOS amd64: LXDE i aptitude (bez podbicia kernela ROBIN) — 2026-12-20
 
 - **LXDE w ISO amd64 jako domyślny lekki pulpit** na stary laptop

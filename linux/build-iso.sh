@@ -1,0 +1,297 @@
+#!/bin/sh
+# ArmaniOS: instalowalne ISO oparte o Debian 13 (trixie) dla platform:
+#   amd64   - laptop/VM x86_64, BIOS+UEFI, Brave z oficjalnego repo
+#   arm64   - laptopy ARM/VM/SBC z UEFI, Brave z oficjalnego repo arm64
+#   armhf   - lekkie SBC ARMv7 (UEFI/U-Boot), Chromium z Debiana
+#   riscv64 - eksperymentalne, UEFI/U-Boot, Chromium z Debiana
+# Kazda platforma: LXDE (domyslny) + XFCE, aptitude, VLC, GIMP,
+# Calamares, agenci ArmaniOS jako glowni administratorzy (systemd).
+# Uzycie: linux/build-iso.sh [amd64|arm64|armhf|riscv64]
+# DRY_RUN=1 wypisuje plan budowy bez wykonywania.
+# Budowa obcej architektury wymaga qemu-user-static + binfmt
+# (debootstrap --foreign i drugi etap w chroocie przez qemu).
+set -eu
+# KRYTYCZNE: host budujacy moze miec umask 0007 i katalog domowy
+# setgid (2770 root:nogroup). Bez umask 022 debootstrap i cp -a
+# overlay tworza /etc, /usr, /var jako 2770, przez co w obrazie
+# live dbus (messagebus), LightDM i sesja uzytkownika nie maja
+# dostepu do systemu plikow: dbus.service pada, LXDE nie wstaje,
+# zostaje tylko tty1. Cala budowa idzie wiec na umask 022,
+# a uprawnienia rootfs normalizujemy jeszcze przed squashfs.
+umask 022
+ARCH="${1:-${ARCH:-amd64}}"
+case "$ARCH" in
+    x86_64) ARCH=amd64 ;;
+    aarch64) ARCH=arm64 ;;
+    arm|armv7l) ARCH=armhf ;;
+    riscv|rv64) ARCH=riscv64 ;;
+esac
+SUITE=trixie
+MIRROR="${MIRROR:-http://deb.debian.org/debian}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="${WORK:-$HOME/armanios-$ARCH-build}"
+ROOTFS="$WORK/rootfs"
+ISO="$WORK/iso"
+OUT="${OUT:-$HOME/workspace/your_files/ArmaniOS_$ARCH.iso}"
+
+case "$ARCH" in
+    amd64)
+        KERNEL_PKG=linux-image-amd64
+        GRUB_PKGS="grub-efi-amd64 grub-pc-bin"
+        FIRMWARE="firmware-linux-free firmware-iwlwifi firmware-realtek firmware-misc-nonfree intel-microcode amd64-microcode"
+        BROWSER=brave
+        QEMU_USER=""
+        ;;
+    arm64)
+        KERNEL_PKG=linux-image-arm64
+        GRUB_PKGS="grub-efi-arm64"
+        FIRMWARE="firmware-linux-free firmware-iwlwifi firmware-realtek firmware-misc-nonfree"
+        BROWSER=brave
+        QEMU_USER=qemu-aarch64-static
+        ;;
+    armhf)
+        KERNEL_PKG=linux-image-armmp-lpae
+        GRUB_PKGS="grub-efi-arm"
+        FIRMWARE="firmware-linux-free firmware-realtek firmware-misc-nonfree"
+        BROWSER=chromium
+        QEMU_USER=qemu-arm-static
+        ;;
+    riscv64)
+        KERNEL_PKG=linux-image-riscv64
+        GRUB_PKGS="grub-efi-riscv64"
+        FIRMWARE="firmware-linux-free firmware-misc-nonfree"
+        BROWSER=chromium
+        QEMU_USER=qemu-riscv64-static
+        ;;
+    *)
+        echo "Nieznana platforma: $ARCH (amd64|arm64|armhf|riscv64)" >&2
+        exit 2
+        ;;
+esac
+
+if [ "${DRY_RUN:-0}" = "1" ]; then
+    echo "ArmaniOS $ARCH: Debian $SUITE, kernel $KERNEL_PKG"
+    echo "  bootloader: $GRUB_PKGS (UEFI$([ "$ARCH" = amd64 ] && echo ' + BIOS'))"
+    echo "  przegladarka: $BROWSER; pulpit LXDE+XFCE; aptitude; VLC; GIMP; Calamares"
+    echo "  firmware: $FIRMWARE"
+    echo "  qemu-user: ${QEMU_USER:-brak (architektura hosta)}"
+    echo "  wynik: $OUT"
+    exit 0
+fi
+
+mkdir -p "$WORK" "$(dirname "$OUT")" "$WORK/tmp"
+# grub-mkrescue kopiuje ISO przez TMPDIR; /tmp hosta bywa malym tmpfs
+TMPDIR="$WORK/tmp"; export TMPDIR
+chmod g-s "$WORK" 2>/dev/null || true
+HOST_ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+if [ ! -f "$ROOTFS/.debootstrap-done" ]; then
+    if [ "$ARCH" = "$HOST_ARCH" ]; then
+        debootstrap --arch="$ARCH" \
+            --components=main,contrib,non-free,non-free-firmware \
+            "$SUITE" "$ROOTFS" "$MIRROR"
+    else
+        command -v "$QEMU_USER" >/dev/null 2>&1 || {
+            echo "Brak $QEMU_USER: zainstaluj qemu-user-static i binfmt-support" >&2
+            exit 1
+        }
+        debootstrap --foreign --arch="$ARCH" \
+            --components=main,contrib,non-free,non-free-firmware \
+            "$SUITE" "$ROOTFS" "$MIRROR"
+        cp "$(command -v "$QEMU_USER")" "$ROOTFS/usr/bin/"
+        chroot "$ROOTFS" /debootstrap/debootstrap --second-stage
+    fi
+    touch "$ROOTFS/.debootstrap-done"
+fi
+
+cat > "$ROOTFS/etc/apt/sources.list" <<EOF
+deb $MIRROR $SUITE main contrib non-free non-free-firmware
+deb $MIRROR $SUITE-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security $SUITE-security main contrib non-free non-free-firmware
+EOF
+echo "armanios" > "$ROOTFS/etc/hostname"
+cat > "$ROOTFS/etc/hosts" <<'EOF'
+127.0.0.1 localhost armanios
+::1 localhost ip6-localhost ip6-loopback
+EOF
+
+if [ "$BROWSER" = brave ]; then
+    # Oficjalne repozytorium Brave (amd64 i arm64; wtyczki Chromium)
+    curl -fsSLo "$ROOTFS/usr/share/keyrings/brave-browser-archive-keyring.gpg" \
+        https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+    echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" \
+        > "$ROOTFS/etc/apt/sources.list.d/brave-browser-release.list"
+    # Pakiety Brave pobieramy na hoscie (chroot moze nie miec CA/proxy),
+    # repozytorium zostaje w systemie do aktualizacji po instalacji.
+    BRAVE_INDEX="$(curl -fsSL "https://brave-browser-apt-release.s3.brave.com/dists/stable/main/binary-$ARCH/Packages")"
+    BRAVE_DEB="$(printf '%s\n' "$BRAVE_INDEX" | awk '/^Filename:/{print $2; exit}')"
+    curl -fsSLo "$ROOTFS/tmp/brave-browser.deb" \
+        "https://brave-browser-apt-release.s3.brave.com/$BRAVE_DEB"
+    BRAVE_KEYRING="$(printf '%s\n' "$BRAVE_INDEX" | awk '/^Package: brave-keyring/{f=1} f && /^Filename:/{print $2; exit}')"
+    curl -fsSLo "$ROOTFS/tmp/brave-keyring.deb" \
+        "https://brave-browser-apt-release.s3.brave.com/$BRAVE_KEYRING"
+fi
+
+mount -t proc proc "$ROOTFS/proc" 2>/dev/null || true
+mount -t sysfs sys "$ROOTFS/sys" 2>/dev/null || true
+mount --bind /dev "$ROOTFS/dev" 2>/dev/null || true
+mount --bind /dev/pts "$ROOTFS/dev/pts" 2>/dev/null || true
+cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf" || true
+# Proxy budujacego hosta (jesli jest) tylko na czas budowy, usuwany przed squashfs
+for f in /etc/apt/apt.conf.d/*proxy*; do
+    [ -f "$f" ] && cp "$f" "$ROOTFS/etc/apt/apt.conf.d/99build-proxy"
+done
+grep -q hatch-egress-proxy /etc/hosts 2>/dev/null && \
+    grep hatch-egress-proxy /etc/hosts >> "$ROOTFS/etc/hosts" || true
+
+# Zmienne platformy dla chroota (heredoc bez cytowania: $ rozwijane tu)
+# TMPDIR hosta ($WORK/tmp) nie istnieje w chroocie: postinst
+# ssl-cert (mktemp) padal na nim i cala budowa konczyla sie
+# bledem dpkg przy cups - kasujemy TMPDIR dla chroota.
+chroot "$ROOTFS" /usr/bin/env -u TMPDIR -u http_proxy -u https_proxy -u HTTP_PROXY \
+    -u HTTPS_PROXY -u all_proxy -u ALL_PROXY /bin/sh -e <<CHROOT
+export DEBIAN_FRONTEND=noninteractive
+apt-get update || true
+apt-get install -y --no-install-recommends ca-certificates
+apt-get update || true
+apt-get install -y --no-install-recommends \
+    $KERNEL_PKG live-boot systemd-sysv dbus sudo locales \
+    network-manager wpasupplicant $FIRMWARE \
+    xserver-xorg-core xserver-xorg-video-all xserver-xorg-input-all \
+    lightdm lightdm-gtk-greeter lxde lxterminal pcmanfm \
+    xfce4 xfce4-terminal thunar mousepad aptitude \
+    ristretto pavucontrol pipewire wireplumber pipewire-pulse \
+    vlc gimp \
+    mc putty remmina remmina-plugin-rdp remmina-plugin-vnc \
+    xarchiver gnome-disk-utility lxtask network-manager-gnome \
+    gnome-clocks xboard gnuchess nsnake geany micro gufw \
+    hardinfo synaptic audacious gnome-multi-writer alsa-utils \
+    conky-all ffmpeg mpv imagemagick file-roller gparted baobab \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-libav mesa-utils vulkan-tools gvfs-backends \
+    tumbler ffmpegthumbnailer fonts-noto-core p7zip-full \
+    cups system-config-printer simple-scan blueman bluez \
+    calamares $GRUB_PKGS os-prober efibootmgr \
+    python3 git openssh-server curl wget ca-certificates \
+    fonts-dejavu fonts-liberation htop nano \
+    squashfs-tools xorriso grub-common
+if [ "$BROWSER" = brave ]; then
+    apt-get install -y --no-install-recommends /tmp/brave-keyring.deb /tmp/brave-browser.deb
+    rm -f /tmp/brave-browser.deb /tmp/brave-keyring.deb
+else
+    # Brave nie wydaje tej platformy: Chromium z Debiana
+    apt-get install -y --no-install-recommends chromium
+fi
+echo "pl_PL.UTF-8 UTF-8" >> /etc/locale.gen
+echo "en_US.UTF-8 UTF-8" >> /etc/locale.gen
+locale-gen
+echo "LANG=pl_PL.UTF-8" > /etc/default/locale
+ln -sf /usr/share/zoneinfo/Europe/Warsaw /etc/localtime
+# Konto Armaniego (haslo: armani - zmien po instalacji) i konto agentow
+id armani >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,audio,video,netdev,plugdev armani
+echo "armani:armani" | chpasswd
+id agents >/dev/null 2>&1 || useradd -r -m -d /var/lib/armani-agents -s /bin/bash agents
+echo "agents ALL=(ALL) NOPASSWD: /usr/bin/apt-get, /usr/bin/aptitude, /usr/bin/systemctl, /usr/local/bin/armani-agents" \
+    > /etc/sudoers.d/armani-agents
+chmod 440 /etc/sudoers.d/armani-agents
+systemctl enable NetworkManager lightdm ssh armani-agents || true
+# Domyslny cel graficzny: samo "enable lightdm" tworzy tylko alias
+# display-manager.service, a debootstrap nie ustawia default.target
+# w /etc - bez tego systemd moze wstac w multi-user (tty1, bez GUI).
+systemctl set-default graphical.target || true
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+CHROOT
+
+# Overlay ArmaniOS: agenci, usluga systemd, skrot na pulpicie
+cp -a "$HERE/overlay/." "$ROOTFS/"
+# Normalizacja uprawnien (patrz umask na gorze): katalogi glowne
+# rootfs i wszystko z overlay ma byc czytelne dla kazdego, inaczej
+# dbus/LightDM/sesja LXDE padaja na braku dostepu do /etc i /usr.
+# Nie ruszamy celowo prywatnych sciezek pakietow (/root, /etc/shadow,
+# /etc/ssl/private, home uzytkownika) - ich tryby ustawiaja pakiety.
+chmod 755 "$ROOTFS"
+for d in etc usr var home opt srv mnt media boot; do
+    [ -d "$ROOTFS/$d" ] && chmod 755 "$ROOTFS/$d"
+done
+( cd "$HERE/overlay" && find . -type d -print ) | while read -r d; do
+    chmod 755 "$ROOTFS/$d"
+done
+( cd "$HERE/overlay" && find . -type f -print ) | while read -r f; do
+    chmod 644 "$ROOTFS/$f"
+done
+chmod 755 "$ROOTFS/usr/local/bin/armani-agents" "$ROOTFS/usr/local/bin/armani-webapp"
+mkdir -p "$ROOTFS/etc/systemd/system/multi-user.target.wants"
+ln -sf /etc/systemd/system/armani-agents.service \
+    "$ROOTFS/etc/systemd/system/multi-user.target.wants/armani-agents.service"
+# Jawny default.target=graphical.target w rootfs (nie polegamy na
+# symlinku z /usr/lib ani na systemctl w chroocie): inaczej live
+# bootuje tylko do tty1 i LightDM/LXDE nigdy nie startuje.
+ln -sf /usr/lib/systemd/system/graphical.target \
+    "$ROOTFS/etc/systemd/system/default.target"
+mkdir -p "$ROOTFS/etc/systemd/system/graphical.target.wants"
+ln -sf /usr/lib/systemd/system/lightdm.service \
+    "$ROOTFS/etc/systemd/system/graphical.target.wants/display-manager.service"
+# Czysty pulpit konta armani: bez starych ikon z poprzednich
+# budow rootfs (skel jest jedynym zrodlem ikon pulpitu).
+rm -rf "$ROOTFS/home/armani/Desktop"
+mkdir -p "$ROOTFS/home/armani/Desktop"
+# Caly skel (pulpit z aplikacjami + konfiguracja LXDE/XFCE z tapeta
+# bialego wegorza), nie tylko Desktop: inaczej pcmanfm startuje
+# z czarnym tlem i bez ikon aplikacji.
+cp -a "$ROOTFS/etc/skel/." "$ROOTFS/home/armani/" || true
+chmod 755 "$ROOTFS/home/armani/Desktop/"*.desktop 2>/dev/null || true
+chroot "$ROOTFS" chown -R armani:armani /home/armani
+chroot "$ROOTFS" chown -R agents:agents /var/lib/armani-agents || true
+
+rm -f "$ROOTFS/etc/apt/apt.conf.d/99build-proxy"
+# qemu-user tylko do budowy obcej architektury, nie do obrazu
+[ -n "$QEMU_USER" ] && rm -f "$ROOTFS/usr/bin/$QEMU_USER"
+umount "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" \
+    "$ROOTFS/mnt/out" "$ROOTFS/mnt/iso" 2>/dev/null || true
+
+# Squashfs live + kernel/initrd (narzedzia hosta, a jak ich brak -
+# te z rootfs Debiana: squashfs-tools/xorriso/grub sa w obrazie)
+if command -v mksquashfs >/dev/null 2>&1; then
+    MKSQUASHFS=mksquashfs
+else
+    MKSQUASHFS="$ROOTFS/usr/bin/mksquashfs"
+fi
+rm -rf "$ISO"
+mkdir -p "$ISO/live" "$ISO/boot/grub"
+"$MKSQUASHFS" "$ROOTFS" "$ISO/live/filesystem.squashfs" -comp zstd -Xcompression-level 3 -b 1M \
+    -wildcards -e 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' \
+    'var/cache/apt/archives/*'
+cp "$ROOTFS"/boot/vmlinuz-* "$ISO/live/vmlinuz"
+cp "$ROOTFS"/boot/initrd.img-* "$ISO/live/initrd.img"
+
+cat > "$ISO/boot/grub/grub.cfg" <<EOF
+set timeout=10
+set default=0
+menuentry "ArmaniOS $ARCH (live LXDE, agenci + przegladarka + VLC + GIMP)" {
+    linux /live/vmlinuz boot=live components quiet splash locales=pl_PL.UTF-8 keyboard-layouts=pl
+    initrd /live/initrd.img
+}
+menuentry "ArmaniOS $ARCH (live, tryb awaryjny nomodeset)" {
+    linux /live/vmlinuz boot=live components nomodeset locales=pl_PL.UTF-8 keyboard-layouts=pl
+    initrd /live/initrd.img
+}
+EOF
+
+VOLID="$(printf 'ARMANIOS_%s' "$ARCH" | tr 'a-z' 'A-Z')"
+if command -v grub-mkrescue >/dev/null 2>&1 && [ "$ARCH" = "$HOST_ARCH" ]; then
+    grub-mkrescue -o "$OUT" "$ISO" -- -volid "$VOLID"
+else
+    # grub-mkrescue z rootfs docelowej architektury w chroocie
+    # (dla obcej architektury przez qemu-user), ISO i wynik bind-mount.
+    [ -n "$QEMU_USER" ] && cp "$(command -v "$QEMU_USER")" "$ROOTFS/usr/bin/"
+    mkdir -p "$ROOTFS/mnt/iso" "$ROOTFS/mnt/out"
+    mount --bind "$ISO" "$ROOTFS/mnt/iso"
+    mount --bind "$(dirname "$OUT")" "$ROOTFS/mnt/out"
+    chroot "$ROOTFS" grub-mkrescue -o "/mnt/out/$(basename "$OUT")" \
+        /mnt/iso -- -volid "$VOLID"
+    umount "$ROOTFS/mnt/out" "$ROOTFS/mnt/iso"
+    [ -n "$QEMU_USER" ] && rm -f "$ROOTFS/usr/bin/$QEMU_USER"
+fi
+sha256sum "$OUT" > "$OUT.sha256"
+echo "Gotowe: $OUT"
+ls -lh "$OUT"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rufus
+Comment=Odpowiednik Rufusa w wydaniu Linux: GNOME Multi-Writer, zapis obrazow ISO na USB
+Exec=gnome-multi-writer
+Icon=media-removable
+Terminal=false
+Categories=System;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Szachy
+Comment=Szachy w wydaniu Linux: XBoard z silnikiem GNU Chess
+Exec=/usr/games/xboard -fcp /usr/games/gnuchess
+Icon=applications-games
+Terminal=false
+Categories=Game;BoardGame;

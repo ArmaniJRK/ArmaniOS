@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pliki
+Comment=Menedzer plikow PCManFM
+Exec=pcmanfm %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;

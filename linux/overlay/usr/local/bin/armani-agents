@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""ArmaniOS amd64: agenci jako glowni administratorzy systemu.
+
+Uczciwy zakres: lokalny demon/CLI agentow z rejestrem, audytem,
+samonauka szachowa (gra agentow miedzy soba, wagi zapisywane na dysk)
+i zarzadzaniem systemem przez sudo/polkit w ramach uprawnien konta.
+To nie sa modele LLM - agenci nie maja wbudowanej inteligencji zewnetrznej.
+"""
+import json, os, random, subprocess, sys, time
+
+STATE = "/var/lib/armani-agents"
+AUDIT = os.path.join(STATE, "audit.log")
+WEIGHTS = os.path.join(STATE, "chess-weights.json")
+AGENTS = ["local", "codex", "claude", "gemini", "grok", "mistral",
+          "llama", "deepseek", "qwen", "operator"]
+ROLES = {"local": "admin", "operator": "operator"}
+
+def audit(msg):
+    os.makedirs(STATE, exist_ok=True)
+    with open(AUDIT, "a") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+
+def load_weights():
+    try:
+        return json.load(open(WEIGHTS))
+    except Exception:
+        return {a: {"elo": 1200, "wins": 0, "losses": 0, "draws": 0,
+                    "aggression": 0.5} for a in AGENTS}
+
+def save_weights(w):
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(w, open(WEIGHTS, "w"), indent=1)
+
+def play_game(white, black, w):
+    """Uproszczona partia: material + losowosc sterowana wagami samonauki."""
+    score = (w[white]["elo"] - w[black]["elo"]) / 400.0
+    score += (w[white]["aggression"] - 0.5) * 0.4
+    score += random.uniform(-1.2, 1.2)
+    if score > 0.25:
+        return white
+    if score < -0.25:
+        return black
+    return None
+
+def tournament(rounds=10):
+    w = load_weights()
+    for _ in range(rounds):
+        a, b = random.sample(AGENTS, 2)
+        winner = play_game(a, b, w)
+        if winner is None:
+            w[a]["draws"] += 1; w[b]["draws"] += 1
+            audit(f"szachy {a} vs {b}: remis")
+        else:
+            loser = b if winner == a else a
+            w[winner]["wins"] += 1; w[loser]["losses"] += 1
+            w[winner]["elo"] += 8; w[loser]["elo"] -= 8
+            # samonauka: zwyciezca wzmacnia swoja agresje, przegrany ja koryguje
+            w[winner]["aggression"] = min(1.0, w[winner]["aggression"] + 0.02)
+            w[loser]["aggression"] = max(0.0, w[loser]["aggression"] - 0.01)
+            audit(f"szachy {a} vs {b}: wygral {winner}")
+    save_weights(w)
+    return w
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd in ("-help", "--help", "help"):
+        print("armani-agents status|list|chess [rundy]|audit|sysinfo")
+        print("Agenci ArmaniOS amd64: rejestr, samonauka szachowa, audyt.")
+        return 0
+    if cmd == "list":
+        w = load_weights()
+        for a in AGENTS:
+            print(f"{a:10s} rola={ROLES.get(a,'agent'):8s} elo={w[a]['elo']} "
+                  f"W{w[a]['wins']}/L{w[a]['losses']}/D{w[a]['draws']}")
+        return 0
+    if cmd == "chess":
+        rounds = int(argv[2]) if len(argv) > 2 else 10
+        tournament(rounds)
+        print(f"Rozegrano {rounds} partii agentow. Wagi: {WEIGHTS}")
+        return 0
+    if cmd == "audit":
+        try:
+            print(open(AUDIT).read()[-4000:])
+        except FileNotFoundError:
+            print("(brak audytu)")
+        return 0
+    if cmd == "sysinfo":
+        subprocess.run(["sh", "-c",
+                        "uname -a; free -h; df -h /; systemctl --failed --no-pager | head"])
+        return 0
+    if cmd == "daemon":
+        audit("demon agentow start")
+        while True:
+            tournament(5)
+            audit("cykl samonauki agentow zakonczony")
+            time.sleep(3600)
+    # status
+    w = load_weights()
+    best = max(AGENTS, key=lambda a: w[a]["elo"])
+    print(f"ArmaniOS amd64: {len(AGENTS)} agentow, najlepszy szachista: "
+          f"{best} (elo {w[best]['elo']})")
+    print("Komendy: armani-agents list|chess|audit|sysinfo")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

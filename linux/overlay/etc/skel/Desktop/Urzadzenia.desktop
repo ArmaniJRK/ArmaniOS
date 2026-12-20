@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Urządzenia
+Comment=Odpowiednik aplikacji Urzadzenia w wydaniu Linux: HardInfo, informacje o sprzecie
+Exec=hardinfo2
+Icon=computer
+Terminal=false
+Categories=System;

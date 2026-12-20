@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=msedit
+Comment=Odpowiednik msedit w wydaniu Linux: edytor micro w terminalu
+Exec=lxterminal -e micro
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;

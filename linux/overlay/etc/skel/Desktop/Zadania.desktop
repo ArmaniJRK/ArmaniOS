@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Zadania
+Comment=Odpowiednik aplikacji Zadania w wydaniu Linux: LXTask, menedzer procesow LXDE
+Exec=lxtask
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

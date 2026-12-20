@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PuTTY
+Comment=PuTTY: klient SSH/Telnet
+Exec=putty
+Icon=putty
+Terminal=false
+Categories=Network;

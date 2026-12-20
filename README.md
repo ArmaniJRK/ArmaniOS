@@ -1,8 +1,10 @@
-# ArmaniOS — kernel ROBIN 7.7
+# ArmaniOS — kernel ROBIN 7.8
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **7.7**) obsługuje trzy architektury,
+**ROBIN** (aktualna wersja **7.8**) obsługuje trzy architektury
+(x86_64, ARM, ARM64), a instalowalne wydanie Linux cztery
+platformy (amd64, arm64, armhf, riscv64; rejestr: `platform list`),
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
 (alias `apt=getit`), własny system plików **JRK**, agentów AI jako
 administratorów, sieć TCP/IP z HTTPS, IPv6 i Torem, **SELinux
@@ -12,7 +14,7 @@ MAC targeted**, **userspace ring 3 z loaderem ELF64** (x86_64)
 aplikacji ring 3, **języki Rust, Kotlin, Ruby, JavaScript,
 Java, Node.js i HTML** w userspace, **75 kodeków
 multimedialnych i playlisty VLC/GOM**, **pełną
-funkcjonalność sklasyfikowanych programów** (wszystkie 261
+funkcjonalność sklasyfikowanych programów** (wszystkie 263
 programów `/bin` mają klasyfikację, zależności bibliotek
 i pakietów getit/pip, audyt `appclass full` i dociąganie
 brakujących pakietów `appclass ensure`), **wszystkie
@@ -104,36 +106,99 @@ z manifestem XML (7.5) oraz git i dostęp agentów do git/
 git-repo/gcloud/języków/bibliotek/wszystkich programów pod
 uprawnieniami i audytem (7.6) oraz AgentOS: system
 zarządzany przez agentów, samonauka każdego agenta
-i szachy agent-agent (7.7, po wydaniu v7.0.0).
+i szachy agent-agent (7.7) oraz wsparcie innych platform
+ARM/arm64/armhf/riscv64: rejestr `platform` w kernelu
+i wieloplatformowa budowa instalowalnego wydania Linux
+`linux/build-iso.sh` (7.8, po wydaniu v7.0.0).
 Wydanie v7.0.0 obejmuje etapy 6.6–7.0
 i zastępuje poprzednie publiczne wydanie v6.5.0.
 Pełna historia: [CHANGELOG.md](CHANGELOG.md).
 
-## Wydanie amd64 na laptop i maszynę wirtualną (Linux)
+## Wydanie Linux na laptop, VM i inne platformy (amd64/arm64/armhf/riscv64)
 
 Obok bare-metalowego kernela ROBIN (testowanego w QEMU) repo ma
-**instalowalne wydanie amd64 oparte o Debian 13 (trixie)
-x86_64** — do normalnej instalacji na starym laptopie albo
-w maszynie wirtualnej, gdzie główną rolę pełnią agenci, a Armani
-loguje się raz na jakiś czas. Wydanie amd64 daje prawdziwą
-przeglądarkę **Brave** z oficjalnego repozytorium Brave (silniki
-Chromium, wtyczki), **VLC** do muzyki i wideo, **GIMP** do edycji
-zdjęć w GUI, lekki pulpit **LXDE** jako domyślny (XFCE zostaje
-jako alternatywa do wyboru w LightDM), menedżer pakietów
-**aptitude** obok apt, NetworkManager, PipeWire i graficzny
-instalator **Calamares** (ikona „Zainstaluj ArmaniOS na dysk” na
-pulpicie live). Agenci działają jako usługa systemd
-`armani-agents` (rejestr agentów, samonauka szachowa agent-agent,
-audyt; konto `agents` z ograniczonym sudo na
-apt-get/aptitude/systemctl),
+**instalowalne wydanie Linux oparte o Debian 13 (trixie)** — do
+normalnej instalacji na starym laptopie, maszynie wirtualnej
+albo sprzęcie ARM, gdzie główną rolę pełnią agenci, a Armani
+loguje się raz na jakiś czas. Platformy (rejestr w kernelu:
+`platform list|show <arch>|current|test`):
+
+| Platforma | Przeglądarka | Boot | Uwagi |
+|---|---|---|---|
+| amd64 (x86_64) | **Brave** z oficjalnego repo (wtyczki Chromium) | BIOS + UEFI | laptop/VM, mikrokod Intel/AMD |
+| arm64 (aarch64) | **Brave** z oficjalnego repo arm64 | UEFI / U-Boot | laptopy ARM, VM, SBC z UEFI |
+| armhf (ARMv7) | Chromium z Debiana (Brave nie wydaje armhf) | UEFI / U-Boot | lekkie SBC; Raspberry Pi wymaga firmware producenta |
+| riscv64 | Chromium z Debiana | UEFI / U-Boot | eksperymentalne; kernel ROBIN bez portu riscv64 |
+
+Każda platforma daje **VLC** do muzyki i wideo, **GIMP** do
+edycji zdjęć w GUI, lekki pulpit **LXDE** jako domyślny (XFCE
+jako alternatywa w LightDM; live loguje konto `armani`
+automatycznie prosto do LXDE), menedżer pakietów **aptitude**
+obok apt, NetworkManager, PipeWire i graficzny instalator
+**Calamares** (ikona „Zainstaluj ArmaniOS na dysk” na pulpicie
+live). Pulpit LXDE (i XFCE) ma **tapetę z białym węgorzem**
+na ciemnozielonym tle (`/usr/share/backgrounds/armanios/`,
+konfiguracja PCManFM i LightDM w overlay) oraz **wszystkie
+32 aplikacje GUI z pulpitu ROBIN** jako ikony `.desktop`
+(`linux/overlay/etc/skel/Desktop/`, kopiowane do konta
+`armani` i przez Calamares do zainstalowanego systemu):
+Terminal, Dyski, Sieć, Agenci AI, Bezpieczeństwo, Pliki,
+Snake, Szachy, Brave, Zadania, Urządzenia, Zainstaluj
+ArmaniOS, Midnight Commander, Archiwa, Atom, Programy, nano,
+msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
+Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus
+i Dźwięk — plus dodatkowe Aptitude, Edytor tekstu i Zdjęcia
+(razem 36 ikon, z ikoną Zasoby). Po prawej stronie pulpitu
+LXDE działa **widget zasobów systemu (Conky)**: zegar z datą,
+wykresy i paski CPU/RAM, dysk, sieć (pobieranie/wysyłanie)
+i najcięższe procesy; startuje automatycznie z sesją
+(`etc/skel/.config/autostart/`, konfiguracja
+`etc/skel/.config/conky/conky.conf`), a ikona Zasoby pozwala
+go uruchomić ponownie. Funkcjonalność aplikacji GUI wzmacniają
+stosy i biblioteki z Debiana: **FFmpeg + GStreamer**
+(plugins-base/good/libav) i **mpv** do kodeków audio/wideo,
+ImageMagick do grafiki, File Roller i p7zip do archiwów,
+GParted i Baobab do dysków, GVFS/Tumbler/ffmpegthumbnailer
+do podglądów plików, Mesa/Vulkan do grafiki 3D, CUPS
+i Simple Scan do drukarek i skanerów, Blueman/BlueZ do
+Bluetooth oraz fonty Noto. Każda ikona uruchamia prawdziwy program
+wydania Linux, nie atrapę: Dyski to GNOME Disks, Sieć to
+edytor połączeń NetworkManager, Bezpieczeństwo to zapora
+Gufw, Snake to `nsnake`, Szachy to XBoard z GNU Chess,
+Zadania to LXTask, Urządzenia to HardInfo, Archiwa to
+Xarchiver, Atom (wycofany) zastępuje edytor kodu Geany,
+Programy to Synaptic, msedit zastępuje `micro`, Zegar to
+GNOME Clocks, GOM Audio to Audacious, Rufusa zastępuje
+GNOME Multi-Writer (zapis ISO na USB), Dźwięk to
+pavucontrol, a Midnight Commander, nano, Remmina i PuTTY
+to te same programy z Debiana; odpowiednik jest uczciwie
+nazwany w polu `Comment` każdego pliku `.desktop` — to
+programy Debiana, nie natywne aplikacje kernela ROBIN.
+Gemini, Grok, Muse, ChatGPT i Proton Mail otwierają się
+przez `armani-webapp` w Brave (amd64/arm64) albo Chromium
+(armhf/riscv64) na ich prawdziwe adresy. Agenci działają jako usługa systemd `armani-agents`
+(rejestr agentów, samonauka szachowa agent-agent, audyt; konto
+`agents` z ograniczonym sudo na apt-get/aptitude/systemctl),
 komenda `armani-agents list|chess|audit|sysinfo`. Budowa ISO:
-`amd64/build-iso.sh`, overlay: `amd64/overlay/`, instrukcja
-instalacji na laptopie i w VM: [docs/INSTALACJA-AMD64.md](docs/INSTALACJA-AMD64.md).
+`linux/build-iso.sh <amd64|arm64|armhf|riscv64>` (obca
+architektura przez debootstrap --foreign + qemu-user-static;
+`amd64/build-iso.sh` to wrapper zgodności), wspólny overlay:
+`linux/overlay/`, instrukcje: [docs/INSTALACJA-PLATFORMY.md](docs/INSTALACJA-PLATFORMY.md)
+i [docs/INSTALACJA-AMD64.md](docs/INSTALACJA-AMD64.md).
 Uczciwie: to Debian z nakładką ArmaniOS, nie kernel ROBIN na
 prawdziwym sprzęcie; obraz nie ma podpisu Secure Boot (na części
 laptopów trzeba go wyłączyć), konto live to `armani`/`armani`
-(zmień po instalacji), a agenci amd64 to lokalny rejestr +
-samonauka + audyt, bez wbudowanych modeli LLM.
+(zmień po instalacji), agenci wydania Linux to lokalny rejestr +
+samonauka + audyt, bez wbudowanych modeli LLM, a obrazy
+armhf/riscv64 nie były testowane na fizycznym SBC. Obraz amd64
+bootowano w QEMU do sesji LXDE (LightDM autologin, `lxsession`,
+`openbox`, `lxpanel` działają, `systemctl is-system-running`
+zwraca `running`); instalacja Calamares na prawdziwym laptopie
+nadal wymaga potwierdzenia na sprzęcie. Budowa ISO wymusza
+`umask 022` i normalizuje uprawnienia rootfs/overlay — host
+z umask 0007 i katalogiem setgid dawał `/etc`, `/usr`, `/var`
+jako 2770, przez co dbus/LightDM/sesja padały i live kończył
+się na tty1.
 
 ## Zasady projektu
 
@@ -143,7 +208,7 @@ samonauka + audyt, bez wbudowanych modeli LLM.
   sterownik, pakiet jedną wersję; starsza lub równa wersja jest
   odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Pilnuje tego
-  `tools/check_help.py` (obecnie 261 programów w `/bin`, 275 strony
+  `tools/check_help.py` (obecnie 263 programy w `/bin`, 277 stron
   man; kontrola obejmuje też komendy pakietów getit oraz parę
   ikony pulpitu ↔ pliki `.desktop`).
 - **GUI odpowiada realnym komendom**, nie makietom. Okna mają
@@ -165,7 +230,7 @@ samonauka + audyt, bez wbudowanych modeli LLM.
   (`make test-interrupts test-boot-memory test-usermode
   test-browser test-appclass test-languages test-media test-full
   test-security test-crosslib test-gcloud test-gui
-  test-gitrepo test-agents-access test-agentos`);
+  test-gitrepo test-agents-access test-agentos test-platforms`);
   commity lokalne, push wykonuje Armani z Termuxa.
 
 ## Architektury, budowanie i uruchamianie
@@ -175,6 +240,8 @@ samonauka + audyt, bez wbudowanych modeli LLM.
 | x86_64 / AMD64 | Multiboot / HOOD BIOS / HOOD UEFI | framebuffer 1024×768, PS/2, ATA, PCI, AC97 |
 | ARM (32-bit) | `virt`, Cortex-A15, PL011 | pulpit tekstowy, virtio |
 | ARM64 | `virt`, Cortex-A57, PL011 | pulpit tekstowy, virtio |
+| riscv64 | — (wydanie Linux, UEFI/U-Boot) | kernel ROBIN bez portu, plan |
+| i386 | HOOD BIOS stage1/2 | legacy, kernel wymaga x86_64 |
 
 Minimalne wymagania (QEMU): procesor x86_64/AMD64, ARM albo ARM64,
 ok. 64 MB RAM, dysk/pendrive ok. 64 MB, BIOS albo UEFI dla x86_64,
@@ -401,9 +468,9 @@ aplikacja/pakiet/moduł domyślnie userspace), wypisuje klasę
 i powód oraz dopisuje manifest `/mnt/jrk/appclass.txt`.
 
 **Pełna funkcjonalność programów (7.0):** rejestr klasyfikacji
-obejmuje **wszystkie 261 programów `/bin`** oraz komendy
-pakietów getit i aliasy — razem 275 wpisów (kernel 54,
-userspace 154, hybryda 67). Każdy program ma określone
+obejmuje **wszystkie 263 programy `/bin`** oraz komendy
+pakietów getit i aliasy — razem 277 wpisów (kernel 54,
+userspace 156, hybryda 67). Każdy program ma określone
 **zależności**: biblioteki systemowe z rejestru `libs`
 (32 biblioteki, np. Brave: `libbrowser libnet libssl`,
 VLC/GOM: `libavcodec libavformat libaudio`, SELinux:
@@ -914,7 +981,10 @@ tools/          check_help.py, test_qemu.py,
                 test_kernel_features.py, make_images.py,
                 make_font.py, make_wallpaper.py, make_ca_store.py,
                 make_startup_voice.py, make_usermode_probe.py
-docs/           screenshoty systemu
+linux/          instalowalne wydanie Linux: build-iso.sh
+                (amd64/arm64/armhf/riscv64) + overlay/
+amd64/          wrapper budowy ISO amd64
+docs/           screenshoty i instrukcje instalacji
 private/        prywatny głos startowy (poza git)
 AGENTS.md       zasady pracy nad projektem
 CHANGELOG.md    wszystkie zmiany, wpis po każdym commicie
@@ -924,7 +994,7 @@ README.md       ten plik, zawsze od nowa jako całość
                 + test-appclass + test-languages + test-media
                 + test-full + test-security + test-crosslib
                 + test-gcloud + test-gui + test-gitrepo
-                + test-agents-access + test-agentos;
+                + test-agents-access + test-agentos + test-platforms;
                 boot-memory jako osobny job allow_failure
 Makefile        make / make images / make test-* / make run-*
 LICENSE         MIT, autor ArmaniJRK
@@ -996,4 +1066,7 @@ Screenshoty: [pulpit](docs/pulpit.png),
 - ARM/ARM64: pulpit tekstowy, brak live install, zapisu dysku
   i AC97 (głos startowy i sowa tam nie grają); silnik
   przeglądarki, aplikacji i języków działa tam w kernelu
-  jako fallback.
+  jako fallback. Kernel ROBIN nie ma portu riscv64 ani i386
+  (i386 tylko HOOD BIOS); wydanie Linux armhf/riscv64 ma
+  Chromium zamiast Brave i nie było testowane na fizycznym
+  SBC, a Raspberry Pi wymaga firmware producenta.

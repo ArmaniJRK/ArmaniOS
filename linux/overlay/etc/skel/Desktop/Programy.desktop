@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Programy
+Comment=Odpowiednik aplikacji Programy w wydaniu Linux: Synaptic, graficzny menedzer pakietow Debiana
+Exec=pkexec /usr/sbin/synaptic
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;

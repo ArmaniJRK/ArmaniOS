@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Aptitude
+Comment=Menedzer pakietow aptitude
+Exec=lxterminal -e sudo aptitude
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;

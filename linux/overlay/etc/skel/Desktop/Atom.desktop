@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Atom
+Comment=Atom zostal wycofany; odpowiednik w wydaniu Linux: edytor kodu Geany
+Exec=geany %F
+Icon=accessories-text-editor
+Terminal=false
+Categories=Development;TextEditor;
