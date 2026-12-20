@@ -2,6 +2,32 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ROBIN 7.1: pipeline GitLab — boot-memory jako job allow_failure — 2026-12-20
+
+- **Objaw:** pipeline GitLaba nadal padał na
+  `make test-boot-memory`: `FAIL: boot-memory BIOS: timeout:
+  brak promptu armash po boocie (transkrypt seriala: 0 B, kod
+  wyjscia QEMU: None)`. Stage1 HOOD pisze na serial od razu po
+  starcie MBR, więc 0 B oznacza, że na runnerze QEMU w ogóle nie
+  bootuje obrazu dysku przez BIOS — mimo że testy `-kernel`
+  (test-qemu, test-interrupts) przechodzą, a lokalnie
+  boot-memory przechodzi dla BIOS i UEFI.
+- **CI:** `boot-memory` wydzielony z głównego joba `build` do
+  osobnego joba `allow_failure: true` (wspólny `.default`
+  z instalacją pakietów przez `extends`). Job nadal się
+  uruchamia i raportuje wynik, ale nie blokuje pipeline;
+  główny job uruchamia check_help, check_full i wszystkie
+  pozostałe testy QEMU. Lokalnie `make test-boot-memory`
+  zostaje twardym testem.
+- **Test boot-memory:** po timeoucie bootu obrazu dysku przez
+  BIOS próbuje jeszcze ISO przez CD-ROM (El Torito hard-disk
+  emu, inna ścieżka SeaBIOS niż ide-hd), a log firmware
+  SeaBIOS z debugcon (port 0x402) ląduje w
+  `build/boot-memory-*-debug.log` i przy błędzie jest
+  wypisywany w logu joba, zamiast pustych 0 B.
+- **README** zaktualizowane jako całość systemu (sekcja CI:
+  dwa joby, powód allow_failure, fallback ISO i debugcon).
+
 ## ROBIN 7.1: naprawa pipeline GitLab (flaga clang auto-var-init) — 2026-12-20
 
 - **Objaw:** pipeline GitLaba padał przy budowie kernela

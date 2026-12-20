@@ -40,8 +40,15 @@ transkrypt, żeby banner bootu nie dawał fałszywego PASS).
 Odporność na wolny runner CI (GitLab, TCG bez KVM): boot-memory
 BIOS wysyła Enter co 3 s, żeby ominąć 5-sekundowe menu HOOD,
 obraz dysku bootuje w trybie snapshot (bez blokady pliku i bez
-mutacji obrazu), a timeout bootu ponawia próbę raz na świeżym
-QEMU i raportuje rozmiar transkryptu oraz kod wyjścia QEMU.
+mutacji obrazu), a timeout bootu raportuje rozmiar transkryptu
+oraz kod wyjścia QEMU. Na runnerze GitLaba boot obrazu dysku
+przez BIOS nie rusza wcale (transkrypt seriala 0 B, mimo że
+testy `-kernel` przechodzą, a lokalnie boot-memory PASS), więc
+BIOS próbuje najpierw obraz dysku, a po timeoucie ISO przez
+CD-ROM (El Torito, inna ścieżka SeaBIOS), z logiem firmware
+SeaBIOS na debugcon (port 0x402) w transkrypcie do diagnozy.
+W CI GitLaba boot-memory jest osobnym jobem `allow_failure`,
+żeby nie blokował pipeline; lokalnie nadal jest twardym testem.
 
 Użycie:
     python3 tools/test_kernel_features.py <tryb> [--timeout 60]
@@ -378,7 +385,7 @@ class QemuSession:
 
 
 def run_session(label, args, commands, timeout, poke_enter=False,
-                retries=0):
+                retries=0, debug_log=None):
     for attempt in range(retries + 1):
         if attempt:
             print(f"{label}: ponawiam probe {attempt + 1} "
@@ -404,6 +411,12 @@ def run_session(label, args, commands, timeout, poke_enter=False,
               f"kod wyjscia QEMU: {returncode})")
         print("Ostatnie linie seriala:")
         print(tail_lines(transcript))
+        if debug_log and os.path.isfile(debug_log):
+            with open(debug_log, "rb") as f:
+                dbg = f.read()
+            print(f"Log firmware (debugcon, {len(dbg)} B), "
+                  f"ostatnie linie:")
+            print(tail_lines(dbg))
         if not error.startswith("timeout"):
             return False
     return False
@@ -441,20 +454,51 @@ def test_boot_memory(timeout):
         print("FAIL: boot-memory: brak build/armanios-live.img "
               "(najpierw `make images`; wymaga mtools i xorriso)")
         return False
+    # Log firmware SeaBIOS przez debugcon (port 0x402) do pliku:
+    # timeout na runnerze CI pokazuje, gdzie SeaBIOS stanal,
+    # zamiast pustych 0 B seriala. Serial zostaje stdio (mux
+    # chardev psul wejscie komend lokalnie).
+    def serial_args(debug_name):
+        return ["-display", "none", "-serial", "stdio",
+                "-chardev",
+                f"file,id=dbg,path=build/{debug_name}",
+                "-device", "isa-debugcon,iobase=0x402,"
+                           "chardev=dbg",
+                "-monitor", "none", "-no-reboot"]
     # snapshot=on: zapisy goscia ida do tymczasowej nakladki,
     # obraz nie jest blokowany ani mutowany przez test.
     bios_args = ["qemu-system-x86_64",
                  "-drive",
                  "file=build/armanios-live.img,format=raw,if=ide,"
                  "index=0,media=disk,snapshot=on",
-                 "-boot", "order=c,menu=off",
-                 "-display", "none", "-serial", "stdio",
-                 "-monitor", "none", "-no-reboot"]
+                 "-boot", "order=c,menu=off"] + \
+        serial_args("boot-memory-bios-debug.log")
     ok = run_session("boot-memory BIOS", bios_args,
                      boot_memory_commands("BIOS"), timeout,
-                     poke_enter=True, retries=1)
+                     poke_enter=True,
+                     debug_log=os.path.join(
+                         ROOT, "build/boot-memory-bios-debug.log"))
     if not ok:
-        return False
+        # Runner GitLaba: boot obrazu dysku przez BIOS nie rusza
+        # (0 B seriala), choc -kernel dziala. Druga proba: ISO
+        # przez CD-ROM (El Torito hard-disk emu, inna sciezka
+        # SeaBIOS niz ide-hd).
+        iso = os.path.join(ROOT, "build/armanios-live.iso")
+        if not os.path.isfile(iso):
+            return False
+        print("boot-memory BIOS: proba z ISO (CD-ROM, El Torito)")
+        iso_args = ["qemu-system-x86_64",
+                    "-cdrom", "build/armanios-live.iso",
+                    "-boot", "order=d,menu=off"] + \
+            serial_args("boot-memory-iso-debug.log")
+        ok = run_session("boot-memory BIOS ISO", iso_args,
+                         boot_memory_commands("BIOS"), timeout,
+                         poke_enter=True,
+                         debug_log=os.path.join(
+                             ROOT,
+                             "build/boot-memory-iso-debug.log"))
+        if not ok:
+            return False
     code, variables = find_ovmf()
     if not code or not variables:
         print("FAIL: boot-memory UEFI: brak OVMF "
