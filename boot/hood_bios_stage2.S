@@ -24,6 +24,7 @@ _start:
     movb $1, edd_ok
 1:
     call query_disks
+    call query_memory
     call fill_bootinfo
 
 menu:
@@ -431,6 +432,34 @@ chs_query:
     jne 2b
     ret
 
+/* --- mapa pamieci BIOS INT 15h E820 -> bootinfo v2 ---
+   Regiony (24 B: base,length,type,attrs) laduje wprost pod
+   0x70f8, max 64; wpisy o zerowej dlugosci pomija. */
+query_memory:
+    movb $0, mem_count
+    xorl %ebx, %ebx
+    movw $0x70f8, %di
+1:  pushw %di
+    movl $0x534d4150, %edx   /* 'SMAP' */
+    movl $0xe820, %eax
+    movl $24, %ecx
+    int $0x15
+    popw %di
+    jc 9f
+    cmpl $0x534d4150, %eax
+    jne 9f
+    cmpl $0, 8(%di)
+    jne 2f
+    cmpl $0, 12(%di)
+    je 3f                    /* zerowa dlugosc: nadpisz wpis */
+2:  incb mem_count
+    addw $24, %di
+    cmpb $64, mem_count
+    jae 9f
+3:  testl %ebx, %ebx
+    jnz 1b
+9:  ret
+
 print_disks:
     movw $msg_disks, %si
     call print
@@ -479,7 +508,7 @@ fill_bootinfo:
     pushw %cx
     movw $0x7000, %di
     movl $0x484f4f44, (%di)
-    movl $1, 4(%di)
+    movl $2, 4(%di)       /* bootinfo v2: mapa E820 */
     movl $1, 8(%di)       /* BOOT_TYPE_BIOS */
     movzbw boot_drive, %ax
     movl %eax, 12(%di)
@@ -501,6 +530,11 @@ fill_bootinfo:
     movw $0x70b0, %di
     movw $64, %cx
     rep movsb
+    /* v2: liczba regionow E820 pod 0x70f0, regiony od 0x70f8
+       (wypelnia query_memory, tu tylko licznik) */
+    movzbw mem_count, %ax
+    movl %eax, 0x70f0
+    movl $0, 0x70f4
     popw %cx
     popw %si
     popw %di
@@ -722,6 +756,7 @@ boot_drive: .byte 0
 selection:  .byte 1
 timeout_on: .byte 1
 disk_count: .byte 0
+mem_count:  .byte 0
 edd_ok: .byte 0
 spt: .byte 63
 heads: .byte 16

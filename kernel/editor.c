@@ -14,6 +14,7 @@
 #include "desktop.h"
 #include "security.h"
 #include "agentlib.h"
+#include "languages.h"
 
 void kputs(const char *s);
 
@@ -395,6 +396,7 @@ int editor_gui_lines(int which,char lines[][72],int max_lines){
     if(n<max_lines){
         scpy(lines[n],"Plik: ",72);
         scat(lines[n],cur_path[0]?cur_path:"(brak - nano <plik>)",72);
+        scat(lines[n]," [skladnia: ",72);scat(lines[n],languages_syntax_for_file(cur_path),72);scat(lines[n],"]",72);
         if(cur_readonly&&cur_path[0])scat(lines[n]," [tylko odczyt]",72);
         n++;
     }

@@ -9,7 +9,7 @@
    starszej lub rownej wersji jest odrzucana jako duplikat. */
 
 #define KERNEL_NAME "ROBIN"
-#define KERNEL_VERSION "6.5"
+#define KERNEL_VERSION "7.0"
 
 void kputs(const char *s);
 
@@ -137,6 +137,8 @@ struct sound_info {
 void drivers_sound_info(struct sound_info *out);
 int drivers_sound_set_volume(int volume);   /* -1 = tylko odczyt */
 int drivers_sound_set_mute(int muted);
+/* PCM 48 kHz 16-bit stereo przez AC97 DMA (x86_64); 1 = DCH. */
+int drivers_sound_play_pcm(const short *stereo, int frames);
 /* Dzwiek startowy (4.3): prywatny glos Armaniego z private/
    (poza publicznym repo), AC97 DMA + poll z petli glownej.
    Komenda: startup-sound on|off|play|stop|status. */

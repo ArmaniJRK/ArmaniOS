@@ -465,6 +465,226 @@ int lib_rle_decompress(const unsigned char *in, int len,
     return n;
 }
 
+
+/* ================= libz: DEFLATE/inflate, zlib, gzip =================
+   Prawdziwy inflate (RFC 1951): bloki stored, staly i dynamiczny
+   Huffman, weryfikacja CRC32 (gzip) i Adler32 (zlib). Fundament
+   dla PNG, .deb.gz, tar.gz/zip i HTTP gzip. */
+struct inflate_st {
+    const unsigned char *in; int len, pos;
+    unsigned bitbuf; int bitcnt;
+    unsigned char *out; int max, n;
+};
+static int inflate_bits(struct inflate_st *s, int need) {
+    while (s->bitcnt < need) {
+        if (s->pos >= s->len) return -1;
+        s->bitbuf |= (unsigned)s->in[s->pos++] << s->bitcnt;
+        s->bitcnt += 8;
+    }
+    int v = (int)(s->bitbuf & ((1u << need) - 1u));
+    s->bitbuf >>= need; s->bitcnt -= need;
+    return v;
+}
+struct huff { short counts[16]; short symbols[320]; };
+static int huff_build(struct huff *h, const unsigned char *lengths,
+                      int n) {
+    for (int i = 0; i < 16; i++) h->counts[i] = 0;
+    for (int i = 0; i < n; i++) {
+        if (lengths[i] > 15) return -1;
+        h->counts[lengths[i]]++;
+    }
+    if (h->counts[0] == n) return -1;
+    int left = 1;
+    for (int len = 1; len < 16; len++) {
+        left <<= 1; left -= h->counts[len];
+        if (left < 0) return -1;
+    }
+    short offs[16]; offs[1] = 0;
+    for (int len = 1; len < 15; len++)
+        offs[len + 1] = (short)(offs[len] + h->counts[len]);
+    for (int i = 0; i < n; i++)
+        if (lengths[i]) h->symbols[offs[lengths[i]]++] = (short)i;
+    return 0;
+}
+static int huff_decode(struct inflate_st *s, const struct huff *h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len < 16; len++) {
+        int bit = inflate_bits(s, 1);
+        if (bit < 0) return -1;
+        code |= bit;
+        int count = h->counts[len];
+        if (code - count < first) return h->symbols[index + (code - first)];
+        index += count; first = (first + count) << 1; code <<= 1;
+    }
+    return -1;
+}
+static const short inflate_len_base[29] = {
+    3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,
+    99,115,131,163,195,227,258};
+static const char inflate_len_extra[29] = {
+    0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+static const short inflate_dist_base[30] = {
+    1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
+    1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+static const char inflate_dist_extra[30] = {
+    0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,
+    12,12,13,13};
+static int inflate_block(struct inflate_st *s, const struct huff *lit,
+                         const struct huff *dist) {
+    for (;;) {
+        int sym = huff_decode(s, lit);
+        if (sym < 0) return -1;
+        if (sym < 256) {
+            if (s->n >= s->max) return -1;
+            s->out[s->n++] = (unsigned char)sym;
+        } else if (sym == 256) {
+            return 0;
+        } else {
+            sym -= 257;
+            if (sym >= 29) return -1;
+            int length = inflate_len_base[sym];
+            if (inflate_len_extra[sym]) {
+                int e = inflate_bits(s, inflate_len_extra[sym]);
+                if (e < 0) return -1;
+                length += e;
+            }
+            int dsym = huff_decode(s, dist);
+            if (dsym < 0 || dsym >= 30) return -1;
+            int d = inflate_dist_base[dsym];
+            if (inflate_dist_extra[dsym]) {
+                int e = inflate_bits(s, inflate_dist_extra[dsym]);
+                if (e < 0) return -1;
+                d += e;
+            }
+            if (d > s->n || s->n + length > s->max) return -1;
+            for (int i = 0; i < length; i++) {
+                s->out[s->n] = s->out[s->n - d]; s->n++;
+            }
+        }
+    }
+}
+int lib_inflate(const unsigned char *in, int len,
+                unsigned char *out, int max) {
+    if (!in || !out || len <= 0 || max < 0) return -1;
+    struct inflate_st s;
+    s.in = in; s.len = len; s.pos = 0; s.bitbuf = 0; s.bitcnt = 0;
+    s.out = out; s.max = max; s.n = 0;
+    for (;;) {
+        int bfinal = inflate_bits(&s, 1);
+        int btype = inflate_bits(&s, 2);
+        if (bfinal < 0 || btype < 0 || btype == 3) return -1;
+        if (btype == 0) {
+            s.bitbuf = 0; s.bitcnt = 0;
+            if (s.pos + 4 > s.len) return -1;
+            int blen = s.in[s.pos] | (s.in[s.pos + 1] << 8);
+            int nlen = s.in[s.pos + 2] | (s.in[s.pos + 3] << 8);
+            s.pos += 4;
+            if (blen != (nlen ^ 0xFFFF) || s.pos + blen > s.len ||
+                s.n + blen > s.max) return -1;
+            for (int i = 0; i < blen; i++) s.out[s.n++] = s.in[s.pos++];
+        } else {
+            unsigned char lengths[320];
+            struct huff lit, dist;
+            if (btype == 1) {
+                for (int i = 0; i < 288; i++)
+                    lengths[i] = (unsigned char)
+                        (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8);
+                if (huff_build(&lit, lengths, 288) < 0) return -1;
+                for (int i = 0; i < 32; i++) lengths[i] = 5;
+                if (huff_build(&dist, lengths, 32) < 0) return -1;
+            } else {
+                int hlit = inflate_bits(&s, 5);
+                int hdist = inflate_bits(&s, 5);
+                int hclen = inflate_bits(&s, 4);
+                if (hlit < 0 || hdist < 0 || hclen < 0) return -1;
+                hlit += 257; hdist += 1; hclen += 4;
+                static const char order[19] = {
+                    16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+                unsigned char clen[19];
+                for (int i = 0; i < 19; i++) clen[i] = 0;
+                for (int i = 0; i < hclen; i++) {
+                    int v = inflate_bits(&s, 3);
+                    if (v < 0) return -1;
+                    clen[(int)order[i]] = (unsigned char)v;
+                }
+                struct huff ch;
+                if (huff_build(&ch, clen, 19) < 0) return -1;
+                int total = hlit + hdist, i = 0;
+                while (i < total) {
+                    int sym = huff_decode(&s, &ch);
+                    if (sym < 0) return -1;
+                    if (sym < 16) {
+                        lengths[i++] = (unsigned char)sym;
+                    } else if (sym == 16) {
+                        if (i == 0) return -1;
+                        int rep = inflate_bits(&s, 2);
+                        if (rep < 0) return -1;
+                        rep += 3;
+                        if (i + rep > total) return -1;
+                        while (rep--) { lengths[i] = lengths[i - 1]; i++; }
+                    } else {
+                        int rep = inflate_bits(&s, sym == 17 ? 3 : 7);
+                        if (rep < 0) return -1;
+                        rep += sym == 17 ? 3 : 11;
+                        if (i + rep > total) return -1;
+                        while (rep--) lengths[i++] = 0;
+                    }
+                }
+                if (lengths[256] == 0) return -1;
+                if (huff_build(&lit, lengths, hlit) < 0) return -1;
+                if (huff_build(&dist, lengths + hlit, hdist) < 0)
+                    return -1;
+            }
+            if (inflate_block(&s, &lit, &dist) < 0) return -1;
+        }
+        if (bfinal) break;
+    }
+    return s.n;
+}
+static unsigned lib_adler32(const unsigned char *data, int len) {
+    unsigned a = 1, b = 0;
+    for (int i = 0; i < len; i++) {
+        a = (a + data[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    return (b << 16) | a;
+}
+int lib_zlib_decompress(const unsigned char *in, int len,
+                        unsigned char *out, int max) {
+    if (len < 6 || (in[0] & 0x0F) != 8 ||
+        ((in[0] << 8) + in[1]) % 31 != 0 || (in[1] & 0x20)) return -1;
+    int n = lib_inflate(in + 2, len - 6, out, max);
+    if (n < 0) return -1;
+    unsigned want = ((unsigned)in[len - 4] << 24) |
+        ((unsigned)in[len - 3] << 16) | ((unsigned)in[len - 2] << 8) |
+        in[len - 1];
+    return lib_adler32(out, n) == want ? n : -1;
+}
+int lib_gzip_decompress(const unsigned char *in, int len,
+                        unsigned char *out, int max) {
+    if (len < 18 || in[0] != 0x1F || in[1] != 0x8B || in[2] != 8)
+        return -1;
+    int flg = in[3], pos = 10;
+    if (flg & 0x04) {
+        if (pos + 2 > len) return -1;
+        pos += 2 + (in[pos] | (in[pos + 1] << 8));
+    }
+    if (flg & 0x08) { while (pos < len && in[pos]) pos++; pos++; }
+    if (flg & 0x10) { while (pos < len && in[pos]) pos++; pos++; }
+    if (flg & 0x02) pos += 2;
+    if (pos > len - 8) return -1;
+    int n = lib_inflate(in + pos, len - 8 - pos, out, max);
+    if (n < 0) return -1;
+    unsigned crc = (unsigned)in[len - 8] |
+        ((unsigned)in[len - 7] << 8) | ((unsigned)in[len - 6] << 16) |
+        ((unsigned)in[len - 5] << 24);
+    unsigned isize = (unsigned)in[len - 4] |
+        ((unsigned)in[len - 3] << 8) | ((unsigned)in[len - 2] << 16) |
+        ((unsigned)in[len - 1] << 24);
+    if (lib_crc32(out, n) != crc || isize != (unsigned)n) return -1;
+    return n;
+}
+
 /* ================= libjson ================= */
 struct json_p { const char *s; int pos, depth; };
 static void json_ws(struct json_p *p) {
@@ -846,6 +1066,10 @@ static unsigned be32(const unsigned char *p) {
     return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) |
            ((unsigned)p[2] << 8) | p[3];
 }
+static unsigned le32(const unsigned char *p) {
+    return p[0] | (p[1] << 8) | ((unsigned)p[2] << 16) |
+           ((unsigned)p[3] << 24);
+}
 static unsigned le16(const unsigned char *p) {
     return p[0] | ((unsigned)p[1] << 8);
 }
@@ -902,6 +1126,211 @@ int lib_image_parse(const unsigned char *data, int len,
     }
     lib_strcpy(out->format, "?", sizeof(out->format));
     return 0;
+}
+
+/* Dekodowanie pikseli: PNG (8-bit, typy 0/2/3/4/6, bez Adam7),
+   GIF (pierwsza klatka, LZW), BMP (24/32 bpp). Wynik RGB24. */
+static int png_decode_rgb(const unsigned char *d, int len,
+                          unsigned char *rgb, int max,
+                          int *w_out, int *h_out) {
+    static unsigned char idat[32768];
+    static unsigned char raw[65536];
+    static unsigned char palette[768];
+    int w = 0, h = 0, depth = 0, ctype = -1, interlace = 0;
+    int idat_n = 0, pal_n = 0, pos = 8;
+    if (len < 8 || d[0] != 137 || d[1] != 'P') return -1;
+    while (pos + 12 <= len) {
+        int clen = (int)be32(d + pos);
+        const unsigned char *type = d + pos + 4;
+        if (clen < 0 || pos + 12 + clen > len) return -1;
+        const unsigned char *body = d + pos + 8;
+        if (lib_memcmp(type, "IHDR", 4) == 0 && clen >= 13) {
+            w = (int)be32(body); h = (int)be32(body + 4);
+            depth = body[8]; ctype = body[9]; interlace = body[12];
+        } else if (lib_memcmp(type, "PLTE", 4) == 0) {
+            pal_n = clen < 768 ? clen : 768;
+            for (int i = 0; i < pal_n; i++) palette[i] = body[i];
+        } else if (lib_memcmp(type, "IDAT", 4) == 0) {
+            if (idat_n + clen > (int)sizeof(idat)) return -1;
+            for (int i = 0; i < clen; i++) idat[idat_n++] = body[i];
+        } else if (lib_memcmp(type, "IEND", 4) == 0) break;
+        pos += 12 + clen;
+    }
+    int ch = ctype == 0 || ctype == 3 ? 1 : ctype == 2 ? 3 :
+             ctype == 4 ? 2 : ctype == 6 ? 4 : 0;
+    if (!w || !h || depth != 8 || !ch || interlace) return -1;
+    if (w * h * 3 > max) return -1;
+    int stride = w * ch;
+    if (h * (stride + 1) > (int)sizeof(raw)) return -1;
+    int n = lib_zlib_decompress(idat, idat_n, raw, sizeof(raw));
+    if (n < h * (stride + 1)) return -1;
+    for (int y = 0; y < h; y++) {
+        unsigned char *row = raw + y * (stride + 1) + 1;
+        unsigned char *prev = y ? raw + (y - 1) * (stride + 1) + 1 : 0;
+        int filter = raw[y * (stride + 1)];
+        for (int i = 0; i < stride; i++) {
+            int a = i >= ch ? row[i - ch] : 0;
+            int b = prev ? prev[i] : 0;
+            int c = prev && i >= ch ? prev[i - ch] : 0;
+            int v = row[i];
+            if (filter == 1) v += a;
+            else if (filter == 2) v += b;
+            else if (filter == 3) v += (a + b) / 2;
+            else if (filter == 4) {
+                int p = a + b - c;
+                int pa = p > a ? p - a : a - p;
+                int pb = p > b ? p - b : b - p;
+                int pc = p > c ? p - c : c - p;
+                v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            } else if (filter != 0) return -1;
+            row[i] = (unsigned char)v;
+        }
+        for (int x = 0; x < w; x++) {
+            unsigned char *px = rgb + (y * w + x) * 3;
+            const unsigned char *src = row + x * ch;
+            if (ctype == 0 || ctype == 4) px[0] = px[1] = px[2] = src[0];
+            else if (ctype == 3) {
+                int idx = src[0] * 3;
+                if (idx + 2 >= pal_n) return -1;
+                px[0] = palette[idx]; px[1] = palette[idx + 1];
+                px[2] = palette[idx + 2];
+            } else { px[0] = src[0]; px[1] = src[1]; px[2] = src[2]; }
+        }
+    }
+    *w_out = w; *h_out = h;
+    return w * h * 3;
+}
+static int gif_decode_rgb(const unsigned char *d, int len,
+                          unsigned char *rgb, int max,
+                          int *w_out, int *h_out) {
+    static unsigned char palette[768];
+    static short prefix[4096];
+    static unsigned char suffix[4096], stack[4096];
+    if (len < 13 || lib_memcmp(d, "GIF8", 4) != 0) return -1;
+    int gw = le16(d + 6), gh = le16(d + 8);
+    int packed = d[10], pos = 13, pal_colors = 0;
+    if (packed & 0x80) {
+        pal_colors = 1 << ((packed & 7) + 1);
+        if (pos + pal_colors * 3 > len) return -1;
+        for (int i = 0; i < pal_colors * 3 && i < 768; i++)
+            palette[i] = d[pos + i];
+        pos += pal_colors * 3;
+    }
+    while (pos < len) {
+        if (d[pos] == 0x21) {          /* rozszerzenie */
+            pos += 2;
+            while (pos < len && d[pos]) pos += 1 + d[pos];
+            pos++;
+        } else if (d[pos] == 0x2C) {   /* obraz */
+            if (pos + 10 > len) return -1;
+            int iw = le16(d + pos + 5), ih = le16(d + pos + 7);
+            int ipacked = d[pos + 9]; pos += 10;
+            if (ipacked & 0x80) {
+                int lc = 1 << ((ipacked & 7) + 1);
+                if (pos + lc * 3 > len) return -1;
+                for (int i = 0; i < lc * 3 && i < 768; i++)
+                    palette[i] = d[pos + i];
+                pal_colors = lc; pos += lc * 3;
+            }
+            if (!iw || !ih || iw * ih * 3 > max || pos >= len)
+                return -1;
+            int min_code = d[pos++];
+            if (min_code < 2 || min_code > 8) return -1;
+            int clear = 1 << min_code, eoi = clear + 1;
+            int code_size = min_code + 1, next = eoi + 1;
+            int prev = -1, pixels = 0, total = iw * ih;
+            unsigned bitbuf = 0; int bitcnt = 0, block_left = 0;
+            int first_char = 0;
+            while (pixels < total) {
+                while (bitcnt < code_size) {
+                    if (block_left == 0) {
+                        if (pos >= len || d[pos] == 0) return -1;
+                        block_left = d[pos++];
+                    }
+                    if (pos >= len) return -1;
+                    bitbuf |= (unsigned)d[pos++] << bitcnt;
+                    bitcnt += 8; block_left--;
+                }
+                int code = (int)(bitbuf & ((1u << code_size) - 1u));
+                bitbuf >>= code_size; bitcnt -= code_size;
+                if (code == clear) {
+                    code_size = min_code + 1; next = eoi + 1; prev = -1;
+                    continue;
+                }
+                if (code == eoi) break;
+                int in_code = code, sp = 0;
+                if (code > next) return -1;
+                if (code == next) {
+                    if (prev < 0) return -1;
+                    stack[sp++] = (unsigned char)first_char;
+                    code = prev;
+                }
+                while (code > clear) {
+                    if (sp >= 4096) return -1;
+                    stack[sp++] = suffix[code];
+                    code = prefix[code];
+                }
+                first_char = code;
+                stack[sp++] = (unsigned char)code;
+                while (sp > 0 && pixels < total) {
+                    int idx = stack[--sp] * 3;
+                    if (idx + 2 >= pal_colors * 3) return -1;
+                    rgb[pixels * 3] = palette[idx];
+                    rgb[pixels * 3 + 1] = palette[idx + 1];
+                    rgb[pixels * 3 + 2] = palette[idx + 2];
+                    pixels++;
+                }
+                if (prev >= 0 && next < 4096) {
+                    prefix[next] = (short)prev;
+                    suffix[next] = (unsigned char)first_char;
+                    next++;
+                    if (next > (1 << code_size) && code_size < 12)
+                        code_size++;
+                }
+                prev = in_code;
+            }
+            (void)gw; (void)gh;
+            *w_out = iw; *h_out = ih;
+            return pixels == total ? total * 3 : -1;
+        } else return -1;
+    }
+    return -1;
+}
+static int bmp_decode_rgb(const unsigned char *d, int len,
+                          unsigned char *rgb, int max,
+                          int *w_out, int *h_out) {
+    if (len < 54 || d[0] != 'B' || d[1] != 'M') return -1;
+    int offset = (int)le32(d + 10);
+    int w = (int)le32(d + 18), h = (int)le32(d + 22);
+    int bpp = le16(d + 28);
+    if (le32(d + 30) != 0 || (bpp != 24 && bpp != 32)) return -1;
+    int flip = h > 0; if (h < 0) h = -h;
+    if (!w || !h || w * h * 3 > max) return -1;
+    int stride = ((w * bpp + 31) / 32) * 4;
+    if (offset + stride * h > len) return -1;
+    for (int y = 0; y < h; y++) {
+        int sy = flip ? h - 1 - y : y;
+        const unsigned char *row = d + offset + sy * stride;
+        for (int x = 0; x < w; x++) {
+            const unsigned char *src = row + x * (bpp / 8);
+            unsigned char *px = rgb + (y * w + x) * 3;
+            px[0] = src[2]; px[1] = src[1]; px[2] = src[0];
+        }
+    }
+    *w_out = w; *h_out = h;
+    return w * h * 3;
+}
+int lib_image_decode_rgb(const unsigned char *data, int len,
+                         unsigned char *rgb, int max,
+                         int *w_out, int *h_out) {
+    if (!data || !rgb || !w_out || !h_out) return -1;
+    if (len >= 8 && data[0] == 137 && data[1] == 'P')
+        return png_decode_rgb(data, len, rgb, max, w_out, h_out);
+    if (len >= 6 && lib_memcmp(data, "GIF8", 4) == 0)
+        return gif_decode_rgb(data, len, rgb, max, w_out, h_out);
+    if (len >= 2 && data[0] == 'B' && data[1] == 'M')
+        return bmp_decode_rgb(data, len, rgb, max, w_out, h_out);
+    return -1;
 }
 
 /* ================= libnet/libssl/libusb/libaudio/libgui ================= */
@@ -995,10 +1424,10 @@ static const struct sys_lib sys_libs[] = {
       "tylko hashe/kodowanie; szyfrowanie plikow: ChaCha20 w "
       "crypto.c, TLS: libssl; MD5/SHA-1 tylko do identyfikacji" },
     { "libz", "1.0",
-      "CRC32 (IEEE) + kompresja RLE ArmaniOS",
-      "lib_crc32/lib_rle_compress/lib_rle_decompress",
-      "to NIE jest zlib/DEFLATE: wlasny format RLE, dobry dla "
-      "danych z seriami, nie czyta plikow .gz/.zip" },
+      "CRC32, RLE, DEFLATE/inflate, zlib i gzip (RFC 1950-1952)",
+      "lib_crc32/lib_rle_*/lib_inflate/lib_zlib_decompress/lib_gzip_decompress",
+      "inflate: stored + Huffman staly/dynamiczny, CRC32/Adler32; "
+      "brak kompresora DEFLATE (tylko RLE), .xz/.zst nie" },
     { "libjson", "1.0",
       "parser JSON (walidacja, odczyt kluczy) + generator",
       "lib_json_valid/get/keys/escape; Python: json",
@@ -1015,7 +1444,7 @@ static const struct sys_lib sys_libs[] = {
       "JOIN/indeksow/transakcji, zapis tekstowy klucz=wartosc" },
     { "libpng", "1.0",
       "rozpoznanie PNG i wymiary z IHDR",
-      "lib_image_parse; Python: image.info",
+      "lib_image_parse/lib_image_decode_rgb (PNG/GIF/BMP); Python: image.info",
       "tylko naglowek/wymiary, bez dekodowania pikseli" },
     { "libjpeg", "1.0",
       "rozpoznanie JPEG i wymiary z segmentu SOF",
@@ -1051,14 +1480,14 @@ static const struct sys_lib sys_libs[] = {
       "okna/ikony rysuje desktop.c; biblioteka daje info i "
       "otwarcie pulpitu, bez wlasnego toolkit widgetow" },
     { "libavcodec", "1.0",
-      "kodeki wideo/audio/obraz: rejestr i rozpoznawanie naglowkow",
+      "75 kodekow: 29 wideo, 35 audio, 11 obraz; rejestr i rozpoznawanie naglowkow/rozszerzen",
       "komendy codecs list|show|detect|test, vlc, gom, gimp",
       "status kazdego kodeka wprost: pelny (PPM/BMP), naglowek "
       "(MP3/FLAC/PNG/JPEG/PCM), rejestr = dekodera brak "
-      "(H.264/H.265/VP9/AV1/AAC/Opus)" },
+      "(H.264/H.265/H.266/VP8/VP9/AV1/AAC/FLAC/Opus/DTS/TrueHD i pozostale)" },
     { "libavformat", "1.0",
-      "kontenery multimedialne: MP4/MKV/WebM/AVI/Ogg/WAV/FLAC/MP3",
-      "rozpoznawanie po naglowku (ftyp/EBML/RIFF/OggS/fLaC/ID3); "
+      "kontenery: MP4/MKV/WebM/AVI/MOV/TS/ASF/FLV/RealMedia/Ogg/WAV/FLAC/MP3 i playlisty M3U",
+      "rozpoznawanie po naglowku/rozszerzeniu; playlisty VLC/GOM save/load M3U na JRK; "
       "komendy codecs detect, vlc open, gom open",
       "tylko identyfikacja kontenera i kodeka, bez demuksowania "
       "strumieni" },
@@ -1082,6 +1511,18 @@ static const struct sys_lib sys_libs[] = {
       "SELinux MAC targeted: konteksty, polityka, AVC, booleany, etykiety plikow",
       "selinux_current_context/selinux_path_context/selinux_file_check; komendy sestatus/getenforce/setenforce/chcon/restorecon/getsebool/setsebool/semanage/ausearch; Python: armanios.selinux",
       "silnik natywny ArmaniOS zgodny z interfejsem userspace 3.12; bez binarnej polityki Linux i xattr JRK, etykiety w rejestrze+system.cfg" },
+    { "libbrowser", "1.0",
+      "silnik przegladarki HTML/CSS/JavaScript (DOM, kaskada CSS, JS)",
+      "browser_render_document/browser_click_button/browser_run_js; komendy browser/silnik, brave engine|dom|links|click|button|console|js",
+      "x86_64: runtime userspace ring 3 (ELF, syscall read/write); ARM/ARM64: ten sam silnik w kernelu; bez JIT/modulow/fetch/canvas/obrazow" },
+    { "libappclass", "1.0",
+      "klasyfikacja aplikacji kernel/userspace/hybryda, pelna funkcjonalnosc i zaleznosci programow (7.0)",
+      "appclass list|show|run|deps|full|ensure|verify|test; klasyfikacja instalacji getit/.deb/.exe/pip, manifest JRK",
+      "logika aplikacji userspace; compositor/sterowniki/FS/stack w kernelu; GUI hybrydowe" },
+    { "liblanguages", "1.0",
+      "jezyki Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML userspace",
+      "languages list|test; rustc/cargo/kotlin/ruby/js/node/java/html; skladnia edytorow",
+      "podzbiory ArmaniOS na silniku Brave ring 3; bez pelnego rustc/JVM/CRuby/V8" },
     { "libagent", "1.0",
       "biblioteki agentow AI: dziedziny zarzadzania + systemowe",
       "lib_agent_run/lib_agent_current; Python: armanios.* "
@@ -1323,6 +1764,18 @@ static int test_libz(void) {
     kputs("  RLE: 64 -> "); putnum(cn); kputs(" bajtow\n");
     check("libz RLE roundtrip",
           dn == 64 && lib_memcmp(in, decomp, 64) == 0 && cn < 64);
+    /* wektory hosta: zlib/gzip tego samego tekstu 296 B */
+    static const unsigned char zvec[] = {120,218,115,44,202,77,204,203,244,15,86,8,242,119,242,244,83,40,72,205,201,75,84,72,43,205,203,78,206,202,207,75,204,201,203,47,78,86,40,40,202,79,47,74,204,205,47,87,40,206,206,73,44,174,76,203,204,206,47,79,204,171,76,206,80,48,52,50,54,49,53,51,183,176,52,80,112,28,214,38,1,0,213,196,103,221};
+    static const unsigned char gvec[] = {31,139,8,0,0,0,0,0,2,3,115,44,202,77,204,203,244,15,86,8,242,119,242,244,83,40,72,205,201,75,84,72,43,205,203,78,206,202,207,75,204,201,203,47,78,86,40,40,202,79,47,74,204,205,47,87,40,206,206,73,44,174,76,203,204,206,47,79,204,171,76,206,80,48,52,50,54,49,53,51,183,176,52,80,112,28,214,38,1,0,118,183,132,85,40,1,0,0};
+    static unsigned char plain[320];
+    int zn = lib_zlib_decompress(zvec, sizeof(zvec), plain,
+                                 sizeof(plain));
+    check("libz inflate zlib 296B", zn == 296 &&
+          lib_memcmp(plain, "ArmaniOS ROBIN", 14) == 0);
+    int gn = lib_gzip_decompress(gvec, sizeof(gvec), plain,
+                                 sizeof(plain));
+    check("libz inflate gzip+CRC32 296B", gn == 296 &&
+          lib_memcmp(plain + 285, "1234567890 ", 11) == 0);
     return test_fail;
 }
 static int test_libjson(void) {
@@ -1394,6 +1847,13 @@ static int test_libimage(void) {
     putnum(info.height); kputs("\n");
     check("libpng IHDR 320x200",
           ok && info.width == 320 && info.height == 200);
+    static const unsigned char png2[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,2,8,2,0,0,0,253,212,154,115,0,0,0,18,73,68,65,84,120,156,99,248,207,192,192,0,194,12,255,129,0,0,31,238,5,251,11,217,104,139,0,0,0,0,73,69,78,68,174,66,96,130};
+    unsigned char rgb[12]; int pw = 0, ph = 0;
+    int pn = lib_image_decode_rgb(png2, sizeof(png2), rgb,
+                                  sizeof(rgb), &pw, &ph);
+    check("libpng dekoder pikseli 2x2", pn == 12 && pw == 2 &&
+          ph == 2 && rgb[0] == 255 && rgb[1] == 0 &&
+          rgb[4] == 255 && rgb[8] == 255 && rgb[11] == 255);
     /* minimalny JPEG: SOI + SOF0 640x480 */
     unsigned char jpg[] = {
         0xFF,0xD8, 0xFF,0xC0,0x00,0x11,0x08,0x01,0xE0,0x02,0x80,

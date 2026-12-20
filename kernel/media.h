@@ -1,13 +1,13 @@
 #ifndef MEDIA_H
 #define MEDIA_H
-/* Multimedia ArmaniOS (kernel ROBIN 4.4): GIMP (edytor grafiki
+/* Multimedia ArmaniOS (kernel ROBIN 6.9): GIMP (edytor grafiki
    GUI), VLC (odtwarzacz wideo GUI), GOM Audio (odtwarzacz audio
    GUI) i rejestr kodekow 'codecs'.
    UCZCIWIE: to nie sa porty prawdziwego GIMP/VLC/GOM. GIMP ma
    prawdziwe plotno w RAM (narzedzia, warstwy, filtry, eksport
    PPM/BMP na JRK, odczyt PPM), ale bez XCF i wtyczek. VLC/GOM
    rozpoznaja kontenery i kodeki po naglowku/rozszerzeniu i
-   prowadza liste odtwarzania z osia czasu; dekoderow H.264/
+   prowadza playlisty 32 pozycji (repeat/shuffle, M3U na JRK) z osia czasu; rejestr ma 75 kodekow (29 wideo, 35 audio, 11 obraz); dekoderow H.264/
    H.265/MP3/FLAC kernel NIE ma (rejestr kodekow mowi to wprost
    przy kazdym kodeku), wiec odtwarzanie skompresowanych plikow
    to raport + os czasu, nie dekodowanie klatek/probek. */

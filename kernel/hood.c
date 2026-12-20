@@ -2,6 +2,7 @@
 #include "arch.h"
 #include "bootinfo.h"
 #include "hood.h"
+#include "usermode.h"
 
 void kputs(const char *s);
 
@@ -52,6 +53,9 @@ static void hood_info(void) {
     } else {
         kputs("nieznany");
     }
+    kputs("\nmapa pamieci: regionow ");
+    put_u64((unsigned long long)usermode_memory_regions());
+    kputs(" (bootinfo v2, szczegoly: usermode memory)");
     kputs("\nargumenty wpisu: ");
     kputs(g_boot_info->cmdline[0] ? g_boot_info->cmdline : "(brak)");
     kputs("\ntryb: live (system dziala z RAM, bez instalacji)\n");

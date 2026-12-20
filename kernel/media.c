@@ -7,6 +7,7 @@
 #include "drivers.h"
 #include "security.h"
 #include "desktop.h"
+#include "libs.h"
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -93,24 +94,76 @@ struct codec {
     const char *desc;
 };
 static const struct codec codecs[] = {
+    { "h261", "wideo", ".mp4 .3gp", "rejestr",
+      "H.261: wideokonferencje, dekodera brak" },
+    { "mpeg1", "wideo", ".mpg .mpeg .mpv", "rejestr",
+      "MPEG-1 Video: dekodera brak" },
+    { "mpeg2", "wideo", ".mpg .mpeg .ts .vob", "rejestr",
+      "MPEG-2 Video/H.262: dekodera brak" },
+    { "mpeg4", "wideo", ".avi .mp4 .divx", "rejestr",
+      "MPEG-4 Part 2 / DivX / Xvid: dekodera brak" },
     { "h264", "wideo", ".mp4 .mkv .avi .h264", "naglowek",
-      "H.264/AVC: parser Annex B NAL + SPS (profil/poziom/"
-      "rozdzielczosc, codecs probe); dekodera pikseli BRAK" },
-    { "h265", "wideo", ".mp4 .mkv", "rejestr",
+      "H.264/AVC: parser Annex B NAL + SPS (profil/poziom/rozdzielczosc, codecs probe); dekodera pikseli BRAK" },
+    { "h265", "wideo", ".mp4 .mkv .hevc", "rejestr",
       "H.265/HEVC: dekodera brak" },
+    { "h266", "wideo", ".mp4 .mkv .vvc", "rejestr",
+      "H.266/VVC: dekodera brak" },
+    { "vp8", "wideo", ".webm .mkv", "rejestr",
+      "VP8 (WebM): dekodera brak" },
     { "vp9", "wideo", ".webm .mkv", "rejestr",
       "VP9 (WebM): dekodera brak, kontener WebM rozpoznawany" },
-    { "av1", "wideo", ".mp4 .mkv .webm", "rejestr",
+    { "av1", "wideo", ".mp4 .mkv .webm .av1", "rejestr",
       "AV1: dekodera brak" },
-    { "mpeg4", "wideo", ".avi .mp4", "rejestr",
-      "MPEG-4 Part 2 / DivX / Xvid: dekodera brak" },
     { "theora", "wideo", ".ogv .ogg", "rejestr",
       "Theora (Ogg): dekodera brak" },
+    { "vc1", "wideo", ".wmv .asf .vc1", "rejestr",
+      "VC-1 / WMV3: dekodera brak" },
+    { "realvideo", "wideo", ".rm .rmvb .ra", "rejestr",
+      "RealVideo: dekodera brak" },
+    { "mjpeg", "wideo", ".avi .mov .mjpeg", "rejestr",
+      "Motion JPEG: dekodera brak" },
+    { "prores", "wideo", ".mov .mxf", "rejestr",
+      "Apple ProRes: dekodera brak" },
+    { "dnxhd", "wideo", ".mov .mxf", "rejestr",
+      "Avid DNxHD/DNxHR: dekodera brak" },
+    { "cineform", "wideo", ".mov .avi", "rejestr",
+      "GoPro CineForm: dekodera brak" },
+    { "ffv1", "wideo", ".mkv .avi", "rejestr",
+      "FFV1 bezstratny: dekodera brak" },
+    { "dirac", "wideo", ".mkv .ogv", "rejestr",
+      "Dirac/VC-2: dekodera brak" },
+    { "hap", "wideo", ".mov", "rejestr",
+      "Hap/Hap Alpha/Hap Q: dekodera brak" },
+    { "lagarith", "wideo", ".avi", "rejestr",
+      "Lagarith bezstratny: dekodera brak" },
+    { "huffyuv", "wideo", ".avi .mkv", "rejestr",
+      "HuffYUV/FFVHuff bezstratny: dekodera brak" },
+    { "flv1", "wideo", ".flv", "rejestr",
+      "Flash Video / Sorenson Spark: dekodera brak" },
+    { "vp6", "wideo", ".flv .avi", "rejestr",
+      "On2 VP6: dekodera brak" },
+    { "svq3", "wideo", ".mov", "rejestr",
+      "Sorenson Video 3: dekodera brak" },
+    { "indeo", "wideo", ".avi", "rejestr",
+      "Intel Indeo: dekodera brak" },
+    { "cinepak", "wideo", ".avi .mov", "rejestr",
+      "Cinepak: dekodera brak" },
+    { "avs2", "wideo", ".mp4 .mkv", "rejestr",
+      "AVS2/AVS3: dekodera brak" },
+    { "lcevc", "wideo", ".mp4 .mkv", "rejestr",
+      "LCEVC enhancement: dekodera brak" },
     { "aac", "audio", ".m4a .mp4 .aac", "rejestr",
-      "AAC: dekodera brak" },
+      "AAC-LC: dekodera brak" },
+    { "he-aac", "audio", ".m4a .aac", "rejestr",
+      "HE-AAC/AAC+/SBR+PS: dekodera brak" },
+    { "alac", "audio", ".m4a .caf", "rejestr",
+      "Apple Lossless ALAC: dekodera brak" },
+    { "mp1", "audio", ".mp1 .mpa", "rejestr",
+      "MPEG-1 Audio Layer I: dekodera brak" },
+    { "mp2", "audio", ".mp2 .mpa", "rejestr",
+      "MPEG-1 Audio Layer II: dekodera brak" },
     { "mp3", "audio", ".mp3", "naglowek",
-      "MP3: parser ID3v2 + ramek MPEG (bitrate/czestotliwosc/"
-      "kanaly/czas, codecs probe); dekodera probek BRAK" },
+      "MP3: parser ID3v2 + ramek MPEG (bitrate/czestotliwosc/kanaly/czas, codecs probe); dekodera probek BRAK" },
     { "flac", "audio", ".flac", "naglowek",
       "FLAC: naglowek fLaC rozpoznawany, dekodera brak" },
     { "vorbis", "audio", ".ogg .oga", "rejestr",
@@ -119,32 +172,104 @@ static const struct codec codecs[] = {
       "Opus: dekodera brak" },
     { "ac3", "audio", ".ac3 .mkv", "rejestr",
       "Dolby Digital AC-3: dekodera brak" },
-    { "pcm", "audio", ".wav", "naglowek",
-      "PCM/WAV: naglowek RIFF czytany (kanaly, probkowanie); "
-      "ton testowy gra AC97 (aplay test)" },
-    { "png", "obraz", ".png", "naglowek",
-      "PNG: naglowek i wymiary (libpng), bez dekodowania pikseli" },
+    { "eac3", "audio", ".eac3 .ec3 .mkv", "rejestr",
+      "Dolby Digital Plus E-AC-3: dekodera brak" },
+    { "dts", "audio", ".dts .mkv", "rejestr",
+      "DTS Coherent Acoustics: dekodera brak" },
+    { "dts-hd", "audio", ".dtshd .mkv", "rejestr",
+      "DTS-HD Master Audio: dekodera brak" },
+    { "truehd", "audio", ".thd .mlp .mkv", "rejestr",
+      "Dolby TrueHD/MLP: dekodera brak" },
+    { "pcm", "audio", ".wav .aiff .pcm", "pelny",
+      "WAV PCM 8/16-bit mono/stereo: dekoder + resampling 48 kHz + AC97 DMA" },
+    { "adpcm", "audio", ".wav .ima .ms", "naglowek",
+      "IMA ADPCM: dekoder glosu startowego w drivers, WAV ADPCM jeszcze nie" },
+    { "wma", "audio", ".wma .asf", "rejestr",
+      "Windows Media Audio: dekodera brak" },
+    { "amr-nb", "audio", ".amr", "rejestr",
+      "AMR-NB: dekodera brak" },
+    { "amr-wb", "audio", ".awb .amr", "rejestr",
+      "AMR-WB: dekodera brak" },
+    { "gsm", "audio", ".gsm", "rejestr",
+      "GSM 06.10: dekodera brak" },
+    { "speex", "audio", ".spx .ogg", "rejestr",
+      "Speex: dekodera brak" },
+    { "ape", "audio", ".ape", "rejestr",
+      "Monkey's Audio APE: dekodera brak" },
+    { "wavpack", "audio", ".wv", "rejestr",
+      "WavPack: dekodera brak" },
+    { "tta", "audio", ".tta", "rejestr",
+      "True Audio TTA: dekodera brak" },
+    { "dsd", "audio", ".dsf .dff .dsd", "rejestr",
+      "DSD/DSDIFF/DSF: dekodera brak" },
+    { "atrac", "audio", ".oma .at3 .at9", "rejestr",
+      "ATRAC/ATRAC3/ATRAC9: dekodera brak" },
+    { "realaudio", "audio", ".ra .rm", "rejestr",
+      "RealAudio: dekodera brak" },
+    { "musepack", "audio", ".mpc .mp+", "rejestr",
+      "Musepack MPC: dekodera brak" },
+    { "shorten", "audio", ".shn", "rejestr",
+      "Shorten SHN: dekodera brak" },
+    { "qcelp", "audio", ".qcp", "rejestr",
+      "Qualcomm QCELP: dekodera brak" },
+    { "evrc", "audio", ".evrc", "rejestr",
+      "EVRC: dekodera brak" },
+    { "ilbc", "audio", ".ilbc", "rejestr",
+      "iLBC: dekodera brak" },
+    { "g711", "audio", ".ulaw .alaw", "pelny",
+      "G.711 mu-law/A-law: dekoder w WAV (format 6/7), gra przez AC97" },
+    { "g722", "audio", ".g722", "rejestr",
+      "G.722: dekodera brak" },
+    { "g726", "audio", ".g726", "rejestr",
+      "G.726 ADPCM: dekodera brak" },
+    { "png", "obraz", ".png", "pelny",
+      "PNG 8-bit (typy 0/2/3/4/6, filtry, inflate): dekoder pikseli, gimp open" },
     { "jpeg", "obraz", ".jpg .jpeg", "naglowek",
       "JPEG: naglowek i wymiary (libjpeg), bez dekodowania" },
     { "bmp", "obraz", ".bmp", "pelny",
-      "BMP 24-bit: zapis z GIMP prawdziwy" },
+      "BMP 24/32-bit: odczyt (gimp open) i zapis z GIMP prawdziwe" },
     { "ppm", "obraz", ".ppm .pgm", "pelny",
       "PPM/PGM (P6/P3): zapis i odczyt w GIMP prawdziwy" },
-    { "gif", "obraz", ".gif", "naglowek",
-      "GIF: naglowek GIF8 rozpoznawany" },
+    { "gif", "obraz", ".gif", "pelny",
+      "GIF: dekoder LZW pierwszej klatki, gimp open" },
+    { "webp", "obraz", ".webp", "naglowek",
+      "WebP: naglowek RIFF/WEBP rozpoznawany, dekodera brak" },
+    { "avif", "obraz", ".avif", "rejestr",
+      "AVIF: dekodera brak" },
+    { "heif", "obraz", ".heic .heif", "rejestr",
+      "HEIF/HEIC: dekodera brak" },
+    { "tiff", "obraz", ".tif .tiff", "naglowek",
+      "TIFF: naglowek rozpoznawany, dekodera brak" },
+    { "svg", "obraz", ".svg", "rejestr",
+      "SVG: format wektorowy w rejestrze, renderera brak" },
     { "xcf", "obraz", ".xcf", "rejestr",
       "XCF (projekt GIMP): formatu brak, eksportuj PPM/BMP" },
 };
 #define NCODECS (int)(sizeof(codecs) / sizeof(codecs[0]))
 
 static const struct codec *codec_find(const char *name) {
+    static const struct { const char *alias, *name; } aliases[] = {
+        { "avc", "h264" }, { "hevc", "h265" }, { "vvc", "h266" },
+        { "divx", "mpeg4" }, { "xvid", "mpeg4" },
+        { "wmv", "vc1" }, { "wmv3", "vc1" }, { "rv", "realvideo" },
+        { "jpg", "jpeg" }, { "wav", "pcm" }, { "aiff", "pcm" },
+        { "aac+", "he-aac" }, { "dd", "ac3" }, { "dd+", "eac3" },
+        { "dolby", "ac3" }, { "mpc", "musepack" },
+        { "shn", "shorten" }, { "ra", "realaudio" },
+        { "vorbis/opus", "opus" }, { "mp3/aac", "mp3" },
+    };
     for (int i = 0; i < NCODECS; i++)
         if (streq(name, codecs[i].name)) return &codecs[i];
-    if (streq(name, "avc")) return &codecs[0];
-    if (streq(name, "hevc")) return &codecs[1];
-    if (streq(name, "jpg")) return &codecs[14];
-    if (streq(name, "wav")) return &codecs[12];
+    for (unsigned i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
+        if (streq(name, aliases[i].alias))
+            return codec_find(aliases[i].name);
     return 0;
+}
+static int codec_count_kind(const char *kind) {
+    int n = 0;
+    for (int i = 0; i < NCODECS; i++)
+        if (streq(kind, codecs[i].kind)) n++;
+    return n;
 }
 static void codec_print(const struct codec *c) {
     kputs("  "); kputs(c->name); kputs(" ["); kputs(c->kind);
@@ -178,7 +303,7 @@ static const char *detect_format(const u8 *d, int len,
     }
     if (len >= 4 && d[0] == 'O' && d[1] == 'g' && d[2] == 'g' &&
         d[3] == 'S') {
-        scpy(codec_out, "vorbis/opus", cmax); return "Ogg";
+        scpy(codec_out, has_ext(name, ".opus") ? "opus" : has_ext(name, ".spx") ? "speex" : "vorbis", cmax); return "Ogg";
     }
     if (len >= 3 && d[0] == 'I' && d[1] == 'D' && d[2] == '3') {
         scpy(codec_out, "mp3", cmax); return "MP3 (ID3)";
@@ -206,18 +331,101 @@ static const char *detect_format(const u8 *d, int len,
         d[9] == 'V') {
         scpy(codec_out, "mpeg4", cmax); return "AVI (RIFF)";
     }
+    if (len >= 12 && d[0] == 'R' && d[1] == 'I' && d[8] == 'W' &&
+        d[9] == 'E' && d[10] == 'B' && d[11] == 'P') {
+        scpy(codec_out, "webp", cmax); return "WebP (RIFF)";
+    }
+    if (len >= 4 && ((d[0] == 'I' && d[1] == 'I' && d[2] == 42) ||
+                     (d[0] == 'M' && d[1] == 'M' && d[3] == 42))) {
+        scpy(codec_out, "tiff", cmax); return "TIFF";
+    }
+    if (len >= 3 && d[0] == 'F' && d[1] == 'L' && d[2] == 'V') {
+        scpy(codec_out, "flv1", cmax); return "FLV";
+    }
+    if (len >= 4 && d[0] == '.' && d[1] == 'R' && d[2] == 'M' &&
+        d[3] == 'F') {
+        scpy(codec_out, has_ext(name, ".ra") ? "realaudio" :
+             "realvideo", cmax); return "RealMedia";
+    }
+    if (len >= 16 && d[0] == 0x30 && d[1] == 0x26 && d[2] == 0xB2 &&
+        d[3] == 0x75) {
+        scpy(codec_out, has_ext(name, ".wma") ? "wma" : "vc1", cmax);
+        return "ASF/WMV/WMA";
+    }
+    if (len >= 6 && d[0] == '#' && d[1] == '!' && d[2] == 'A' &&
+        d[3] == 'M' && d[4] == 'R') {
+        scpy(codec_out, d[5] == '-' ? "amr-wb" : "amr-nb", cmax);
+        return "AMR";
+    }
+    if (len >= 4 && d[0] == 'M' && d[1] == 'A' && d[2] == 'C' &&
+        d[3] == ' ') {
+        scpy(codec_out, "ape", cmax); return "Monkey's Audio";
+    }
+    if (len >= 4 && d[0] == 'w' && d[1] == 'v' && d[2] == 'p' &&
+        d[3] == 'k') {
+        scpy(codec_out, "wavpack", cmax); return "WavPack";
+    }
+    if (len >= 4 && d[0] == 'T' && d[1] == 'T' && d[2] == 'A' &&
+        d[3] == '1') {
+        scpy(codec_out, "tta", cmax); return "TTA";
+    }
+    if (len >= 4 && d[0] == 'D' && d[1] == 'S' && d[2] == 'D' &&
+        d[3] == ' ') {
+        scpy(codec_out, "dsd", cmax); return "DSF/DSD";
+    }
+    if (len >= 4 && d[0] == 'M' && d[1] == 'P' && d[2] == '+' &&
+        d[3] == 7) {
+        scpy(codec_out, "musepack", cmax); return "Musepack";
+    }
+    if (len >= 2 && d[0] == 0x0B && d[1] == 0x77) {
+        scpy(codec_out, "ac3", cmax); return "AC-3 sync";
+    }
+    if (len >= 4 && d[0] == 0x7F && d[1] == 0xFE && d[2] == 0x80 &&
+        d[3] == 0x01) {
+        scpy(codec_out, "dts", cmax); return "DTS sync";
+    }
     /* po rozszerzeniu, gdy naglowka brak/nieznany */
-    if (has_ext(name, ".mp4") || has_ext(name, ".mkv") ||
-        has_ext(name, ".mov")) { scpy(codec_out, "h264", cmax); return "wideo (rozszerzenie)"; }
-    if (has_ext(name, ".webm")) { scpy(codec_out, "vp9", cmax); return "WebM (rozszerzenie)"; }
-    if (has_ext(name, ".avi")) { scpy(codec_out, "mpeg4", cmax); return "AVI (rozszerzenie)"; }
-    if (has_ext(name, ".mp3")) { scpy(codec_out, "mp3", cmax); return "MP3 (rozszerzenie)"; }
-    if (has_ext(name, ".flac")) { scpy(codec_out, "flac", cmax); return "FLAC (rozszerzenie)"; }
-    if (has_ext(name, ".ogg") || has_ext(name, ".opus")) { scpy(codec_out, "vorbis/opus", cmax); return "Ogg (rozszerzenie)"; }
-    if (has_ext(name, ".m4a") || has_ext(name, ".aac")) { scpy(codec_out, "aac", cmax); return "AAC (rozszerzenie)"; }
-    if (has_ext(name, ".wav")) { scpy(codec_out, "pcm", cmax); return "WAV (rozszerzenie)"; }
-    if (has_ext(name, ".png")) { scpy(codec_out, "png", cmax); return "PNG (rozszerzenie)"; }
-    if (has_ext(name, ".jpg") || has_ext(name, ".jpeg")) { scpy(codec_out, "jpeg", cmax); return "JPEG (rozszerzenie)"; }
+    static const struct { const char *ext, *codec, *cont; } by_ext[] = {
+        { ".h264", "h264", "H.264 Annex B" }, { ".hevc", "h265", "HEVC" },
+        { ".vvc", "h266", "VVC" }, { ".av1", "av1", "AV1" },
+        { ".webm", "vp9", "WebM" }, { ".ogv", "theora", "Ogg Video" },
+        { ".wmv", "vc1", "ASF/WMV" }, { ".rmvb", "realvideo", "RealMedia" },
+        { ".rm", "realvideo", "RealMedia" }, { ".flv", "flv1", "FLV" },
+        { ".mpg", "mpeg2", "MPEG-PS" }, { ".mpeg", "mpeg2", "MPEG-PS" },
+        { ".ts", "h264", "MPEG-TS" }, { ".m2ts", "h264", "MPEG-TS" },
+        { ".vob", "mpeg2", "DVD VOB" }, { ".3gp", "h264", "3GP" },
+        { ".mp4", "h264", "MP4" }, { ".mkv", "h264", "MKV" },
+        { ".mov", "h264", "MOV" }, { ".avi", "mpeg4", "AVI" },
+        { ".divx", "mpeg4", "DivX" }, { ".mxf", "dnxhd", "MXF" },
+        { ".mp3", "mp3", "MP3" }, { ".mp2", "mp2", "MP2" },
+        { ".mp1", "mp1", "MP1" }, { ".flac", "flac", "FLAC" },
+        { ".opus", "opus", "Opus" }, { ".ogg", "vorbis", "Ogg" },
+        { ".oga", "vorbis", "Ogg Audio" }, { ".spx", "speex", "Speex" },
+        { ".m4a", "aac", "M4A" }, { ".aac", "aac", "AAC" },
+        { ".ac3", "ac3", "AC-3" }, { ".eac3", "eac3", "E-AC-3" },
+        { ".ec3", "eac3", "E-AC-3" }, { ".dts", "dts", "DTS" },
+        { ".dtshd", "dts-hd", "DTS-HD" }, { ".thd", "truehd", "TrueHD" },
+        { ".mlp", "truehd", "MLP" }, { ".wma", "wma", "ASF/WMA" },
+        { ".amr", "amr-nb", "AMR" }, { ".awb", "amr-wb", "AMR-WB" },
+        { ".gsm", "gsm", "GSM" }, { ".ape", "ape", "APE" },
+        { ".wv", "wavpack", "WavPack" }, { ".tta", "tta", "TTA" },
+        { ".dsf", "dsd", "DSF" }, { ".dff", "dsd", "DSDIFF" },
+        { ".ra", "realaudio", "RealAudio" }, { ".mpc", "musepack", "MPC" },
+        { ".shn", "shorten", "Shorten" }, { ".qcp", "qcelp", "QCELP" },
+        { ".ilbc", "ilbc", "iLBC" }, { ".wav", "pcm", "WAV" },
+        { ".aiff", "pcm", "AIFF" }, { ".png", "png", "PNG" },
+        { ".jpg", "jpeg", "JPEG" }, { ".jpeg", "jpeg", "JPEG" },
+        { ".webp", "webp", "WebP" }, { ".avif", "avif", "AVIF" },
+        { ".heic", "heif", "HEIC" }, { ".heif", "heif", "HEIF" },
+        { ".tif", "tiff", "TIFF" }, { ".tiff", "tiff", "TIFF" },
+        { ".svg", "svg", "SVG" }, { ".gif", "gif", "GIF" },
+        { ".bmp", "bmp", "BMP" }, { ".ppm", "ppm", "PPM" },
+    };
+    for (unsigned i = 0; i < sizeof(by_ext) / sizeof(by_ext[0]); i++)
+        if (has_ext(name, by_ext[i].ext)) {
+            scpy(codec_out, by_ext[i].codec, cmax);
+            return by_ext[i].cont;
+        }
     return "nieznany";
 }
 
@@ -484,8 +692,10 @@ static int cmd_codecs(const char *args) {
     int n = tokenize(args, buf, tok);
     if (n == 0 || streq(tok[0], "list")) {
         const char *kind = n > 1 ? tok[1] : 0;
-        kputs("Rejestr kodekow ArmaniOS (status: pelny/naglowek/"
-              "rejestr=dekodera brak):\n");
+        kputs("Rejestr kodekow ArmaniOS: wideo "); put_num(codec_count_kind("wideo"));
+        kputs(", audio "); put_num(codec_count_kind("audio"));
+        kputs(", obraz "); put_num(codec_count_kind("obraz"));
+        kputs(" (status: pelny/naglowek/rejestr=dekodera brak):\n");
         for (int i = 0; i < NCODECS; i++) {
             if (kind && !streq(kind, codecs[i].kind)) continue;
             codec_print(&codecs[i]);
@@ -531,7 +741,7 @@ static int cmd_codecs(const char *args) {
             { {'f','L','a','C',0,0,0,0,0,0,0,0}, "a.flac", "flac" },
             { {'I','D','3',3,0,0,0,0,0,0,0,0}, "a.mp3", "mp3" },
             { {'R','I','F','F',0,0,0,0,'W','A','V','E'}, "a.wav", "pcm" },
-            { {'O','g','g','S',0,0,0,0,0,0,0,0}, "a.ogg", "vorbis/opus" },
+            { {'O','g','g','S',0,0,0,0,0,0,0,0}, "a.ogg", "vorbis" },
             { {0x89,'P','N','G',13,10,26,10,0,0,0,0}, "a.png", "png" },
         };
         int ok = 0, total = (int)(sizeof(tests) / sizeof(tests[0]));
@@ -576,6 +786,12 @@ static int cmd_codecs(const char *args) {
             kputs("codecs test: parser H.264 (NAL/SPS 640x480) ");
             kputs(good ? "OK\n" : "BLAD\n");
         }
+        kputs("codecs test: rejestr wideo/audio/obraz ");
+        put_num(codec_count_kind("wideo")); kputs("/");
+        put_num(codec_count_kind("audio")); kputs("/");
+        put_num(codec_count_kind("obraz"));
+        kputs(codec_count_kind("wideo") >= 29 &&
+              codec_count_kind("audio") >= 35 ? " OK\n" : " BLAD\n");
         kputs("codecs test: dekodery MP3/H.264 - BRAK "
               "(tylko parsery, uczciwie)\n");
         return 1;
@@ -756,9 +972,34 @@ static int gimp_save(const char *path) {
 static int gimp_open_ppm(const char *path) {
     static u8 data[64 * 48 * 3 * 4 + 1024];
     int len = fs_jrk_read_bin(path, data, (int)sizeof(data));
-    if (len < 3 || data[0] != 'P' || (data[1] != '6' && data[1] != '3')) {
-        kputs("gimp open: tylko PPM P6/P3 z JRK (PNG/JPEG: "
-              "naglowek, codecs list obraz)\n");
+    if (len >= 3 && !(data[0] == 'P' &&
+                      (data[1] == '6' || data[1] == '3'))) {
+        static u8 rgb[GIMP_MAX_W * GIMP_MAX_H * 3];
+        int iw = 0, ih = 0;
+        int dn = lib_image_decode_rgb(data, len, rgb,
+                                      (int)sizeof(rgb), &iw, &ih);
+        if (dn < 0) {
+            kputs("gimp open: format nierozpoznany (PPM/PNG/GIF/"
+                  "BMP z JRK, maks. 64x48 po dekoderze)\n");
+            return 0;
+        }
+        gimp_snapshot();
+        g_w = iw; g_h = ih;
+        for (int y = 0; y < g_h; y++)
+            for (int x = 0; x < g_w; x++) {
+                int dst = (y * GIMP_MAX_W + x) * 3;
+                int src = (y * iw + x) * 3;
+                g_layer[0][dst] = rgb[src];
+                g_layer[0][dst + 1] = rgb[src + 1];
+                g_layer[0][dst + 2] = rgb[src + 2];
+            }
+        kputs("gimp: otwarto "); kputs(path); kputs(" (");
+        put_num(g_w); kputs("x"); put_num(g_h);
+        kputs(", dekoder PNG/GIF/BMP)\n");
+        return 1;
+    }
+    if (len < 3) {
+        kputs("gimp open: brak pliku na JRK\n");
         return 0;
     }
     int pos = 2, vals[3], vi = 0;
@@ -1041,7 +1282,7 @@ static int cmd_gimp(const char *args) {
    os czasu (pozycja rosnie z uptime), glosnosc, tempo, napisy/
    sciezki (VLC), equalizer (GOM). Dekoderow kompresji brak -
    status kodeka z rejestru mowi to wprost przy odtwarzaniu. */
-#define PL_MAX 8
+#define PL_MAX 32
 struct track {
     char name[48];
     char container[24];
@@ -1061,9 +1302,11 @@ struct player {
     int subtitles;          /* VLC: -1 off, inaczej nr */
     int audio_track;
     const char *eq;         /* GOM: preset equalizera */
+    int repeat;             /* 0 off, 1 one, 2 all */
+    int shuffle;
 };
-static struct player vlc = { "vlc", 27, {{0}}, 0, 0, 0, 0, 0, 80, 100, -1, 0, 0 };
-static struct player gom = { "gom", 28, {{0}}, 0, 0, 0, 0, 0, 70, 100, -1, 0, "flat" };
+static struct player vlc = { "vlc", 27, {{0}}, 0, 0, 0, 0, 0, 80, 100, -1, 0, 0, 0, 0 };
+static struct player gom = { "gom", 28, {{0}}, 0, 0, 0, 0, 0, 70, 100, -1, 0, "flat", 0, 0 };
 
 static void player_tick(struct player *p) {
     unsigned long long now = drivers_uptime_seconds();
@@ -1072,8 +1315,15 @@ static void player_tick(struct player *p) {
         if (delta > 0) {
             p->pos += delta;
             if (p->pos >= p->list[p->current].duration) {
-                if (p->current + 1 < p->count) {
+                if (p->repeat == 1) p->pos = 0;
+                else if (p->shuffle && p->count > 1) {
+                    p->current = (int)((now * 1103515245ULL + 12345ULL) %
+                                       (unsigned long long)p->count);
+                    p->pos = 0;
+                } else if (p->current + 1 < p->count) {
                     p->current++; p->pos = 0;
+                } else if (p->repeat == 2) {
+                    p->current = 0; p->pos = 0;
                 } else {
                     p->pos = p->list[p->current].duration;
                     p->state = 0;
@@ -1106,10 +1356,14 @@ static void player_sample(struct player *p) {
         player_add(p, "film-przykladowy.mp4", "MP4/MOV (ftyp)", "h264", 125);
         player_add(p, "koncert.mkv", "MKV (EBML)", "h265", 342);
         player_add(p, "klip.webm", "WebM (EBML)", "vp9", 64);
+        player_add(p, "film-av1.mp4", "MP4", "av1", 180);
+        player_add(p, "archiwum.mpg", "MPEG-PS", "mpeg2", 240);
     } else {
         player_add(p, "utwor-przykladowy.mp3", "MP3 (ID3)", "mp3", 214);
         player_add(p, "album.flac", "FLAC", "flac", 187);
-        player_add(p, "radio.ogg", "Ogg", "vorbis/opus", 156);
+        player_add(p, "radio.ogg", "Ogg", "vorbis", 156);
+        player_add(p, "podcast.opus", "Opus", "opus", 300);
+        player_add(p, "koncert.dts", "DTS", "dts", 210);
     }
 }
 static void player_status(struct player *p) {
@@ -1135,7 +1389,109 @@ static void player_status(struct player *p) {
     } else {
         kputs(" equalizer "); kputs(p->eq);
     }
+    kputs(" repeat "); kputs(p->repeat == 1 ? "one" :
+          p->repeat == 2 ? "all" : "off");
+    kputs(" shuffle "); kputs(p->shuffle ? "on" : "off");
+    kputs(" lista "); put_num(p->count); kputs("/"); put_num(PL_MAX);
     kputs("\n");
+}
+/* WAV naprawde gra: RIFF fmt/data, PCM 8/16-bit, G.711 mu/A-law,
+   mono/stereo, resampling do 48 kHz i AC97 DMA (drivers). */
+static int wav_le16(const u8 *p) { return p[0] | (p[1] << 8); }
+static int wav_le32(const u8 *p) {
+    return p[0] | (p[1] << 8) | (p[2] << 16) |
+           (int)((unsigned)p[3] << 24);
+}
+static int wav_info(const u8 *d, int len, int *fmt, int *channels,
+                    int *rate, int *bits, int *data_off,
+                    int *data_len) {
+    if (len < 44 || d[0] != 'R' || d[1] != 'I' || d[8] != 'W')
+        return 0;
+    *fmt = *channels = *rate = *bits = *data_off = *data_len = 0;
+    for (int pos = 12; pos + 8 <= len; ) {
+        int clen = wav_le32(d + pos + 4);
+        if (clen < 0) return 0;
+        if (d[pos] == 'f' && d[pos + 1] == 'm' && clen >= 16 &&
+            pos + 8 + 16 <= len) {
+            *fmt = wav_le16(d + pos + 8);
+            *channels = wav_le16(d + pos + 10);
+            *rate = wav_le32(d + pos + 12);
+            *bits = wav_le16(d + pos + 22);
+        } else if (d[pos] == 'd' && d[pos + 1] == 'a') {
+            *data_off = pos + 8;
+            *data_len = clen;
+            if (*data_off + *data_len > len)
+                *data_len = len - *data_off;
+        }
+        pos += 8 + clen + (clen & 1);
+    }
+    return *fmt && *channels >= 1 && *channels <= 2 && *rate > 0 &&
+           *data_off > 0 && *data_len > 0;
+}
+static short g711_decode(int fmt, u8 v) {
+    if (fmt == 7) {                     /* mu-law */
+        v = (u8)~v;
+        int sign = v & 0x80, exp = (v >> 4) & 7, man = v & 15;
+        int sample = ((man << 3) + 0x84) << exp;
+        sample -= 0x84;
+        return (short)(sign ? -sample : sample);
+    }                                   /* A-law */
+    v ^= 0x55;
+    int sign = v & 0x80, exp = (v >> 4) & 7, man = v & 15;
+    int sample = exp == 0 ? (man << 4) + 8 :
+                 ((man << 4) + 0x108) << (exp - 1);
+    return (short)(sign ? sample : -sample);
+}
+static int wav_play_file(const char *path) {
+    static u8 data[65536];
+    static short out[48000 * 2];
+    int len = fs_jrk_read_bin(path, data, (int)sizeof(data));
+    if (len < 44 && path[0] != '/') {
+        char full[80]; scpy(full, "/mnt/jrk/", 80);
+        scat(full, path, 80);
+        len = fs_jrk_read_bin(full, data, (int)sizeof(data));
+    }
+    int fmt, channels, rate, bits, off, dlen;
+    if (len < 44 || !wav_info(data, len, &fmt, &channels, &rate,
+                              &bits, &off, &dlen)) return -1;
+    int bytes = (fmt == 6 || fmt == 7) ? 1 : bits / 8;
+    if (bytes != 1 && bytes != 2) return -1;
+    int frames_in = dlen / (bytes * channels);
+    if (!frames_in) return -1;
+    int frames_out = (int)((long long)frames_in * 48000 / rate);
+    int truncated = 0;
+    if (frames_out > 48000) { frames_out = 48000; truncated = 1; }
+    for (int i = 0; i < frames_out; i++) {
+        int src = (int)((long long)i * rate / 48000);
+        if (src >= frames_in) src = frames_in - 1;
+        for (int ch = 0; ch < 2; ch++) {
+            int sch = channels == 1 ? 0 : ch;
+            const u8 *p = data + off + (src * channels + sch) * bytes;
+            short v;
+            if (fmt == 6 || fmt == 7) v = g711_decode(fmt, p[0]);
+            else if (bytes == 1) v = (short)((p[0] - 128) * 256);
+            else v = (short)(p[0] | (p[1] << 8));
+            out[i * 2 + ch] = v;
+        }
+    }
+    kputs("WAV: "); kputs(base_name(path)); kputs(" ");
+    put_num(rate); kputs(" Hz, "); put_num(channels);
+    kputs(" kan., "); put_num(bits); kputs("-bit, ramek ");
+    put_num(frames_out);
+    if (truncated) kputs(" (przyciete do 1 s bufora)");
+    kputs(" -> AC97 DMA 48 kHz\n");
+    return drivers_sound_play_pcm(out, frames_out);
+}
+static int wav_duration_s(const char *path) {
+    static u8 head[4096];
+    int len = fs_jrk_read_bin(path, head, (int)sizeof(head));
+    int fmt, channels, rate, bits, off, dlen;
+    if (len < 44 || !wav_info(head, len, &fmt, &channels, &rate,
+                              &bits, &off, &dlen)) return 0;
+    int bytes = (fmt == 6 || fmt == 7) ? 1 : bits / 8;
+    if (!bytes || !rate) return 0;
+    int secs = dlen / (bytes * channels * rate);
+    return secs > 0 ? secs : 1;
 }
 static void player_play_note(struct player *p) {
     if (!p->count) return;
@@ -1144,6 +1500,18 @@ static void player_play_note(struct player *p) {
     kputs(p->app); kputs(": play "); kputs(t->name);
     kputs(" ("); kputs(t->container); kputs(", "); kputs(t->codec);
     kputs(")\n");
+    if (streq(t->codec, "pcm") || streq(t->codec, "g711")) {
+        int played = wav_play_file(t->name);
+        if (played > 0)
+            kputs("  WAV zdekodowany i wyslany do AC97 (DMA DCH)\n");
+        else if (played == 0)
+            kputs("  WAV zdekodowany, brak AC97 na tej architekturze/"
+                  "konfiguracji - cisza uczciwie\n");
+        else
+            kputs("  WAV: nie udalo sie odczytac pliku z JRK "
+                  "(przyklad z playlisty?) - os czasu\n");
+        return;
+    }
     if (c && streq(c->status, "rejestr"))
         kputs("  uczciwie: dekodera tego kodeka kernel nie ma - "
               "os czasu i raport, bez klatek (codecs list)\n");
@@ -1197,7 +1565,12 @@ static int player_gui_lines(struct player *p, char lines[][72],
         }
         n++;
     }
-    if (n < max_lines) scpy(lines[n++], "Lista odtwarzania:", 72);
+    if (n < max_lines) scpy(lines[n], "Lista odtwarzania (", 72);
+        num_str(nb, p->count); scat(lines[n], nb, 72);
+        scat(lines[n], "): repeat ", 72);
+        scat(lines[n], p->repeat == 1 ? "one" : p->repeat == 2 ? "all" : "off", 72);
+        scat(lines[n], " shuffle ", 72);
+        scat(lines[n], p->shuffle ? "on" : "off", 72); n++;
     for (int i = 0; i < p->count && n < max_lines; i++) {
         scpy(lines[n], i == p->current ? "> " : "  ", 72);
         num_str(nb, i + 1); scat(lines[n], nb, 72); scat(lines[n], ". ", 72);
@@ -1219,6 +1592,123 @@ int vlc_gui_lines(char lines[][72], int max_lines) {
 }
 int gom_gui_lines(char lines[][72], int max_lines) {
     return player_gui_lines(&gom, lines, max_lines);
+}
+
+static void player_print_playlist(struct player *p) {
+    char lines[40][72];
+    int ln = player_gui_lines(p, lines, 40);
+    for (int i = 0; i < ln; i++) { kputs(lines[i]); kputs("\n"); }
+}
+static int player_add_path(struct player *p, const char *path) {
+    static u8 head[256];
+    int len = fs_jrk_read_bin(path, head, 256);
+    char codec[24];
+    const char *cont = detect_format(head, len >= 0 ? len : 0,
+                                     path, codec, 24);
+    if (p->count >= PL_MAX) {
+        kputs(p->app); kputs(": lista pelna (32 pozycje)\n");
+        return 0;
+    }
+    int dur = streq(codec, "pcm") ? wav_duration_s(path) : 0;
+    player_add(p, path, cont, codec, dur > 0 ? dur : 180);
+    kputs(p->app); kputs(": dodano do playlisty ");
+    kputs(base_name(path)); kputs(" ("); kputs(cont);
+    kputs(", kodek "); kputs(codec); kputs(")\n");
+    return 1;
+}
+static int player_playlist_save(struct player *p, const char *path) {
+    static char buf[4096];
+    buf[0] = 0;
+    scat(buf, "#EXTM3U\n", sizeof(buf));
+    for (int i = 0; i < p->count; i++) {
+        scat(buf, "#EXTINF:", sizeof(buf));
+        char nb[16]; num_str(nb, p->list[i].duration);
+        scat(buf, nb, sizeof(buf)); scat(buf, ",", sizeof(buf));
+        scat(buf, p->list[i].name, sizeof(buf)); scat(buf, "\n", sizeof(buf));
+        scat(buf, "/mnt/jrk/", sizeof(buf));
+        scat(buf, p->list[i].name, sizeof(buf)); scat(buf, "\n", sizeof(buf));
+    }
+    if (fs_jrk_write(path, buf) < 0) {
+        kputs(p->app); kputs(": zapis playlisty nieudany (JRK?)\n");
+        return 0;
+    }
+    kputs(p->app); kputs(": zapisano playliste M3U "); kputs(path);
+    kputs(" ("); put_num(p->count); kputs(" pozycji)\n");
+    return 1;
+}
+static int player_playlist_load(struct player *p, const char *path) {
+    static char buf[4096];
+    int len = fs_jrk_read(path, buf, sizeof(buf));
+    if (len < 0) {
+        kputs(p->app); kputs(": brak playlisty na JRK "); kputs(path);
+        kputs("\n"); return 0;
+    }
+    p->count = 0; p->current = 0; p->pos = 0; p->state = 0;
+    char *line = buf;
+    while (*line && p->count < PL_MAX) {
+        char *next = line;
+        while (*next && *next != '\n') next++;
+        if (*next) *next++ = 0;
+        if (line[0] && line[0] != '#') player_add_path(p, line);
+        line = next;
+    }
+    kputs(p->app); kputs(": wczytano playliste "); kputs(path);
+    kputs(" ("); put_num(p->count); kputs(" pozycji)\n");
+    player_status(p);
+    return 1;
+}
+static int cmd_playlist(struct player *p, char *tok[8], int n) {
+    const char *sub = n > 1 ? tok[1] : "list";
+    if (streq(sub, "list") || streq(sub, "show")) {
+        player_print_playlist(p); return 1;
+    }
+    if ((streq(sub, "add") || streq(sub, "open")) && n > 2) {
+        player_add_path(p, tok[2]); player_status(p); return 1;
+    }
+    if (streq(sub, "remove") && n > 2) {
+        int idx = atoi_(tok[2]) - 1;
+        if (idx < 0 || idx >= p->count) {
+            kputs(p->app); kputs(": brak pozycji playlisty\n");
+        } else {
+            for (int i = idx + 1; i < p->count; i++)
+                p->list[i - 1] = p->list[i];
+            p->count--;
+            if (p->current >= p->count) p->current = p->count ? p->count - 1 : 0;
+            kputs(p->app); kputs(": usunieto pozycje playlisty\n");
+        }
+        player_status(p); return 1;
+    }
+    if (streq(sub, "clear")) {
+        p->count = 0; p->current = 0; p->pos = 0; p->state = 0;
+        kputs(p->app); kputs(": playlista wyczyszczona\n");
+        player_status(p); return 1;
+    }
+    if (streq(sub, "shuffle")) {
+        p->shuffle = n > 2 ? streq(tok[2], "on") : !p->shuffle;
+        player_status(p); return 1;
+    }
+    if (streq(sub, "repeat")) {
+        const char *v = n > 2 ? tok[2] : "all";
+        p->repeat = streq(v, "one") ? 1 : streq(v, "all") ? 2 : 0;
+        player_status(p); return 1;
+    }
+    if (streq(sub, "save")) {
+        player_playlist_save(p, n > 2 ? tok[2] :
+            (p == &vlc ? "/mnt/jrk/vlc-playlist.m3u" :
+                         "/mnt/jrk/gom-playlist.m3u"));
+        return 1;
+    }
+    if (streq(sub, "load")) {
+        player_playlist_load(p, n > 2 ? tok[2] :
+            (p == &vlc ? "/mnt/jrk/vlc-playlist.m3u" :
+                         "/mnt/jrk/gom-playlist.m3u"));
+        return 1;
+    }
+    kputs(p->app);
+    kputs(" playlist: list|add <plik>|remove <nr>|clear|"
+          "shuffle on|off|repeat off|one|all|save [plik.m3u]|"
+          "load [plik.m3u]\n");
+    return 1;
 }
 static int cmd_player(struct player *p, const char *args) {
     char buf[160]; char *tok[8];
@@ -1285,7 +1775,12 @@ static int cmd_player(struct player *p, const char *args) {
         return 1;
     }
     if (streq(tok[0], "next") || streq(tok[0], "prev")) {
-        if (p->count) {
+        if (p->count && p->shuffle && streq(tok[0], "next") &&
+            p->count > 1) {
+            p->current = (p->current + 1 +
+                (int)(drivers_uptime_seconds() % (unsigned long long)(p->count - 1))) % p->count;
+            p->pos = 0;
+        } else if (p->count) {
             p->current += streq(tok[0], "next") ? 1 : -1;
             if (p->current >= p->count) p->current = 0;
             if (p->current < 0) p->current = p->count - 1;
@@ -1341,27 +1836,43 @@ static int cmd_player(struct player *p, const char *args) {
         player_status(p);
         return 1;
     }
-    if (streq(tok[0], "playlist") || streq(tok[0], "list")) {
-        char lines[16][72];
-        int ln = player_gui_lines(p, lines, 16);
-        for (int i = 0; i < ln; i++) { kputs(lines[i]); kputs("\n"); }
+    if (streq(tok[0], "playlist") || streq(tok[0], "queue"))
+        return cmd_playlist(p, tok, n);
+    if (streq(tok[0], "list")) {
+        player_print_playlist(p);
         return 1;
+    }
+    if (streq(tok[0], "shuffle") || streq(tok[0], "repeat") ||
+        streq(tok[0], "clear")) {
+        char *sub[8]; sub[0] = "playlist"; sub[1] = tok[0];
+        if (n > 1) sub[2] = tok[1];
+        return cmd_playlist(p, sub, n > 1 ? 3 : 2);
+    }
+    if (streq(tok[0], "remove") && n > 1) {
+        char *sub[8]; sub[0] = "playlist"; sub[1] = "remove";
+        sub[2] = tok[1];
+        return cmd_playlist(p, sub, 3);
     }
     if (streq(tok[0], "status") || streq(tok[0], "info")) {
         player_status(p);
         return 1;
     }
     if (streq(tok[0], "codecs")) {
+        if (n > 1) {
+            char arg[64]; scpy(arg, "show ", sizeof(arg));
+            scat(arg, tok[1], sizeof(arg));
+            return cmd_codecs(arg);
+        }
         return cmd_codecs(p == &vlc ? "list wideo" : "list audio");
     }
     kputs(p->app);
     kputs(p == &vlc
         ? ": gui|sample|open <plik>|play [nr]|pause|stop|next|prev|"
           "seek <s|+s|-s>|volume <0-100>|rate <50|100|150|200>|"
-          "subtitles <n|off>|audio-track <n>|playlist|status|codecs\n"
+          "subtitles <n|off>|audio-track <n>|playlist list|add|remove|clear|shuffle|repeat|save|load|status|codecs [kodek]\n"
         : ": gui|sample|open <plik>|play [nr]|pause|stop|next|prev|"
           "seek <s|+s|-s>|volume <0-100>|rate <50|100|150|200>|"
-          "eq flat|rock|pop|jazz|klasyczna|bas|wokal|playlist|status|codecs\n");
+          "eq flat|rock|pop|jazz|klasyczna|bas|wokal|playlist list|add|remove|clear|shuffle|repeat|save|load|status|codecs [kodek]\n");
     return 1;
 }
 

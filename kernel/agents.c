@@ -414,6 +414,27 @@ static unsigned cmd_perm(const char *line) {
          (lib_strstr(line, " -o ") || lib_strstr(line, " --output "))) ||
         starts(line, "kod ") || streq(line, "kod") ||
         starts(line, "code ") || streq(line, "code") ||
+        starts(line, "browser test") || starts(line, "browser render") ||
+        starts(line, "silnik test") || starts(line, "silnik render") ||
+        starts(line, "brave js ") || starts(line, "brave button") ||
+        starts(line, "brave engine test") ||
+        starts(line, "przegladarka js ") ||
+        starts(line, "przegladarka button") ||
+        starts(line, "przegladarka engine test") ||
+        starts(line, "usermode run") || starts(line, "usermode test") ||
+        starts(line, "usermode fault") || starts(line, "elf run") ||
+        starts(line, "elf test") || starts(line, "elf fault") ||
+        starts(line, "appclass run") || starts(line, "appclass test") ||
+        starts(line, "klasyfikacja run") || starts(line, "klasyfikacja test") ||
+        starts(line, "languages test") || starts(line, "languages sample") ||
+        starts(line, "jezyki test") || starts(line, "jezyki sample") ||
+        starts(line, "rustc ") || starts(line, "cargo ") ||
+        starts(line, "kotlin ") || starts(line, "kotlinc ") ||
+        starts(line, "ruby ") || starts(line, "javascript ") ||
+        starts(line, "js ") || starts(line, "node ") ||
+        starts(line, "nodejs ") || starts(line, "java ") ||
+        starts(line, "javac ") || starts(line, "html sample") ||
+        starts(line, "html test") || starts(line, "html render") ||
         starts(line, "zapisz ") || starts(line, "nano ") ||
         starts(line, "msedit ") || starts(line, "atom "))
         return PERM_CODE;
@@ -424,7 +445,9 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "apt install") || starts(line, "apt remove") ||
         starts(line, "apt upgrade") || streq(line, "apt update") ||
         starts(line, "apt sources add") ||
-        starts(line, "apt sources remove"))
+        starts(line, "apt sources remove") ||
+        starts(line, "appclass ensure") ||
+        starts(line, "klasyfikacja ensure"))
         return PERM_GETIT;
     /* daemon Tor: start/stop/upstream tylko czlowiek sudo
        (agent odrzucany takze w tordaemon.c) */
@@ -444,6 +467,7 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "brave http") || starts(line, "brave https") ||
         streq(line, "brave home") || streq(line, "przegladarka home") ||
         starts(line, "brave search ") || starts(line, "brave download") ||
+        starts(line, "brave click") || starts(line, "przegladarka click") ||
         streq(line, "brave reload") || streq(line, "brave back") ||
         streq(line, "brave forward") || starts(line, "brave tab new http") ||
         starts(line, "przegladarka http") ||

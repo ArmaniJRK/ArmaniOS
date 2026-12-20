@@ -18,6 +18,8 @@
  */
 #include "arch.h"
 #include "getit.h"
+#include "libs.h"
+#include "appclass.h"
 #include "security.h"
 #include "fs.h"
 #include "users.h"
@@ -173,6 +175,12 @@ static void cmd_amd_pkg(const char *args) {
           "pobieranie mikrokodu/firmware niedostepne; wykrywanie "
           "sprzetu: amd-info, amd-gpu.\n");
 }
+static void cmd_lang_pkg(const char *args) {
+    (void)args;
+    kputs("Pakiet jezyka userspace ArmaniOS: runtime w ring 3, "
+          "komendy rustc/cargo/kotlin/ruby/js/node/java/html, "
+          "lista: languages list.\n");
+}
 static void cmd_kali(const char *args) {
     (void)args;
     kputs("Pakiet z repozytorium Kali Linux (zrodlo kali w getit "
@@ -196,6 +204,18 @@ static struct package repo[] = {
       "los", 0, cmd_los, 0, 0x25EEA3F3u, "1.2", 0, "", "" },
     { "monitor",  "0.3", "status systemu i zainstalowanych pakietow",
       "monitor", "calc", cmd_monitor, 0, 0xFD50DB58u, "0.4", 0, "", "" },
+    { "rust", "1.0", "Rust userspace: rustc i cargo (podzbior ArmaniOS)",
+      "rustc", 0, cmd_lang_pkg, 0, 0x10F2802Eu, "1.1", 0, "", "" },
+    { "kotlin", "1.0", "Kotlin userspace: kotlin i kotlinc (podzbior)",
+      "kotlin", 0, cmd_lang_pkg, 0, 0x108DAE08u, "1.1", 0, "", "" },
+    { "ruby", "1.0", "Ruby userspace: interpreter podzbioru",
+      "ruby", 0, cmd_lang_pkg, 0, 0xC2F6CE4Du, "1.1", 0, "", "" },
+    { "nodejs", "1.0", "Node.js i JavaScript userspace: node i js",
+      "node", 0, cmd_lang_pkg, 0, 0xBD1AFE8Bu, "1.1", 0, "", "" },
+    { "openjdk", "1.0", "Java userspace: java i javac (podzbior, bez JVM)",
+      "java", 0, cmd_lang_pkg, 0, 0x34E62B3Cu, "1.1", 0, "", "" },
+    { "html5", "1.0", "HTML userspace: html, Brave i silnik HTML/CSS/JS",
+      "html", 0, cmd_lang_pkg, 0, 0x6786C238u, "1.1", 0, "", "" },
     /* Pakiety z repozytorium Kali Linux (zrodlo kali ponizej):
        wpisy indeksu; indeks Kali pobiera apt update. */
     { "kali-themes", "2024.4",
@@ -889,6 +909,7 @@ static void do_install(struct package *p, int depth) {
     kputs("Gotowe. Nowa komenda w shellu: ");
     kputs(p->command);
     kputs("\n");
+    appclass_install_event("getit", p->name, p->desc, p->command);
 }
 
 static void do_remove(struct package *p) {
@@ -1176,16 +1197,21 @@ static int deb_parse(const unsigned char *buf, int len,
                 kputs("deb: nieznana wersja formatu debian-binary\n");
                 return 0;
             }
-        } else if (starts(name, "control.tar")) {
-            info->has_control = 1;
-            if (streq(name, "control.tar"))
-                parse_tar(body, size, 0, info);
-            else info->compressed = 1;
-        } else if (starts(name, "data.tar")) {
-            info->has_data = 1;
-            if (streq(name, "data.tar"))
-                parse_tar(body, size, 1, info);
-            else info->compressed = 1;
+        } else if (starts(name, "control.tar") ||
+                   starts(name, "data.tar")) {
+            int is_data = starts(name, "data.tar");
+            if (is_data) info->has_data = 1;
+            else info->has_control = 1;
+            if (streq(name, "control.tar") || streq(name, "data.tar"))
+                parse_tar(body, size, is_data, info);
+            else if (streq(name, "control.tar.gz") ||
+                     streq(name, "data.tar.gz")) {
+                static unsigned char plain[65536];
+                int pn = lib_gzip_decompress(body, size, plain,
+                                             sizeof(plain));
+                if (pn < 0) info->compressed = 1;
+                else parse_tar(plain, pn, is_data, info);
+            } else info->compressed = 1;
         }
         off += 60 + size + (size & 1);
     }
@@ -1195,9 +1221,9 @@ static int deb_parse(const unsigned char *buf, int len,
         return 0;
     }
     if (info->compressed) {
-        kputs("deb: pakiet skompresowany (control/data .gz/.xz) - "
-              "kernel nie ma dekompresora, obslugiwane sa "
-              "nieskompresowane .tar\n");
+        kputs("deb: czlon skompresowany inaczej niz .gz albo "
+              "uszkodzony gzip - obslugiwane .tar i .tar.gz "
+              "(inflate), .xz/.zst nie\n");
         return 0;
     }
     if (!info->name[0]) {
@@ -1281,6 +1307,7 @@ static int deb_install_file(const char *path) {
     kputs(" "); kputs(p->version);
     kputs(" (RAM/JRK, znika po reboot). Komenda: /usr/bin/");
     kputs(p->command); kputs("\n");
+    appclass_install_event("deb", p->name, p->desc, p->payload);
     security_event("deb install: zainstalowano pakiet .deb");
     return 1;
 }
@@ -1363,6 +1390,24 @@ static int dpkg_handle(const char *rest) {
     }
     kputs("dpkg: nieznana opcja. Wpisz 'dpkg -help'.\n");
     return 1;
+}
+
+/* appclass ensure (7.0): zainstaluj brakujacy pakiet wymagany
+   przez sklasyfikowany program. Zwraca 1, gdy pakiet istnieje
+   i jest zainstalowany po wywolaniu (lockdown/integralnosc
+   obsluguje do_install). */
+int getit_ensure_package(const char *name) {
+    struct package *pkg = find_pkg(name);
+    if (!pkg) return 0;
+    if (!pkg->installed) do_install(pkg, 0);
+    return pkg->installed;
+}
+int getit_package_installed(const char *name) {
+    struct package *pkg = find_pkg(name);
+    return pkg && pkg->installed;
+}
+int getit_package_exists(const char *name) {
+    return find_pkg(name) != 0;
 }
 
 int getit_handle(const char *line) {

@@ -4,6 +4,7 @@
 #include "desktop.h"
 #include "users.h"
 #include "vfs.h"
+#include "languages.h"
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -62,6 +63,7 @@ int atom_gui_lines(char lines[][72], int max_lines) {
         lines[n][0] = 0;
         scat(lines[n], "Zakladki: [", 72);
         scat(lines[n], current_file, 72);
+        scat(lines[n], " [", 72); scat(lines[n], languages_syntax_for_file(current_file), 72); scat(lines[n], "]", 72);
         scat(lines[n], " x] [hello.sh] [+]", 72);
         n++;
     }

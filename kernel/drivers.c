@@ -2177,6 +2177,57 @@ static int ac97_play_tone(void) {
     outb(nabm + 0x1B, 0x00);
     return done;
 }
+/* Odtwarzanie PCM 48 kHz 16-bit stereo przez AC97 DMA, porcjami
+   po 12000 ramek (bufor ac97_samples), glosnosc/mute respektowane.
+   Zwraca 1, gdy DMA potwierdzilo koniec (DCH) wszystkich porcji. */
+int drivers_sound_play_pcm(const short *stereo, int frames) {
+    if (!stereo || frames <= 0) return 0;
+    if (g_sound.muted) return 1;
+    if (!(g_sound.bar0 & 1) || !(g_sound.bar1 & 1)) return 0;
+    u16 nam = (u16)(g_sound.bar0 & ~0x3u);
+    u16 nabm = (u16)(g_sound.bar1 & ~0x3u);
+    outw(nam + 0x00, 0);
+    for (volatile unsigned i = 0; i < 100000; i++) { }
+    ac97_set_volume();
+    u16 ext = inw(nam + 0x28);
+    if (ext & 1) {
+        outw(nam + 0x2A, (u16)(inw(nam + 0x2A) | 1));
+        outw(nam + 0x2C, 48000);
+    }
+    int done_all = 1;
+    for (int base = 0; base < frames; base += 12000) {
+        int chunk = frames - base;
+        if (chunk > 12000) chunk = 12000;
+        for (int i = 0; i < chunk * 2; i++)
+            ac97_samples[i] = (short)(stereo[base * 2 + i] *
+                                      g_sound.volume / 100);
+        for (int i = 0; i < 32; i++) {
+            ac97_bdl[i].addr = 0; ac97_bdl[i].len = 0;
+            ac97_bdl[i].flags = 0;
+        }
+        ac97_bdl[0].addr = (u32)(unsigned long)ac97_samples;
+        ac97_bdl[0].len = (u16)(chunk * 2);
+        ac97_bdl[0].flags = 0x8000;
+        outb(nabm + 0x1B, 0x02);
+        for (int i = 0; i < 100000 && (inb(nabm + 0x1B) & 0x02); i++) { }
+        outw(nabm + 0x16, 0x001C);
+        outl(nabm + 0x10, (u32)(unsigned long)ac97_bdl);
+        outb(nabm + 0x15, 0);
+        outb(nabm + 0x1B, 0x01);
+        int done = 0;
+        for (unsigned i = 0; i < 400000000u; i++) {
+            if (inw(nabm + 0x16) & 0x0001) { done = 1; break; }
+        }
+        outb(nabm + 0x1B, 0x00);
+        if (!done) { done_all = 0; break; }
+    }
+    return done_all;
+}
+#endif
+#ifndef ARCH_X86_64
+int drivers_sound_play_pcm(const short *stereo, int frames) {
+    (void)stereo; (void)frames; return 0;
+}
 #endif
 
 /* ---------- dzwiek startowy: glos Armaniego (4.3) ----------

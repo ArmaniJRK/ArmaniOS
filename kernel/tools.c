@@ -10,6 +10,7 @@
 #include "desktop.h"
 #include "fs.h"
 #include "security.h"
+#include "libs.h"
 
 static int streq(const char*a,const char*b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static int starts(const char*s,const char*p){while(*p){if(*s++!=*p++)return 0;}return 1;}
@@ -173,6 +174,104 @@ int archive_gui_lines(char lines[][72],int max){
         scpy(lines[i],"/mnt/jrk/",72);scat(lines[i],names[j],72);i++;}
     return i;
 }
+/* Prawdziwe archiwa: tar (ustar), tar.gz (inflate), zip
+   (stored + deflate) - list/extract z JRK do /mnt/jrk. */
+static int ends_with(const char *s, const char *suffix) {
+    int n = slen(s), m = slen(suffix);
+    return n >= m && streq(s + n - m, suffix);
+}
+static void archive_safe_name(const char *path, char *out, int max) {
+    const char *base = path;
+    for (const char *p = path; *p; p++) if (*p == '/') base = p + 1;
+    scpy(out, base, max);
+}
+static int archive_tar(const unsigned char *data, int len, int extract) {
+    int files = 0;
+    for (int off = 0; off + 512 <= len; ) {
+        if (!data[off]) break;
+        char name[100];
+        int n = 0;
+        while (n < 99 && data[off + n]) { name[n] = (char)data[off + n]; n++; }
+        name[n] = 0;
+        long size = 0;
+        for (int i = 124; i < 136 && data[off + i] >= '0' &&
+             data[off + i] <= '7'; i++)
+            size = size * 8 + (data[off + i] - '0');
+        char type = (char)data[off + 156];
+        if (off + 512 + size > len) return -1;
+        if (type == '0' || type == 0) {
+            kputs("  "); kputs(name); kputs(" (");
+            putnum((int)size); kputs(" B)\n");
+            if (extract && size > 0) {
+                char safe[48], dst[80];
+                archive_safe_name(name, safe, sizeof(safe));
+                scpy(dst, "/mnt/jrk/", 80); scat(dst, safe, 80);
+                if (fs_jrk_write_bin(dst, data + off + 512,
+                                     (int)size) >= 0) files++;
+            } else files++;
+        }
+        off += 512 + (int)((size + 511) / 512) * 512;
+    }
+    return files;
+}
+static int archive_zip(const unsigned char *data, int len, int extract) {
+    static unsigned char plain[65536];
+    int files = 0, off = 0;
+    while (off + 30 <= len && data[off] == 'P' && data[off + 1] == 'K' &&
+           data[off + 2] == 3 && data[off + 3] == 4) {
+        int method = data[off + 8] | (data[off + 9] << 8);
+        int csize = data[off + 18] | (data[off + 19] << 8) |
+                    (data[off + 20] << 16) |
+                    (int)((unsigned)data[off + 21] << 24);
+        int usize = data[off + 22] | (data[off + 23] << 8) |
+                    (data[off + 24] << 16) |
+                    (int)((unsigned)data[off + 25] << 24);
+        int nlen = data[off + 26] | (data[off + 27] << 8);
+        int elen = data[off + 28] | (data[off + 29] << 8);
+        if (off + 30 + nlen + elen + csize > len) return -1;
+        char name[100]; int n = nlen < 99 ? nlen : 99;
+        for (int i = 0; i < n; i++) name[i] = (char)data[off + 30 + i];
+        name[n] = 0;
+        const unsigned char *body = data + off + 30 + nlen + elen;
+        kputs("  "); kputs(name); kputs(" (");
+        putnum(usize); kputs(" B, metoda "); putnum(method);
+        kputs(")\n");
+        if (extract && usize > 0 && name[n - 1] != '/') {
+            int pn = -1;
+            if (method == 0 && usize <= (int)sizeof(plain)) {
+                for (int i = 0; i < usize; i++) plain[i] = body[i];
+                pn = usize;
+            } else if (method == 8) {
+                pn = lib_inflate(body, csize, plain, sizeof(plain));
+            }
+            if (pn == usize) {
+                char safe[48], dst[80];
+                archive_safe_name(name, safe, sizeof(safe));
+                scpy(dst, "/mnt/jrk/", 80); scat(dst, safe, 80);
+                if (fs_jrk_write_bin(dst, plain, pn) >= 0) files++;
+            }
+        } else if (usize > 0) files++;
+        off += 30 + nlen + elen + csize;
+    }
+    return files;
+}
+static int archive_real(const char *path, int extract) {
+    static unsigned char data[65536];
+    static unsigned char plain[65536];
+    int len = fs_jrk_read_bin(path, data, (int)sizeof(data));
+    if (len < 4) return -2;
+    if (data[0] == 0x1F && data[1] == 0x8B) {
+        int pn = lib_gzip_decompress(data, len, plain, sizeof(plain));
+        if (pn < 0) return -1;
+        return archive_tar(plain, pn, extract);
+    }
+    if (data[0] == 'P' && data[1] == 'K')
+        return archive_zip(data, len, extract);
+    if (len >= 265 && data[257] == 'u' && data[258] == 's')
+        return archive_tar(data, len, extract);
+    if (ends_with(path, ".tar")) return archive_tar(data, len, extract);
+    return -2;
+}
 static int cmd_archive(const char*args){
     char op[16],rest[80]; split2(args,op,sizeof(op),rest,sizeof(rest));
     if(streq(args,"gui")){desktop_open_app(12);
@@ -201,6 +300,10 @@ static int cmd_archive(const char*args){
     }
     if(streq(op,"list")||streq(op,"lista")){
         const char*path=rest[0]?rest:archive_last;
+        int rf=archive_real(path,0);
+        if(rf>=0){kputs("archiwum ");kputs(path);kputs(": plikow ");
+            putnum(rf);kputs(" (tar/tar.gz/zip)\n");return 1;}
+        if(rf==-1){kputs("archiwum: uszkodzony tar.gz/zip\n");return 1;}
         static char buf[4096];
         if(fs_jrk_read(path,buf,sizeof(buf))<0){
             kputs("archiwum: brak ");kputs(path);kputs("\n");return 1;}
@@ -211,6 +314,10 @@ static int cmd_archive(const char*args){
     }
     if(streq(op,"extract")||streq(op,"rozpakuj")){
         const char*path=rest[0]?rest:archive_last;
+        int rf=archive_real(path,1);
+        if(rf>=0){kputs("archiwum: rozpakowano plikow: ");putnum(rf);
+            kputs(" do /mnt/jrk (tar/tar.gz/zip)\n");return 1;}
+        if(rf==-1){kputs("archiwum: uszkodzony tar.gz/zip\n");return 1;}
         static char buf[4096];
         if(fs_jrk_read(path,buf,sizeof(buf))<0){
             kputs("archiwum: brak ");kputs(path);kputs("\n");return 1;}
@@ -230,7 +337,7 @@ static int cmd_archive(const char*args){
         kputs("archiwum: rozpakowano plikow: ");putnum(files);
         kputs(" do /mnt/jrk\n");return 1;
     }
-    kputs("archiwum: create|list|extract|gui [plik.jrk] (JRK/RAM)\n");
+    kputs("archiwum: create|list|extract|gui [plik.jrk|.tar|.tar.gz|.zip] (JRK/RAM)\n");
     return 1;
 }
 
@@ -248,5 +355,9 @@ int tools_handle(const char*line){
     if(starts(line,"archiwum "))return cmd_archive(line+9);
     if(streq(line,"tar"))return cmd_archive("");
     if(starts(line,"tar "))return cmd_archive(line+4);
+    if(streq(line,"zip"))return cmd_archive("");
+    if(starts(line,"zip "))return cmd_archive(line+4);
+    if(streq(line,"unzip"))return cmd_archive("");
+    if(starts(line,"unzip "))return cmd_archive(line+6);
     return 0;
 }

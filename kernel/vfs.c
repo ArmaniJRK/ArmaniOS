@@ -13,6 +13,7 @@
 #include "help.h"
 #include "locale.h"
 #include "selinux.h"
+#include "usermode.h"
 
 typedef unsigned long long u64;
 
@@ -454,6 +455,12 @@ static void cat_file(const char *path) {
         return;
     }
     if (streq(path, "/proc/meminfo")) {
+        u64 total_kib = 0, free_kib = 0;
+        usermode_mem_stats(&total_kib, &free_kib);
+        num_str(nb, total_kib);
+        kputs("MemTotal:\t"); kputs(nb); kputs(" KiB\n");
+        num_str(nb, free_kib);
+        kputs("MemFree:\t"); kputs(nb); kputs(" KiB\n");
         num_str(nb, (u64)(&_bss_end - &_load_start) / 1024);
         kputs("KernelRAM:\t"); kputs(nb); kputs(" KiB\n");
         kputs("Filesystem:\tRAM (wirtualny, brak dysku)\n");

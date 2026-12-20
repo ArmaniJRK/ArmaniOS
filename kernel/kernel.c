@@ -43,6 +43,10 @@
 #include "persist.h"
 #include "cython.h"
 #include "selinux.h"
+#include "usermode.h"
+#include "browser.h"
+#include "appclass.h"
+#include "languages.h"
 
 /* Przechwytywanie wyjscia (potoki/przekierowania armash):
    gdy aktywne, kputs pisze do bufora RAM zamiast na serial. */
@@ -155,6 +159,9 @@ static void print_help(void) {
     kputs("  shutdown-sound on|off|play|status - glos sowy przy zamykaniu (domyslnie wlaczony)\n");
     kputs("  persist status|save|load - trwalosc po instalacji (konta/ustawienia/agenci na JRK)\n");
     kputs("  sestatus/getenforce/setenforce/chcon/restorecon - SELinux MAC targeted (ls -Z, id -Z, ps -Z)\n");
+    kputs("  usermode/elf status|memory|test|run [plik.elf] - ring 3, IDT, alokator stron, loader ELF64 (x86_64)\n");
+    kputs("  appclass list|show|run|deps|full|ensure|verify - klasyfikacja i pelna funkcjonalnosc programow\n");
+    kputs("  rustc/cargo/kotlin/ruby/js/node/java/html - jezyki userspace (languages list|test)\n");
     kputs("  useradd/userdel - konta (zainstalowany: zapisywane na JRK)\n");
     kputs("  devmgr rescan|inf <plik.inf> - wykrywanie sprzetu i sterownik .inf (sudo)\n");
     kputs("  input status - klawiatura i mysz PS/2 (x86_64)\n");
@@ -181,6 +188,10 @@ int shell_execute_raw(const char *line) {
        dropdown' to menu, nie adres; bramki powyzej obowiazuja */
     if (desktop_gui_handle(line)) return 1;
     if (selinux_handle(line)) return 1;
+    if (usermode_handle(line)) return 1;
+    if (browser_handle(line)) return 1;
+    if (appclass_handle(line)) return 1;
+    if (languages_handle(line)) return 1;
     if (fs_handle(line)) return 1;
     if (vfs_handle(line)) return 1;
     if (snake_handle(line)) return 1;
@@ -247,6 +258,7 @@ int shell_execute(const char *line) {
 
 void kernel_main(void) {
     serial_init();
+    usermode_init();  /* mapa pamieci, alokator stron, IDT/GDT/TSS, ring 3 */
     kputs("\n");
     kputs("====================================\n");
     kputs("  ArmaniOS, kernel " KERNEL_NAME " " KERNEL_VERSION " - hello!\n");

@@ -37,6 +37,8 @@ struct pip_info {
     const char *name, *import_name, *version, *update_version, *desc;
     int installed, upgraded;
 };
+int pip_package_exists(const char *name);
+int pip_ensure_package(const char *name);
 int pip_count(void);
 void pip_info_at(int i, struct pip_info *out);
 #endif

@@ -1,12 +1,22 @@
-# ArmaniOS — kernel ROBIN 6.5
+# ArmaniOS — kernel ROBIN 7.0
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **6.5**) obsługuje trzy architektury,
+**ROBIN** (aktualna wersja **7.0**) obsługuje trzy architektury,
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
 (alias `apt=getit`), własny system plików **JRK**, agentów AI jako
-administratorów, sieć TCP/IP z HTTPS, IPv6 i Torem oraz **SELinux
-MAC targeted**. Przy starcie lokalny build może odtwarzać prywatny
+administratorów, sieć TCP/IP z HTTPS, IPv6 i Torem, **SELinux
+MAC targeted**, **userspace ring 3 z loaderem ELF64** (x86_64)
+**silnik przeglądarki HTML/CSS/JavaScript** napędzający Brave,
+**klasyfikację aplikacji kernel/userspace/hybryda** z runtime
+aplikacji ring 3, **języki Rust, Kotlin, Ruby, JavaScript,
+Java, Node.js i HTML** w userspace, **75 kodeków
+multimedialnych i playlisty VLC/GOM** oraz **pełną
+funkcjonalność sklasyfikowanych programów**: wszystkie 251
+programów `/bin` ma klasyfikację, zależności (biblioteki
+i pakiety getit/pip), audyt `appclass full` i dociąganie
+brakujących pakietów `appclass ensure` (runtime ring 3
+na x86_64, fallback kernela na ARM/ARM64). Przy starcie lokalny build może odtwarzać prywatny
 głos Armaniego, a przy zamykaniu systemu pohukuje syntezowana
 **sowa** („hu-hu” przez AC97).
 
@@ -17,7 +27,7 @@ i wracają po reboot.
 
 ![Pulpit ArmaniOS](docs/pulpit.png)
 
-## Wydanie 6.5
+## Wydanie 6.5 i bieżący kernel 7.0
 
 Publiczne wydanie to **czyste ISO bez prywatnego głosu startowego**,
 zbudowane wyłącznie z kodu z repozytorium:
@@ -34,8 +44,24 @@ zbudowane wyłącznie z kodu z repozytorium:
 
 Najważniejsze zmiany ostatnich etapów: źródła sieciowe
 `apt`/`getit update` (6.3), SELinux MAC targeted zgodny
-z interfejsem userspace 3.12 (6.4) oraz głos sowy przy zamykaniu
-systemu (6.5). Pełna historia: [CHANGELOG.md](CHANGELOG.md).
+z interfejsem userspace 3.12 (6.4), głos sowy przy zamykaniu
+systemu (6.5), mapa pamięci, alokator stron, IDT wyjątków,
+ring 3, syscall `int 0x80` i loader ELF64 (6.6) oraz silnik
+HTML/CSS/JavaScript w runtime userspace ring 3 podłączony do
+Brave (6.7) oraz klasyfikacja aplikacji kernel/userspace/hybryda,
+runtime aplikacji ring 3, klasyfikacja podczas instalacji
+getit/.deb/.exe/pip i języki Rust/Kotlin/Ruby/JavaScript/Java/
+Node.js/HTML (6.8) oraz pełny rejestr kodeków wideo/audio
+VLC/GOM i playlisty M3U (6.9) oraz pełna funkcjonalność
+wszystkich sklasyfikowanych programów: klasyfikacja 251/251,
+zależności bibliotek/pakietów, `appclass deps|full|ensure|verify`
+i kontrola `tools/check_full.py`, prawdziwy DEFLATE/inflate
+(zlib/gzip) w libz, dekodery pikseli PNG/GIF/BMP w GIMP,
+WAV PCM/G.711 grający przez AC97 DMA, `.deb` z `.tar.gz`,
+archiwa tar/tar.gz/zip (`tar`/`zip`/`unzip`) oraz HTTP/HTTPS
+gzip+chunked (7.0). Publiczne ISO 6.5.0
+pozostaje ostatnim wydaniem; kernel 7.0 jest w repo.
+Pełna historia: [CHANGELOG.md](CHANGELOG.md).
 
 ## Zasady projektu
 
@@ -45,7 +71,7 @@ systemu (6.5). Pełna historia: [CHANGELOG.md](CHANGELOG.md).
   sterownik, pakiet jedną wersję; starsza lub równa wersja jest
   odrzucana jako duplikat.
 - **Każdy program ma `-help` i stronę `man`.** Pilnuje tego
-  `tools/check_help.py` (obecnie 229 programów w `/bin`, 241 stron
+  `tools/check_help.py` (obecnie 251 programów w `/bin`, 265 stron
   man; kontrola obejmuje też komendy pakietów getit oraz parę
   ikony pulpitu ↔ pliki `.desktop`).
 - **GUI odpowiada realnym komendom**, nie makietom. Pola wyboru
@@ -61,9 +87,11 @@ systemu (6.5). Pełna historia: [CHANGELOG.md](CHANGELOG.md).
   (patrz ostatnia sekcja).
 - **`README.md` zawsze od nowa jako całość**, a **`CHANGELOG.md`
   po każdym commicie** — wpis na górze pliku, od początku repo.
-- Testy w QEMU na trzech architekturach przed commitem
-  (`make test-qemu`); commity lokalne, push wykonuje Armani
-  z Termuxa.
+- Testy w QEMU przed commitem: boot trzech architektur
+  (`make test-qemu`) oraz funkcje kernela x86_64
+  (`make test-interrupts test-boot-memory test-usermode
+  test-browser test-appclass test-languages test-media test-full`);
+  commity lokalne, push wykonuje Armani z Termuxa.
 
 ## Architektury, budowanie i uruchamianie
 
@@ -86,6 +114,14 @@ i xorriso):
 make            # kernel x86_64 + ARM + ARM64
 make images     # obrazy live: build/armanios-live.img i .iso
 make test-qemu  # boot w QEMU x86_64/ARM/ARM64 + uname -m
+make test-interrupts   # IDT, UD2 procesu ring 3, TSC/PIT, INT 21h DOS
+make test-boot-memory  # boot BIOS (E820) + UEFI (GetMemoryMap) + alokator
+make test-usermode     # ring 3/ELF/syscall, konta/sudo, SELinux, agenci
+make test-browser      # silnik HTML/CSS/JS ring 3 + Brave engine-test
+make test-media        # kodeki VLC/GOM + playlisty M3U
+make test-full         # pelna funkcjonalnosc programow (appclass full/ensure)
+make browser-runtime   # sam runtime przeglądarki (ELF ring 3)
+make X86_64_CFLAGS=-DUSERMODE_SELFTEST   # probe ELF wbudowany w kernel
 python3 tools/check_help.py   # -help/man + powiązania rejestrów
 ```
 
@@ -101,8 +137,15 @@ make run-live       # ISO live (El Torito BIOS)
 make run-live-uefi  # ISO live (El Torito UEFI)
 ```
 
-CI GitLaba (`.gitlab-ci.yml`) buduje kernel na trzy architektury,
-uruchamia `check_help` i `make test-qemu`. Starszy clang z Debiana
+CI GitLaba (`.gitlab-ci.yml`, obraz `debian:bookworm-slim`)
+instaluje `clang lld llvm make python3 gcc libc6-dev
+qemu-system-x86 qemu-system-arm mtools xorriso ovmf`, uruchamia
+`check_help`, a potem jedną komendą
+`make test-qemu test-interrupts test-boot-memory test-usermode
+test-browser test-appclass test-languages test-media test-full`
+(boot trzech architektur, funkcje kernela x86_64, silnik
+przeglądarki i boot obrazu
+live przez BIOS oraz UEFI/OVMF). Starszy clang z Debiana
 emituje dla ARM32 wywołania runtime `__aeabi_*`; kernel ma własne
 implementacje w `arch/arm/aeabi.c` (dzielenie RTABI zwraca iloraz
 i resztę w rejestrach — rdzenie w C plus naked wrappery
@@ -136,6 +179,167 @@ Sterowanie: `shutdown-sound on|off|play|stop|status`, domyślnie
 włączony; `sound mute` i głośność 0 wyciszają; ustawienie trwałe
 na JRK po instalacji. Na ARM/ARM64 nie ma AC97 — komenda działa,
 ale raportuje brak urządzenia i nic nie gra.
+
+## Userspace x86_64: pamięć, IDT, ring 3 i ELF (6.6, I/O 6.7)
+
+**Mapa pamięci i alokator stron:** HOOD przekazuje kernelowi
+bootinfo v2 z mapą pamięci fizycznej — BIOS przez INT 15h E820,
+UEFI przez GetMemoryMap (konwersja deskryptorów na regiony
+usable/reserved/ACPI/NVS); przy QEMU `-kernel` kernel parsuje
+Multiboot mmap. Na tej mapie działa bitmapowy alokator stron
+4 KiB poniżej 4 GiB (pierwszy MiB, kernel z BSS i bootinfo
+zarezerwowane; alokacje dla tablic/procesów poniżej 1 GiB, bo
+kernel adresuje je identycznie). Raport: `usermode memory`,
+`hood`, `/proc/meminfo` (`MemTotal`/`MemFree` z alokatora).
+
+**IDT, GDT/TSS i ring 3:** IDT obsługuje wyjątki CPU 0–31
+(handler wypisuje wektor, kod błędu i RIP; wyjątek kernela
+zatrzymuje CPU) oraz bramkę syscall `int 0x80` DPL3. Legacy PIC
+jest remapowany na wektory 32–47 (IRQ0 timera nie trafia już
+w double fault) i zamaskowany — wejście nadal działa pollingiem,
+stuby IRQ robią tylko EOI. GDT ma deskryptory user code/data
+i TSS ze stosem kernela; wejście do ring 3 przez `iretq`,
+powrót przez syscall `exit` albo wyjątek procesu.
+
+**Loader ELF64 i syscall ABI:** `usermode run [plik.elf]`
+(alias `elf`) ładuje statyczny ELF64 `ET_EXEC` x86_64 z JRK
+albo wbudowany probe: segmenty `PT_LOAD` mapowane do osobnej
+przestrzeni adresowej procesu (własne PML4/PDPT/PD/PT, strony
+user, W^X/NX według flag segmentów, stos RW/NX 64 KiB), kernel
+identycznie mapowany jako supervisor. Syscall `int 0x80`:
+`read=0` (fd 0, bufor wejścia kernela, walidacja mapowania
+i zapisywalności stron), `write=1` (fd 1/2, na konsolę albo
+przechwytywany do bufora kernela — kanał I/O procesu z 6.7,
+kopiowanie SMAP-aware przez `stac`/`clac`, gdy CPU ma SMAP)
+i `exit=60`; inne numery zwracają `-ENOSYS`. Wyjątek z ring 3 (np. UD2 #6,
+page fault #14) kończy proces i wraca do kernela zamiast
+zatrzymywać system. `usermode test` uruchamia probe
+write/exit=42 i probe UD2; wariant
+`make X86_64_CFLAGS=-DUSERMODE_SELFTEST` wbudowuje probe ELF
+generowane przez `tools/make_usermode_probe.py`
+(`build/usermode_probe.h`, zależność `X86_64_PROBE_DEP`)
+i wykonuje test przy boocie. Agent uruchamia ELF tylko
+z uprawnieniem `kod`; start/koniec/wyjątek trafiają do audytu.
+Ograniczenia: jeden proces naraz, bez schedulera, VFS loadera,
+PIE/dynamic linking i pełnego syscall ABI; aplikacje GUI nadal
+są w kernelu (wyjątek: silnik przeglądarki, niżej). ARM/ARM64
+raportują brak ring 3/ELF wprost.
+
+## Silnik przeglądarki HTML/CSS/JavaScript (6.7)
+
+**Runtime userspace:** na x86_64 dokument renderuje osobny proces
+ring 3 — statyczny ELF64 z `user/browser_runtime.c` i silnikiem
+`kernel/browser_engine.c`, budowany przez Makefile
+(`build/browser_runtime.elf`), osadzony w kernelu jako nagłówek
+bajtowy i uruchamiany loaderem ELF64. Dokument idzie do procesu
+syscallem `read=0`, a protokół renderu (`@title`/`@meta`/
+`@console`/`@link`/`@button` i linie ze stylem) wraca przez
+`write=1` do bufora kernela. Na ARM/ARM64 ten sam silnik działa
+w kernelu jako jawny fallback (brak ring 3/ELF x86_64); tryb
+raportują `browser status` i `brave engine status`, a błąd
+runtime ring 3 przełącza render na fallback z komunikatem
+i wpisem audytu.
+
+**HTML:** parser buduje DOM (do 256 węzłów): tagi, atrybuty
+`id`/`class`/`href`/`src`/`style`/`onclick`/`value`/`type`,
+encje, komentarze, tagi void, surowe `<script>`/`<style>`/
+`<title>`. **CSS:** kaskada selektorów tag/`.klasa`/`#id`/
+potomek z specyficznością, style inline, kolory nazwane/`#rgb`/
+`#rrggbb`/`rgb()`, tło, pogrubienie, kursywa, podkreślenie,
+wyrównanie, `display:none`, rozmiar fontu. **JavaScript:**
+interpreter podzbioru — zmienne, funkcje, `if`/`while`/`for`,
+operatory i stringi (w tym template literals), `console.log`,
+`alert`, `document.getElementById`/`querySelector`, mutacje
+`textContent`/`innerHTML`/`className`/`style`/`title`,
+`classList`, `setAttribute`, `createElement`/`appendChild`,
+`onclick`/`addEventListener`, `setTimeout` (natychmiast),
+`localStorage` w RAM procesu. **Layout:** blokowy z zawijaniem
+68 znaków, nagłówki, listy, tabele, linki, przyciski, pola
+formularzy, obrazy jako placeholdery z `alt`.
+
+**Brave na silniku:** strony HTTP/HTTPS/Tor, `file:///mnt/jrk/
+<plik.html>` i `brave://engine-test` są renderowane do DOM;
+okno GUI rysuje linie z kolorami CSS, pogrubieniem, wyrównaniem
+i rozmiarem nagłówków. Komendy: `brave engine status|test`,
+`brave dom`, `brave links`, `brave click <n>` (link, adresy
+względne rozwiązywane), `brave button <n>` (onclick),
+`brave console`, `brave js <kod>`; terminalowo `browser`/`silnik
+status|test|render <plik.html>|dom|links|buttons|console`
+(bez ikony pulpitu). Agent: nawigacja i klik linku wymagają
+uprawnienia `siec`, a `browser test|render`, `brave js|button|
+engine test` uprawnienia `kod` (lockdown blokuje). Biblioteka
+`libbrowser`, dziedzina agentów `armanios.browser`.
+Uczciwie: bez JIT, modułów, `fetch`/XHR, canvas, obrazów/wideo
+i pobierania zasobów zewnętrznych (skrypty zewnętrzne są liczone
+w statystykach, nie pobierane); dokument do 16 KiB źródła,
+skrypt inline do 1,5 KiB.
+
+![Brave z silnikiem HTML/CSS/JS](docs/brave-engine.png)
+
+## Klasyfikacja aplikacji, języki i pełna funkcjonalność (6.8, 7.0)
+
+**Klasyfikacja kernel/userspace/hybryda** (`appclass`,
+alias `klasyfikacja`): w kernelu zostają sprzęt, sterowniki,
+pamięć, systemy plików, stack sieci, bezpieczeństwo i usługi
+uprzywilejowane. Aplikacje, gry, edytory, multimedia, klienci,
+narzędzia i runtime języków są **userspace** — logika działa
+w procesie ring 3 (`user/app_runtime.c` + `kernel/app_engine.c`,
+jak silnik przeglądarki; ARM/ARM64: jawny fallback kernela).
+GUI z operacjami uprzywilejowanymi (Brave, Dyski, instalator,
+Rufus, menedżer zadań, agenci, getit) to **hybryda**: compositor
+i usługi w kernelu, logika aplikacji w userspace, operacje
+przez sudo/uprawnienia/SELinux/audyt. Komendy:
+`appclass list|kernel|userspace|hybryda|show <app>|run <app>|deps <app>|full [app]|ensure <app|all> [online]|verify|test`;
+klasy kernel nie da się uruchomić jako aplikacji userspace.
+
+**Klasyfikacja podczas instalacji:** każda instalacja getit,
+`.deb`, `.exe` i pip oraz podsumowanie instalatora systemu
+klasyfikuje program od razu (sterownik/firmware/kernel tylko
+jako usługa kernela z sudo i audytem; daemon jako hybryda;
+aplikacja/pakiet/moduł domyślnie userspace), wypisuje klasę
+i powód oraz dopisuje manifest `/mnt/jrk/appclass.txt`.
+
+**Pełna funkcjonalność programów (7.0):** rejestr klasyfikacji
+obejmuje **wszystkie 251 programów `/bin`** (kernel 51,
+userspace 133, hybryda 65) oraz komendy pakietów getit
+i aliasy — razem 265 wpisów. Każdy program ma określone
+**zależności**: biblioteki systemowe z rejestru `libs`
+(26 bibliotek, np. Brave: `libbrowser libnet libssl`,
+VLC/GOM: `libavcodec libavformat libaudio`, SELinux:
+`libselinux`) oraz pakiety wymagane getit/pip (języki:
+`rust/kotlin/ruby/nodejs/openjdk/html5`, HTML/Brave:
+`html5lib/dukpy/beautifulsoup4`, Python: wszystkie moduły pip,
+GIMP: `pillow/matplotlib`, gry: `pygame`, klienci AI/Proton:
+`requests/cryptography`). Komendy: `appclass deps <app>`
+(wymagane biblioteki i pakiety), `appclass full [app]` (audyt:
+klasa, `/bin`, `-help`/`man`, biblioteki, pakiety, runtime),
+`appclass ensure <app|all> [online]` (dociąga brakujące pakiety
+getit/pip; `online` najpierw pobiera indeksy APT przez
+`getit update` HTTP/HTTPS; agent wymaga uprawnienia `getit`)
+oraz `appclass verify` (audyt całości + runtime aplikacji).
+Na hoście pilnuje tego `tools/check_full.py` (też w CI):
+każdy `/bin`, komenda getit i wpis help sklasyfikowane,
+tokeny zależności istnieją w rejestrach. Uczciwie: biblioteki
+są wbudowane w kernel, pakiety getit/pip aktywują się w RAM/JRK,
+a zawartości `.deb` ze zdalnego repo system nie pobiera
+(skompresowane, obca architektura) — `ensure online` pobiera
+indeksy, nie binaria; firmware AMD (`amd-microcode`,
+`amdgpu-firmware`) celowo poza `ensure`, wykrywanie robi
+`amd-info`/`amd-gpu`.
+
+**Języki programowania userspace** (`languages`/`jezyki`):
+**Rust** (`rustc`, `cargo`, `.rs`), **Kotlin** (`kotlin`,
+`kotlinc`, `.kt/.kts`), **Ruby** (`ruby`, `.rb`),
+**JavaScript** (`javascript`, `js`, `.js`), **Java** (`java`,
+`javac`, `.java`), **Node.js** (`node`, `nodejs`, `.js/.mjs/.cjs`)
+i **HTML** (`html`, `.html/.htm`, render w Brave). Każdy ma
+`--version|status|sample|test|-e <kod>|<plik z JRK>`, składnię
+w edytorach Atom/nano/msedit oraz pakiety getit
+(`rust`, `kotlin`, `ruby`, `nodejs`, `openjdk`, `html5`)
+i pip (`html5lib`, `dukpy`). Podzbiory języków wykonuje silnik
+JS Brave w ring 3; HTML/CSS/JS renderuje Brave
+(`brave file:///mnt/jrk/<plik.html>`). Uczciwie: to nie pełne
+rustc/JVM/CRuby/V8 i bez pobierania crate/gem/npm/Maven.
 
 ## Pulpit i aplikacje GUI
 
@@ -172,9 +376,15 @@ na JRK, ustawienia, tryb prywatny, strona `brave://welcome`
 („Privacy. By Default.”). Strona domowa domyślnie
 `https://pl.xhamster.com` (`brave home`, `brave homepage
 [adres|reset]`); po instalacji homepage, ustawienia i zakładki
-trwałe na JRK. Renderowanie to tekst ciała strony HTTP/HTTPS/Tor —
-bez HTML/CSS/JS; Rewards bez portfela BAT, VPN bez WireGuard
-(włączenie = transport Tor).
+trwałe na JRK. Strony renderuje silnik HTML/CSS/JavaScript
+(6.7, sekcja wyżej): `brave brave://engine-test` pokazuje DOM,
+kolory CSS i mutacje JS; Rewards bez portfela BAT, VPN bez
+WireGuard (włączenie = transport Tor). Zrzut strony domowej
+z QEMU: [docs/brave-homepage.png](docs/brave-homepage.png).
+W środowisku testowym sandboxa DNS zwraca adresy 198.18.x.x
+i bezpośrednie połączenie TCP/TLS nie wychodzi na zewnątrz,
+więc Brave uczciwie pokazuje `HTTP 0` i brak treści zamiast
+udawać załadowaną stronę; adres i okno Brave są na zrzucie.
 
 **Dyski (Disk Director)** w stylu Acronis: toolbar operacji, pasek
 partycji, plan operacji i Zastosuj/Cofnij. Dysk live `/dev/sda`
@@ -219,16 +429,21 @@ parsuje do indeksu RAM (max 96 wpisów), cache na JRK. Zawartości
 da się listować/szukać/podglądać. GUI **Programy** listuje getit
 i pip ze statusami. **pip** dla natywnego Pythona (requests, numpy,
 pandas, flask, pygame, pillow, matplotlib, bs4, cryptography,
-pyserial). Instalatory `.deb` (nieskompresowane) i `.exe` (PE/COFF),
+pyserial, html5lib, dukpy). Pakiety językowe getit: `rust`,
+`kotlin`, `ruby`, `nodejs`, `openjdk`, `html5`. Każda instalacja
+getit/.deb/.exe/pip jest od razu klasyfikowana
+kernel/userspace/hybryda (manifest JRK). Instalatory `.deb`
+(nieskompresowane) i `.exe` (PE/COFF),
 minimalna warstwa Win32/DOS (nie Wine ani DOSBox).
 
 **Python:** natywny podzbiór w kernelu (REPL, `python -c`, skrypty
 JRK, biblioteki math/random/time/os/sys/json/string i `armanios`).
 **Cython** (`cython`, alias `c2py`) tłumaczy podzbiór C na Python;
-poza podzbiorem zostawia komentarz TODO. **Biblioteki:** 23 w rejestrze
+poza podzbiorem zostawia komentarz TODO. **Biblioteki:** 26 w rejestrze
 `libs` (libc, libm, libcrypto, libz, libjson, libxml, libsqlite,
 libpng/libjpeg, libnet, libssl, libtor, libusb, libaudio, libgui,
-libavcodec/libavformat, libamd*, libselinux 3.12, libagent).
+libavcodec/libavformat, libamd*, libselinux 3.12, libbrowser,
+libappclass, liblanguages, libagent).
 **VirusTotal CLI** (`vt`) analizuje próbki offline; wysyłka wymaga
 zgody człowieka dla konkretnej próbki i nie odbywa się automatycznie.
 
@@ -333,31 +548,60 @@ z DST. **Język i klawiatura:** polski i angielski, układy `pl`,
 `pl-qwertz`, `en-us`, `en-gb`; po instalacji trwałe na JRK.
 
 Multimedia: GIMP GUI (płótno RAM, warstwy, filtry, eksport PPM/BMP),
-VLC i GOM Audio GUI (listy, odtwarzanie jako oś czasu), rejestr
-19 kodeków; MP3 i H.264 mają prawdziwe parsery, ale nie dekodery
-próbek/pikseli.
+VLC i GOM Audio GUI z playlistami do 32 pozycji. **VLC** ma
+w rejestrze wszystkie obsługiwane kodeki wideo (29: H.261,
+MPEG-1/2/4, H.264, H.265, H.266/VVC, VP8, VP9, AV1, Theora,
+VC-1, RealVideo, MJPEG, ProRes, DNxHD, CineForm, FFV1, Dirac,
+Hap, Lagarith, HuffYUV, FLV1, VP6, SVQ3, Indeo, Cinepak, AVS2,
+LCEVC), a **GOM Audio** wszystkie kodeki audio (35: AAC, HE-AAC,
+ALAC, MP1, MP2, MP3, FLAC, Vorbis, Opus, AC-3, E-AC-3, DTS,
+DTS-HD, TrueHD, PCM, ADPCM, WMA, AMR-NB/WB, GSM, Speex, APE,
+WavPack, TTA, DSD, ATRAC, RealAudio, Musepack, Shorten, QCELP,
+EVRC, iLBC, G.711, G.722, G.726); do tego 11 kodeków obrazu,
+razem **75 kodeków** (`codecs list wideo|audio|obraz`,
+`vlc codecs`, `gom codecs`, `codecs show <kodek>`).
+Rozpoznawanie kontenerów/kodeków po nagłówku i rozszerzeniu
+(MP4/MKV/WebM/AVI/MOV/TS/ASF/FLV/RealMedia/Ogg/WAV/FLAC/MP3
+i formaty audio). Playlisty obu odtwarzaczy:
+`playlist list|add <plik>|remove <nr>|clear|shuffle on|off|
+repeat off|one|all|save [plik.m3u]|load [plik.m3u]`
+(zapis/odczyt M3U na JRK, domyślnie
+`/mnt/jrk/vlc-playlist.m3u` i `/mnt/jrk/gom-playlist.m3u`),
+do tego play/pauza/stop/next/prev/seek/głośność/tempo,
+napisy i ścieżki w VLC oraz equalizer w GOM. MP3 i H.264 mają
+prawdziwe parsery, ale nie dekodery próbek/pikseli; pozostałe
+kodeki mają status wprost w rejestrze (`rejestr` = dekodera brak),
+więc odtwarzanie skompresowanych plików to oś czasu i raport,
+nie dekodowanie klatek/próbek.
 
 ## Struktura repozytorium
 
 ```text
 arch/           boot i linker x86_64, ARM, ARM64 (+ aeabi.c)
 boot/           HOOD BIOS (stage1/stage2) i HOOD UEFI
-kernel/         kernel ROBIN i podsystemy w C
-tools/          check_help.py, test_qemu.py, make_images.py,
+kernel/         kernel ROBIN i podsystemy w C (w tym silnik
+                przeglądarki browser_engine.c)
+user/           runtime userspace ring 3 (browser_runtime.c,
+                app_runtime.c, browser.ld)
+tools/          check_help.py, test_qemu.py,
+                test_kernel_features.py, make_images.py,
                 make_font.py, make_wallpaper.py, make_ca_store.py,
-                make_startup_voice.py
+                make_startup_voice.py, make_usermode_probe.py
 docs/           screenshoty systemu
 private/        prywatny głos startowy (poza git)
 AGENTS.md       zasady pracy nad projektem
 CHANGELOG.md    wszystkie zmiany, wpis po każdym commicie
 README.md       ten plik, zawsze od nowa jako całość
-.gitlab-ci.yml  CI: build 3 architektur + check_help + test-qemu
-Makefile        make / make images / make test-qemu / make run-*
+.gitlab-ci.yml  CI: check_help + test-qemu + test-interrupts
+                + test-boot-memory + test-usermode + test-browser
+                + test-appclass + test-languages + test-media + test-full
+Makefile        make / make images / make test-* / make run-*
 LICENSE         MIT, autor ArmaniJRK
 ```
 
 Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
-[brave](docs/brave.png), [dyski](docs/dyski.png),
+[brave](docs/brave.png), [brave-engine](docs/brave-engine.png),
+[brave-homepage](docs/brave-homepage.png), [dyski](docs/dyski.png),
 [szachy](docs/szachy.png), [atom](docs/atom.png),
 [installer](docs/installer.png), [rufus](docs/rufus.png),
 [protonmail](docs/protonmail.png), [gimp](docs/gimp.png),
@@ -368,6 +612,16 @@ Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
 
 - Testowane tylko w QEMU; brak testu na prawdziwym sprzęcie
   i bootu z prawdziwego USB.
+- Userspace ring 3/ELF jest tylko na x86_64: jeden proces naraz,
+  bez schedulera, VFS loadera, PIE/dynamic linking i pełnego
+  syscall ABI (tylko `read`/`write`/`exit`); logika aplikacji
+  i języków działa w userspace ring 3, ale compositor GUI,
+  framebuffer i usługi uprzywilejowane zostają w kernelu
+  (model hybrydowy), a pełne aplikacje GUI nie są osobnymi
+  procesami z własnymi oknami. Sprzętowe IRQ są zamaskowane (PIC remapowany na
+  32–47, stuby robią EOI), wejście działa pollingiem, PIT ~100 Hz.
+  Alokator stron adresuje alokacje poniżej 1 GiB (bitmapa sięga
+  4 GiB); SMEP/SMAP włączane tylko, gdy CPU je zgłasza.
 - Stan live w RAM znika po reboot (po instalacji JRK i konfiguracja
   trwałe); JRK jeden poziom katalogów; obce FS tylko
   wykrywanie/metadane.
@@ -378,12 +632,20 @@ Screenshoty: [pulpit](docs/pulpit.png), [agenci](docs/agenci.png),
   enumeracja tylko UHCI; transport SSH niezgodny z OpenSSH na drucie;
   getit pobiera indeksy APT, ale nie zawartości `.deb` ze zdalnego
   repo, bez weryfikacji podpisu InRelease.
-- Brave bez silnika HTML/CSS/JS; Rewards bez portfela BAT; VPN bez
-  WireGuard. Aplikacje AI i Proton bez prawdziwego logowania/API/E2E.
-- Bez dekoderów wideo/audio — MP3/H.264 tylko parsery; GIMP bez XCF.
+- Silnik przeglądarki to podzbiór HTML/CSS/JS: bez JIT, modułów,
+  `fetch`/XHR, canvas, obrazów/wideo i zasobów zewnętrznych;
+  dokument do 16 KiB, skrypt inline do 1,5 KiB. Brave Rewards bez
+  portfela BAT; VPN bez WireGuard. Aplikacje AI i Proton bez
+  prawdziwego logowania/API/E2E.
+- Bez dekoderów wideo/audio mimo rejestru 75 kodeków — MP3/H.264
+  tylko parsery, pozostałe status `rejestr`; GIMP bez XCF.
 - SELinux to natywny silnik MAC zgodny z interfejsem userspace 3.12,
   nie port Linux/libselinux; JRK bez xattr.
 - Win32/DOS i Python to minimalne podzbiory; Cython tłumaczy tylko
-  podzbiór C; samonauka to proste wagi TD.
+  podzbiór C; Rust/Kotlin/Ruby/Java/Node.js to podzbiory ArmaniOS
+  na silniku JS Brave (bez pełnego rustc/JVM/CRuby/V8, crate/gem/
+  npm/Maven); samonauka to proste wagi TD.
 - ARM/ARM64: pulpit tekstowy, brak live install, zapisu dysku
-  i AC97 (głos startowy i sowa tam nie grają).
+  i AC97 (głos startowy i sowa tam nie grają); silnik
+  przeglądarki, aplikacji i języków działa tam w kernelu
+  jako fallback.

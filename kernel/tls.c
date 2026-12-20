@@ -5,6 +5,7 @@
 #include "security.h"
 #include "x509.h"
 #include "drivers.h"
+#include "libs.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -980,7 +981,7 @@ static int tls_https_request(struct tls_io *io, const char *host,
         scat(req, nb, 4096);
     }
     scat(req, "\r\nUser-Agent: ArmaniOS-ROBIN (Brave/curl/agents)\r\n"
-              "Accept: */*\r\nConnection: close\r\n", 4096);
+              "Accept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n", 4096);
     if (auth_header && auth_header[0]) {
         scat(req, auth_header, 4096);
         scat(req, "\r\n", 4096);
@@ -1059,6 +1060,27 @@ static int tls_https_request(struct tls_io *io, const char *host,
     int olen = blen < max - 1 ? blen : max - 1;
     out[olen] = 0;
     if (chunked) olen = dechunk(out, olen);
+    /* Content-Encoding: gzip -> inflate (libz) */
+    int gz = 0;
+    for (int i = 0; i + 4 < body_off; i++) {
+        const char *w = "gzip"; int ok = 1;
+        for (int j = 0; j < 4; j++) {
+            char c = resp[i + j];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (c != w[j]) ok = 0;
+        }
+        if (ok) gz = 1;
+    }
+    if (gz && olen > 18) {
+        static unsigned char plain[32768];
+        int pn = lib_gzip_decompress((const unsigned char *)out,
+                                     olen, plain,
+                                     (int)sizeof(plain));
+        if (pn >= 0) {
+            if (pn >= max) pn = max - 1;
+            memc(out, plain, pn); olen = pn; out[olen] = 0;
+        }
+    }
     char ev[96];
     scpy(ev, "net: HTTPS ", 96); scat(ev, method, 96);
     scat(ev, " ", 96); scat(ev, host, 96);

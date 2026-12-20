@@ -154,11 +154,14 @@ static void put_u64(u64 v) {
 
 /* --- bootinfo (uklad jak kernel/bootinfo.h) --- */
 struct boot_disk { u64 blocks; u32 block_size; u32 kind; };
+struct boot_mem_region { u64 base, length; u32 type, attrs; };
 struct boot_info {
     u32 magic, version, boot_type, boot_drive, disk_count, reserved;
     struct boot_disk disks[8];
     char loader[24];
     char cmdline[64];
+    u32 mem_region_count, mem_reserved;
+    struct boot_mem_region mem_regions[64];
 };
 
 static struct boot_info bootinfo;
@@ -199,7 +202,7 @@ static void query_disks(void) {
 
 static void fill_bootinfo(void) {
     bootinfo.magic = 0x484f4f44;
-    bootinfo.version = 1;
+    bootinfo.version = 2;  /* v2: mapa pamieci */
     bootinfo.boot_type = 2; /* UEFI */
     bootinfo.boot_drive = 0;
     const char *name = "HOOD UEFI";
@@ -332,6 +335,28 @@ static void boot_live(void) {
         if (get_memmap(&size, memmap, &key, &desc_size, &desc_ver)
                 != EFI_SUCCESS)
             break;
+        /* bootinfo v2: konwersja deskryptorow UEFI na regiony
+           E820-podobne (1=usable). BootServicesCode/Data po
+           ExitBootServices sa wolne; Loader/Runtime/ACPI nie. */
+        bootinfo.mem_region_count = 0;
+        if (desc_size >= 40) {
+            for (u64 off = 0; off + desc_size <= size &&
+                 bootinfo.mem_region_count < 64; off += desc_size) {
+                const u8 *d = memmap + off;
+                u32 type = *(const u32 *)d;
+                u64 base = *(const u64 *)(d + 8);
+                u64 pages = *(const u64 *)(d + 24);
+                u64 attrs = *(const u64 *)(d + 32);
+                if (!pages) continue;
+                struct boot_mem_region *r =
+                    &bootinfo.mem_regions[bootinfo.mem_region_count++];
+                r->base = base;
+                r->length = pages * 4096;
+                r->attrs = (u32)attrs;
+                r->type = (type == 7 || type == 3 || type == 4) ? 1 :
+                          type == 9 ? 3 : type == 10 ? 4 : 2;
+            }
+        }
         if (ST->boot_services->exit_boot_services(image_handle, key)
                 == EFI_SUCCESS)
             goto exited;

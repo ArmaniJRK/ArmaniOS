@@ -2,6 +2,286 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ROBIN 7.0: pelna funkcjonalnosc sklasyfikowanych programow — 2026-12-20
+
+- **Klasyfikacja kompletna 251/251:** rejestr `appclass`
+  obejmuje wszystkie programy `/bin` (kernel 51, userspace 133,
+  hybryda 65, userspace 146 z zip/unzip; w 6.8 sklasyfikowane bylo tylko 127/249) oraz
+  komendy pakietow getit i aliasy (`Muse`, `hello-win`,
+  `users`, `claude`) — razem 265 wpisów, bez duplikatów.
+  Brakujace programy kernel/hybryda nie wychodza juz jako
+  domyslne userspace i nie da sie ich uruchomic przez
+  `appclass run` wbrew klasie.
+- **Zaleznosci kazdego programu:** biblioteki systemowe
+  z rejestru `libs` (26) i pakiety wymagane getit/pip
+  (`deps_libs()`/`deps_pkgs()` w `kernel/appclass.c`), np.
+  Brave `libbrowser/libnet/libssl` + `getit:html5`,
+  `pip:html5lib/dukpy/beautifulsoup4`; VLC/GOM
+  `libavcodec/libavformat/libaudio`; jezyki pakiety
+  `rust/kotlin/ruby/nodejs/openjdk/html5`; Python wszystkie
+  moduly pip; GIMP `pillow/matplotlib`; gry `pygame`.
+- **Komendy:** `appclass deps <app>`, `appclass full [app]`
+  (audyt: klasa, `/bin`, `-help`/`man` 265 stron, biblioteki,
+  pakiety, runtime), `appclass ensure <app|all> [online]`
+  (dociaga brakujace pakiety getit/pip przez
+  `getit_ensure_package()`/`pip_ensure_package()`;
+  `online` najpierw pobiera indeksy APT `getit update`
+  HTTP/HTTPS; agent wymaga uprawnienia `getit`, audyt),
+  `appclass verify` (audyt calosci + runtime aplikacji).
+  Firmware AMD celowo poza `ensure` (pobieranie/ladowanie
+  niedostepne, wykrywanie `amd-info`/`amd-gpu`); zawartosci
+  `.deb` ze zdalnego repo system nadal nie pobiera.
+- **Kontrola hosta i testy:** nowy `tools/check_full.py`
+  (kazdy `/bin`, komenda getit i wpis help sklasyfikowane,
+  tokeny zaleznosci istnieja w rejestrach) w CI GitLaba;
+  nowy `make test-full` w QEMU x86_64 (full 265/251/251,
+  deps Brave, full VLC, `sudo appclass ensure all` 25 pakietow,
+  verify, Rust sample, import requests po ensure, help/man).
+  README przepisane jako calosc na 7.0.
+
+## ROBIN 6.9: kodeki VLC/GOM, playlisty i strona domowa Brave — 2026-12-20
+
+- **Wszystkie kodeki wideo w VLC (29)** i **wszystkie kodeki
+  audio w GOM Audio (35)** w rejestrze `codecs` (razem 75
+  z 11 kodekami obrazu): H.261, MPEG-1/2/4, H.264, H.265,
+  H.266/VVC, VP8/VP9, AV1, Theora, VC-1, RealVideo, MJPEG,
+  ProRes, DNxHD, CineForm, FFV1, Dirac, Hap, Lagarith,
+  HuffYUV, FLV1, VP6, SVQ3, Indeo, Cinepak, AVS2, LCEVC oraz
+  AAC/HE-AAC/ALAC, MP1/MP2/MP3, FLAC, Vorbis, Opus, AC-3,
+  E-AC-3, DTS/DTS-HD, TrueHD, PCM/ADPCM, WMA, AMR-NB/WB, GSM,
+  Speex, APE, WavPack, TTA, DSD, ATRAC, RealAudio, Musepack,
+  Shorten, QCELP, EVRC, iLBC, G.711/G.722/G.726. Aliasy
+  (avc/hevc/vvc/divx/xvid/wmv/aac+/dd/dd+ itd.), rozpoznawanie
+  po nagłówku i rozszerzeniu, `vlc codecs`, `gom codecs`,
+  `codecs show <kodek>`, liczniki w `codecs list/test`.
+  Uczciwie: MP3/H.264 parsery, PPM/BMP pełne, reszta status
+  `rejestr` = dekodera próbek/pikseli brak.
+- **Playlisty VLC i GOM Audio:** do 32 pozycji,
+  `playlist list|add <plik>|remove <nr>|clear|shuffle on|off|
+  repeat off|one|all|save [plik.m3u]|load [plik.m3u]`
+  (M3U na JRK), repeat/shuffle w osi czasu i `next`, status
+  i GUI pokazują repeat/shuffle i rozmiar listy; przykładowe
+  playlisty po 5 pozycji. `-help`/`man` zaktualizowane
+  (249 programów, 261 stron man).
+- **Strona domowa Brave:** `brave home` na
+  `https://pl.xhamster.com` w QEMU x86_64, zrzut
+  `docs/brave-homepage.png` (1024×768). W sandboxie DNS
+  zwraca 198.18.x.x i bezpośredni TCP/TLS nie wychodzi,
+  więc strona nie załadowała treści (`HTTP 0`, brak treści
+  na zrzucie) — raport uczciwie, bez udawania.
+- **Testy:** nowy `make test-media` (QEMU x86_64, 18 komend:
+  rejestr 29/35/11, VLC/GOM codecs, playlisty add/repeat/
+  shuffle/save M3U/clear/load/remove, help/man) dopisany
+  do CI GitLaba; README przepisane jako całość na 6.9.
+
+## ROBIN 6.8: klasyfikacja aplikacji i języki userspace — 2026-12-20
+
+- **Klasyfikacja kernel/userspace/hybryda** (`appclass`,
+  alias `klasyfikacja`, `kernel/appclass.c`): rejestr aplikacji
+  z klasą i powodem. Kernel: sprzęt, sterowniki, FS, stack,
+  bezpieczeństwo, usługi uprzywilejowane. Userspace: aplikacje,
+  gry, edytory, multimedia, klienci, narzędzia i runtime
+  języków. Hybryda: GUI z operacjami uprzywilejowanymi
+  (Brave, Dyski, instalator, Rufus, agenci, getit).
+  `appclass list|kernel|userspace|hybryda|show|run|test`;
+  klasy kernel nie da się uruchomić jako aplikacji.
+- **Runtime aplikacji ring 3 jak przeglądarka:**
+  `user/app_runtime.c` + `kernel/app_engine.c` — statyczny
+  ELF64 osadzony w kernelu x86_64, syscall read/write/exit,
+  logika aplikacji (Snake, szachy, kodeki, GIMP/VLC/GOM,
+  edytory, pliki, klienci AI/Proton/Remmina/PuTTY, Programy,
+  zegar) poza kernelem; ARM/ARM64 jawny fallback kernela.
+  Compositor/framebuffer i usługi zostają w kernelu.
+- **Klasyfikacja podczas instalacji:** getit, `.deb`, `.exe`,
+  pip i podsumowanie instalatora systemu klasyfikują program
+  od razu (sterownik/firmware/kernel = usługa kernela z sudo
+  i audytem, daemon = hybryda, aplikacja/moduł = userspace),
+  wypisują klasę i powód, manifest `/mnt/jrk/appclass.txt`.
+- **Języki Rust, Kotlin, Ruby, JavaScript, Java, Node.js
+  i HTML** (`languages`/`jezyki`, `kernel/languages.c`):
+  komendy `rustc`, `cargo`, `kotlin`, `kotlinc`, `ruby`,
+  `javascript`, `js`, `node`, `nodejs`, `java`, `javac`,
+  `html` z `--version|status|sample|test|-e|plik JRK`,
+  `-help`/`man` (249 programów `/bin`, 261 stron man).
+  Podzbiory wykonywane silnikiem JS Brave w ring 3, HTML
+  renderowany w Brave; składnia w Atom/nano/msedit; pakiety
+  getit `rust/kotlin/ruby/nodejs/openjdk/html5`, pip
+  `html5lib`/`dukpy`; biblioteki `libappclass`/`liblanguages`,
+  dziedziny agentów `appclass`/`languages` (wykonanie: `kod`).
+  Uczciwie: bez pełnego rustc/JVM/CRuby/V8 i pobierania
+  crate/gem/npm/Maven.
+- **Testy:** `make test-appclass` i `make test-languages`
+  (QEMU x86_64) dopisane do CI GitLaba; README przepisane
+  jako całość na 6.8.
+
+## ROBIN 6.7: silnik przeglądarki HTML/CSS/JavaScript — 2026-12-20
+
+Kontynuacja planu po ROBIN 6.6: browser userspace runtime,
+silniki HTML/CSS/JavaScript, Brave podłączona do silnika
+i testy funkcjonalności przeglądarki.
+
+- **Runtime userspace ring 3:** `user/browser_runtime.c` +
+  `user/browser.ld` — statyczny ELF64 ET_EXEC pod `0x40000000`
+  (W^X: text R+X, data/bss RW+NX), budowany przez Makefile do
+  `build/browser_runtime.elf` i osadzany w kernelu x86_64 jako
+  `build/browser_runtime.h`. Kanał I/O procesu: nowy syscall
+  `read=0` (bufor wejścia kernela, walidacja mapowania
+  i zapisywalności stron, kopiowanie SMAP-aware), `write=1`
+  przechwytywany do bufora kernela (`usermode_run_elf_io`),
+  stos procesu powiększony do 64 KiB (rekurencja parsera JS).
+  ARM/ARM64: ten sam silnik w kernelu jako jawny fallback;
+  błąd runtime ring 3 przełącza render na fallback
+  z komunikatem i audytem.
+- **Silnik HTML/CSS/JS** (`kernel/browser_engine.c/.h`, czysty
+  freestanding C bez libc, ten sam kod w ring 3 i w kernelu):
+  parser HTML buduje DOM (256 węzłów, atrybuty
+  id/class/href/src/style/onclick/value/type, encje, tagi void,
+  surowe script/style/title); CSS z kaskadą selektorów
+  tag/.klasa/#id/potomek, specyficznością, stylami inline,
+  kolorami (nazwane/#rgb/#rrggbb/rgb()), tłem, pogrubieniem,
+  kursywą, podkreśleniem, wyrównaniem, display:none i rozmiarem
+  fontu; interpreter JavaScript (zmienne, funkcje, if/while/for,
+  operatory, stringi i template literals, console/alert,
+  document.getElementById/querySelector, mutacje
+  textContent/innerHTML/className/style/title, classList,
+  setAttribute, createElement/appendChild, onclick/
+  addEventListener, setTimeout natychmiast, localStorage w RAM);
+  layout blokowy z zawijaniem, nagłówki, listy, tabele, linki,
+  przyciski, formularze, obrazy jako placeholdery alt. Protokół
+  renderu: @title/@meta/@console/@link/@button + linie ze stylem.
+  Uczciwie: bez JIT/modułów/fetch/canvas/obrazów/wideo; skrypty
+  zewnętrzne liczone, nie pobierane.
+- **Brave podłączona do silnika** (`kernel/browser.c/.h`,
+  `kernel/fs.c`, `kernel/desktop.c`): strony HTTP/HTTPS/Tor,
+  `file:///mnt/jrk/<plik.html>` i nowa `brave://engine-test`
+  renderowane do DOM zamiast surowego ciała strony; okno GUI
+  rysuje linie z kolorami CSS, pogrubieniem, wyrównaniem
+  i rozmiarem nagłówków (zrzut `docs/brave-engine.png`).
+  Komendy `brave engine status|test`, `brave dom`, `brave links`,
+  `brave click <n>` (adresy względne rozwiązywane),
+  `brave button <n>` (onclick), `brave console`, `brave js <kod>`
+  oraz terminalowe `browser`/`silnik
+  status|test|render|dom|links|buttons|console` (bez ikony
+  pulpitu). Karty/historia/zakładki/pobieranie/Shields/Rewards/
+  VPN/tryb prywatny/wyszukiwanie/zoom/homepage bez zmian.
+- **Rejestry i uprawnienia:** programy `browser` i `silnik`
+  w `/bin` z `-help`/`man` (233 programy, 245 stron man,
+  `tools/check_help.py` OK), biblioteka `libbrowser` (24
+  w rejestrze `libs`), dziedzina agentów `armanios.browser`.
+  Bramka agentów: nawigacja i `brave click` wymagają `siec`,
+  `browser test|render` oraz `brave js|button|engine test`
+  wymagają `kod` (lockdown blokuje); audyt jak pozostałe komendy.
+- **Testy:** nowy `make test-browser`
+  (`tools/test_kernel_features.py browser`, dopisany do CI
+  GitLaba): tryb ring 3, selftest silnika (DOM/CSS/JS/console/
+  linki/przyciski/onclick/extra JS), `brave://engine-test`,
+  dom/links/button/console/js/click, `-help`/`man`, regresja
+  syscall ABI. Build x86_64/ARM/ARM64 bez ostrzeżeń;
+  `make test-qemu`, `test-interrupts`, `test-usermode`
+  i `test-browser` PASS w QEMU. README przepisany od nowa
+  jako całość systemu (ROBIN 6.7).
+
+## ROBIN 6.6: mapa pamięci, IDT, ring 3 i ELF userspace — 2026-12-19
+
+Zastosowane zmiany ze screenów Armaniego (etapy przygotowania
+userspace), na bazie ROBIN 6.5 i commita CI `89218bc`:
+
+- **Mapa pamięci i alokator stron x86_64:** bootinfo HOOD v2
+  (`kernel/bootinfo.h`) niesie do 64 regionów pamięci fizycznej.
+  HOOD BIOS wypełnia je z INT 15h E820, HOOD UEFI z GetMemoryMap
+  (konwersja deskryptorów: Conventional/BootServices = usable,
+  ACPI reclaim/NVS, reszta reserved), a przy QEMU `-kernel`
+  kernel parsuje Multiboot mmap (fallback `mem_upper`, a bez mapy
+  jawne założenie 128 MiB). Bitmapowy alokator stron 4 KiB
+  poniżej 4 GiB zeruje przydzielane strony i zwalnia je; pierwszy
+  MiB, kernel z BSS i bootinfo są zarezerwowane. Kernel buduje
+  własne tablice stron (identity 4 GiB, strony 2 MiB supervisor)
+  i sprawdza translację adresu kernela przy boocie. Raporty:
+  `usermode memory`, `hood` (liczba regionów), `/proc/meminfo`
+  (`MemTotal`/`MemFree` z alokatora).
+- **IDT wyjątków:** IDT x86_64 dla wyjątków CPU 0–31 (stuby
+  z kodem błędu albo dummy, handler wypisuje wektor/error/RIP,
+  dla #14 także CR2; wyjątek kernela zatrzymuje CPU). Legacy PIC
+  remapowany na wektory 32–47 i zamaskowany (IRQ0 timera nie
+  trafia już w wektor 8 double fault), stuby IRQ robią EOI;
+  wejście nadal pollingiem, PIT ~100 Hz.
+- **Ring 3 i syscall ABI:** GDT z deskryptorami user code/data
+  DPL3 i TSS ze stosem kernela, wejście do ring 3 przez `iretq`
+  (CS=0x1b, SS=0x23), bramka `int 0x80` DPL3: `write=1`
+  (fd 1/2, walidacja zakresu/mapowania, kopiowanie SMAP-aware
+  `stac`/`clac`) i `exit=60`, inne numery `-ENOSYS`. NXE oraz
+  SMEP/SMAP włączane, gdy CPU je zgłasza.
+- **ELF userspace i odzyskiwanie po błędzie procesu:** loader
+  statycznych ELF64 `ET_EXEC` x86_64 (`kernel/usermode.c`,
+  komendy `usermode`/`elf status|memory|test|run [plik.elf]|fault`,
+  `-help`/`man`, agent tylko z uprawnieniem `kod`, audyt):
+  segmenty `PT_LOAD` mapowane do osobnej przestrzeni adresowej
+  procesu (własne PML4/PDPT/PD/PT, strony user, W^X/NX według
+  flag, segment RWX odrzucany, stos RW/NX), synchroniczne
+  load/run/destroy. Wyjątek z ring 3 kończy proces i wraca do
+  kernela zamiast zatrzymywać system. Ograniczenia: jeden proces
+  naraz, bez schedulera, VFS loadera, PIE/dynamic linking
+  i pełnego syscall ABI; aplikacje i przeglądarka nadal w kernelu.
+  ARM/ARM64 raportują brak ring 3/ELF wprost.
+- **Makefile:** `X86_64_CFLAGS ?=` oraz
+  `X86_64_PROBE_DEP := $(if $(findstring USERMODE_SELFTEST,$(X86_64_CFLAGS)),$(BUILD)/usermode_probe.h)`;
+  `tools/make_usermode_probe.py` generuje probe ELF (write/exit=42
+  i UD2), a build z `-DUSERMODE_SELFTEST` wykonuje test przy
+  boocie. `kernel/usermode.c` budowany na trzech architekturach,
+  `arch/x86_64/usermode.S` tylko x86_64.
+- **Testy:** `tools/test_kernel_features.py` zaktualizowany do
+  6.6 (interrupts: UD2 procesu ring 3 i shell po nim;
+  boot-memory: mapa E820/UEFI, MemTotal/MemFree, `usermode
+  memory`; usermode: status/memory/test ELF + konta/sudo,
+  SELinux, obserwator przez `sudo agents exec` z hasłem);
+  poprawione asercje regex (`/proc/uptime` CR, `uid=1000(armani)`).
+  Lokalnie: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń,
+  `check_help.py` OK (231 programów /bin, 243 strony man),
+  `make test-qemu` PASS ×3, `make test-interrupts` PASS,
+  `make test-usermode` PASS (probe write/exit=42, UD2 #6,
+  kernel działa dalej), `make images` +
+  `make test-boot-memory` PASS (BIOS E820 i UEFI GetMemoryMap),
+  build `USERMODE_SELFTEST` PASS przy boocie. CI GitLaba bez
+  zmian w komendzie: te same cele zweryfikuje pipeline po pushu.
+- **README** przepisane jako całość do ROBIN 6.6 (sekcja
+  userspace: mapa/alokator/IDT/ring 3/ELF/syscall, uczciwe
+  ograniczenia zamiast dawnych braków IDT/ring 3/mapy pamięci).
+
+## CI: mtools/xorriso/ovmf i testy funkcji kernela — 2026-12-19 (bez podbicia wersji, ROBIN 6.5)
+
+- **`.gitlab-ci.yml` według zmiany Armaniego:** instalacja
+  `clang lld llvm make python3 gcc libc6-dev qemu-system-x86
+  qemu-system-arm mtools xorriso ovmf`, a script po `check_help`
+  wykonuje jedną komendę
+  `make test-qemu test-interrupts test-boot-memory test-usermode`
+  (wcześniej osobno `make` i `make test-qemu`).
+- **Nowe cele Makefile** `test-interrupts`, `test-boot-memory`
+  i `test-usermode` (skrypt `tools/test_kernel_features.py`,
+  QEMU x86_64, serial, komendy po promptcie armash, asercje
+  per komenda):
+  - `test-interrupts` — licznik TSC/PIT (`uptime`,
+    `/proc/uptime`) i obsługa INT 21h warstwy DOS (`win32 list`).
+    Kernel nie ma jeszcze IDT ani sprzętowych IRQ (wejście
+    pollingiem), więc test nie udaje testu IRQ.
+  - `test-boot-memory` — boot obrazu live end-to-end przez HOOD
+    BIOS (MBR) i HOOD UEFI (OVMF, kopia VARS w temp), raport
+    bootinfo (`hood`) i pamięci kernela (`/proc/meminfo`,
+    `/proc/version`); zależy od `make images` (mtools, xorriso).
+    Mapy pamięci E820/UEFI bootloader jeszcze nie przekazuje.
+  - `test-usermode` — konta uid/gid i sudo, kontekst SELinux
+    i tryb Enforcing, agent-obserwator wykonuje odczyt, a
+    instalacja pakietu jest mu odmawiana. Kernel nie ma jeszcze
+    ring 3; izolacja to konta, SELinux i uprawnienia agentów.
+- `tools/test_kernel_features.py --selftest` sprawdza logikę
+  asercji na syntetycznych odpowiedziach bez QEMU.
+- **README** zaktualizowane jako całość systemu: cele testowe,
+  pakiety CI i komenda pipeline, struktura repo oraz uczciwe
+  braki (IDT/IRQ, ring 3, mapa pamięci E820/UEFI).
+- Testy lokalne: czysty `make` x86_64/ARM/ARM64 bez ostrzeżeń,
+  `check_help.py` OK (229 programów, 241 man), `--selftest` PASS.
+  W tym środowisku nie ma QEMU/mtools/xorriso/OVMF, więc przebieg
+  QEMU nowych celów zweryfikuje pipeline GitLaba po pushu.
+
 ## Release ROBIN 6.5.0: README od nowa i czyste ISO — 2026-12-19 (bez podbicia wersji, ROBIN 6.5)
 
 - **README przepisane od nowa jako podsumowanie systemu jako

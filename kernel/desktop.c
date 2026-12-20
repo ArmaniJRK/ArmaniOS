@@ -23,6 +23,7 @@
 #include "security.h"
 #include "font8x16.h"
 #include "fs.h"
+#include "browser.h"
 #include "tasks.h"
 #include "installer.h"
 #include "input.h"
@@ -149,7 +150,7 @@ static int app_by_name(const char *name){
         {"bezpieczenstwo",6},{"security",6},{"brave",7},
         {"zadania",8},{"taskmgr",8},{"urzadzenia",9},{"devmgr",9},
         {"instalator",10},{"installer",10},{"zainstaluj",10},
-        {"mc",11},{"archiwum",12},{"tar",12},{"atom",13},
+        {"mc",11},{"archiwum",12},{"tar",12},{"zip",12},{"unzip",12},{"atom",13},
         {"programy",14},{"sklep",14},{"store",14},{"pip",14},
         {"nano",15},{"msedit",16},{"remmina",17},{"putty",18},
         {"dzwiek",19},{"mikser",19},{"sound",19},{"alsamixer",19},
@@ -1306,7 +1307,9 @@ static const struct gui_opt o_brave[] = {
     GO("downloads","brave brave://downloads"),
     GO("rewards","brave brave://rewards"),
     GO("shields","brave brave://shields"),
-    GO("vpn","brave brave://vpn") };
+    GO("vpn","brave brave://vpn"),
+    GO("engine-test","brave brave://engine-test"),
+    GO("engine","brave engine status"), GO("dom","brave dom") };
 static const struct gui_opt o_tasks[] = {
     GO("snake","taskmgr select snake"), GO("brave","taskmgr select brave"),
     GO("atom","taskmgr select atom") };
@@ -2179,6 +2182,44 @@ static void fb_draw_brave(int wx, int wy, int ww, int wh) {
         if (net_transport_is_tor() || brave_vpn_on())
             scat(tr, " (Tor)", 64);
         fb_text(wx + 14, py + 8, tr, 0xFFFFFF);
+    } else if (browser_has_document() && browser_line_count() > 0 &&
+               (streq(url, "brave://engine-test") ||
+                starts(url, "file://") || starts(url, "http://") ||
+                starts(url, "https://"))) {
+        /* dokument HTML/CSS/JS: linie ze stylem silnika
+           (kolory tla/tekstu, pogrubienie, wyrownanie, rozmiar) */
+        { char t0[80]; unsigned bg0 = 0xFFFFFF;
+          browser_styled_line(0, t0, sizeof(t0), 0, &bg0, 0, 0, 0);
+          fb_rect(wx, py, ww, ph, bg0); }
+        int ty = py + 14;
+        for (int r = 0; r < browser_line_count() &&
+                        ty < wy + wh - 70; r++) {
+            char text[80];
+            unsigned fg = 0x111111, bg = 0xFFFFFF;
+            int bold = 0, align = 0, size = 1;
+            if (!browser_styled_line(r, text, sizeof(text),
+                                     &fg, &bg, &bold, &align, &size))
+                break;
+            int scale = size >= 3 ? 2 : 1;
+            int lh = scale == 2 ? 40 : 22;
+            fb_rect(wx + 8, ty - 4, ww - 16, lh, bg);
+            int tw2 = slen(text) * 8 * scale;
+            int tx = wx + 36;
+            if (align == 1) tx = wx + (ww - tw2) / 2;
+            else if (align == 2) tx = wx + ww - 36 - tw2;
+            if (tx < wx + 12) tx = wx + 12;
+            if (scale == 2) {
+                fb_text_big(tx, ty, text, fg, 2);
+                if (bold) fb_text_big(tx + 2, ty, text, fg, 2);
+            } else {
+                fb_text(tx, ty, text, fg);
+                if (bold) fb_text(tx + 1, ty, text, fg);
+            }
+            ty += lh;
+        }
+        fb_text(wx + 36, wy + wh - 84,
+                "silnik HTML/CSS/JS: brave dom|links|click|button|console|js",
+                0x5F6368);
     } else {
         /* tresc strony / brave:// na bialym tle */
         fb_rect(wx, py, ww, ph, priv ? 0x1E1E2E : 0xFFFFFF);

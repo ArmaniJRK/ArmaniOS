@@ -8,6 +8,7 @@
 #include "getit.h"
 #include "locale.h"
 #include "persist.h"
+#include "appclass.h"
 
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -173,6 +174,10 @@ static void summary(void) {
         for (int i = 1; i < n; i++) { kputs("    "); kputs(lines[i]); kputs("\n"); }
     }
     if (inst_pendrive) kputs("  cel: PENDRIVE USB /dev/sdb (mass storage)\n");
+    kputs("  klasyfikacja aplikacji: kernel=sterowniki/FS/stack/bezpieczenstwo, "
+          "userspace=aplikacje/gry/edytory/multimedia/jezyki, "
+          "hybryda=GUI+uslugi uprzywilejowane (appclass list)\n");
+    kputs("  jezyki userspace: Rust Kotlin Ruby JavaScript Java Node.js HTML\n");
     kputs("  UWAGA: cala zawartosc dysku docelowego/pendrive zostanie usunieta.\n");
     kputs("  Start: sudo installer run INSTALUJ\n");
 }

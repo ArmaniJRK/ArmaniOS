@@ -40,6 +40,9 @@ void getit_print_sources(void);
 /* Katalog producentow sterownikow 3rd party (instalator). */
 /* Katalog pakietow dla GUI Programy (sklep): status i aktualizacje
    newest-wins (zainstalowana wersja -> dostepna nowsza). */
+int getit_ensure_package(const char *name);
+int getit_package_installed(const char *name);
+int getit_package_exists(const char *name);
 int getit_pkg_count(void);
 const char *getit_pkg_name(int i);
 const char *getit_pkg_desc(int i);

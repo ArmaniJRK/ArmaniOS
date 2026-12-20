@@ -12,6 +12,7 @@
 #include "tls.h"
 #include "x509.h"
 #include "tornet.h"
+#include "libs.h"
 
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -812,7 +813,7 @@ static int netstack_http_request_depth(const char *url,
     scat(req, path, 4096);
     scat(req, " HTTP/1.0\r\nHost: ", 4096); scat(req, host, 4096);
     scat(req, "\r\nUser-Agent: ArmaniOS-ROBIN/" KERNEL_VERSION
-              "\r\nConnection: close\r\n", 4096);
+              "\r\nAccept-Encoding: gzip\r\nConnection: close\r\n", 4096);
     if (auth_header && auth_header[0]) {
         scat(req, auth_header, 4096); scat(req, "\r\n", 4096);
     }
@@ -890,9 +891,59 @@ static int netstack_http_request_depth(const char *url,
             body_off = i + 4; break;
         }
     int blen = tcp_rx_len - body_off;
+    /* chunked + gzip (Content-Encoding) jak w HTTPS */
+    int chunked = 0, gz = 0;
+    for (int i = 0; i + 7 < body_off; i++) {
+        const char *words[2] = { "chunked", "gzip" };
+        for (int k = 0; k < 2; k++) {
+            int ok = 1;
+            for (int j = 0; words[k][j]; j++) {
+                char c = (char)tcp_rx[i + j];
+                if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                if (c != words[k][j]) ok = 0;
+            }
+            if (ok && k == 0) chunked = 1;
+            if (ok && k == 1) gz = 1;
+        }
+    }
     if (blen >= max) blen = max - 1;
     for (int i = 0; i < blen; i++) out[i] = (char)tcp_rx[body_off + i];
     out[blen] = 0;
+    if (chunked) {
+        int r = 0, w = 0;
+        while (r < blen) {
+            int size = 0, digits = 0;
+            while (r < blen && out[r] != '\r' && out[r] != '\n') {
+                char c = out[r++]; int v = -1;
+                if (c >= '0' && c <= '9') v = c - '0';
+                else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+                else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+                else if (c == ';') {
+                    while (r < blen && out[r] != '\r' &&
+                           out[r] != '\n') r++;
+                    break;
+                }
+                if (v >= 0) { size = size * 16 + v; digits++; }
+            }
+            while (r < blen && (out[r] == '\r' || out[r] == '\n')) r++;
+            if (!digits || !size) break;
+            if (size > blen - r) size = blen - r;
+            for (int i = 0; i < size; i++) out[w++] = out[r++];
+            while (r < blen && (out[r] == '\r' || out[r] == '\n')) r++;
+        }
+        blen = w; out[blen] = 0;
+    }
+    if (gz && blen > 18) {
+        static unsigned char plain[32768];
+        int pn = lib_gzip_decompress((const unsigned char *)out,
+                                     blen, plain,
+                                     (int)sizeof(plain));
+        if (pn >= 0) {
+            if (pn >= max) pn = max - 1;
+            for (int i = 0; i < pn; i++) out[i] = (char)plain[i];
+            blen = pn; out[blen] = 0;
+        }
+    }
     char ev[96]; scpy(ev, "net: HTTP ", 96); scat(ev, method, 96);
     scat(ev, " ", 96); scat(ev, host, 96);
     security_event(ev);

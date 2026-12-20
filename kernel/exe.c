@@ -11,6 +11,7 @@
    jako komenda shella. Instalacja wymaga sudo/root oraz
    potwierdzenia slowem INSTALUJ i jest audytowana. */
 #include "exe.h"
+#include "appclass.h"
 #include "fs.h"
 #include "users.h"
 #include "security.h"
@@ -267,6 +268,7 @@ static int cmd_install_exe(const char *arg, int confirmed) {
     kputs(" "); kputs(ver); kputs(" z "); kputs(path);
     kputs("\n  manifest: "); kputs(mpath);
     kputs("\n  uruchom: "); kputs(name); kputs("\n");
+    appclass_install_event("exe", name, "program z instalatora .exe", payload);
     security_event("exe: zainstalowano program z instalatora .exe");
     return 1;
 }

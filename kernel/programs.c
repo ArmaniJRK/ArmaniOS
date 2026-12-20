@@ -14,6 +14,7 @@
 #include "getit.h"
 #include "security.h"
 #include "desktop.h"
+#include "appclass.h"
 
 typedef unsigned long long u64;
 static int streq(const char *a, const char *b) {
@@ -1120,6 +1121,8 @@ static struct pip_pkg pip_repo[] = {
     { "beautifulsoup4", "bs4", "4.12", "4.13", "parser HTML (import bs4)", 0, 0 },
     { "cryptography", "cryptography", "42.0", "43.0", "kryptografia (modul zastepczy)", 0, 0 },
     { "pyserial", "serial", "3.5", "3.6", "port szeregowy (import serial)", 0, 0 },
+    { "html5lib", "html5lib", "1.1", "1.2", "parser HTML5 (wspolpraca z Brave/silnikiem HTML)", 0, 0 },
+    { "dukpy", "dukpy", "0.3", "0.4", "JavaScript z Pythona (silnik Brave userspace)", 0, 0 },
 };
 #define NPIP (int)(sizeof(pip_repo) / sizeof(pip_repo[0]))
 int pip_count(void) { return NPIP; }
@@ -1132,6 +1135,7 @@ void pip_info_at(int i, struct pip_info *out) {
     out->installed = pip_repo[i].installed;
     out->upgraded = pip_repo[i].upgraded;
 }
+static int pip_handle(const char *args);
 static struct pip_pkg *pip_find(const char *name) {
     for (int i = 0; i < NPIP; i++)
         if (streq(pip_repo[i].name, name) ||
@@ -1151,6 +1155,17 @@ const char *pip_module_desc(const char *import_name) {
     struct pip_pkg *p = pip_find(import_name);
     return p ? p->desc : "";
 }
+/* appclass ensure (7.0): modul pip wymagany przez program. */
+int pip_package_exists(const char *name) { return pip_find(name) != 0; }
+int pip_ensure_package(const char *name) {
+    struct pip_pkg *p = pip_find(name);
+    if (!p) return 0;
+    if (p->installed) return 1;
+    char line[64]; scpy(line, "install ", 64); scat(line, p->name, 64);
+    pip_handle(line);
+    return p->installed;
+}
+
 static void pip_write_module(struct pip_pkg *p) {
     char path[64], body[256];
     scpy(path, "/mnt/jrk/", 64); scat(path, p->import_name, 64);
@@ -1240,6 +1255,7 @@ static int pip_handle(const char *args) {
         kputs(p->upgraded ? p->update_version : p->version);
         kputs(" (import "); kputs(p->import_name); kputs(")\n");
         pip_write_module(p);
+        appclass_install_event("pip", p->name, p->desc, p->import_name);
         security_event(upgrade ? "pip: aktualizacja pakietu"
                                : "pip: instalacja pakietu");
         return 1;

@@ -11,6 +11,7 @@
 #include "tornet.h"
 #include "persist.h"
 #include "selinux.h"
+#include "browser.h"
 
 typedef unsigned int u32; typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -568,8 +569,11 @@ void fs_jrk_transform(void (*fn)(unsigned char *data, int len, unsigned seed)){
    shields|vpn|newtab|welcome|version, wyszukiwanie z paska
    adresu, tryb prywatny, HTTP/HTTPS (TLS 1.3) i .onion/Tor
    przez tornet. Strona domowa: https://pl.xhamster.com.
-   Uczciwie: silnik renderowania to tekst ciala strony
-   (bez HTML/CSS/JS, obrazow i wideo), Rewards bez portfela
+   Silnik HTML/CSS/JavaScript (6.7): runtime userspace ring 3
+   na x86_64, fallback kernela na ARM/ARM64; strony http/https/
+   Tor, file:// z JRK i brave://engine-test renderowane do DOM
+   ze stylem (brave dom|links|click|button|console|js).
+   Uczciwie: bez obrazow/wideo/JIT/fetch, Rewards bez portfela
    BAT/krypto, VPN bez tunelu WireGuard (wlaczenie przechodzi
    na transport Tor), pobieranie do bufora 4 KiB. */
 #define BRAVE_DEFAULT_HOMEPAGE "https://pl.xhamster.com"
@@ -634,6 +638,7 @@ const char *brave_tab_title_at(int i) {
     if (streq(u, "brave://shields")) return "Brave Shields";
     if (streq(u, "brave://vpn")) return "Brave VPN";
     if (streq(u, "brave://version")) return "O Brave";
+    if (streq(u, "brave://engine-test")) return "Silnik Brave - test";
     if (starts(u, "https://")) return u + 8;
     if (starts(u, "http://")) return u + 7;
     return u;
@@ -725,7 +730,34 @@ static int brave_fetch(const char *url) {
     else if (via_tor)
         kputs("brave: pobrano przez Tor (tornet SOCKS5)\n");
     if (n >= 0 && brave_shields) brave_blocked += 3;
+    if (n > 0) {
+        /* cialo strony przez silnik HTML/CSS/JS (ring 3/fallback) */
+        if (!browser_render_document(url, brave_page, n, -1, 0))
+            browser_clear_document();
+    } else if (n == 0) browser_clear_document();
     return n;
+}
+/* Dokument lokalny: brave://engine-test albo file:///mnt/jrk/... */
+static int brave_render_local(const char *url) {
+    if (streq(url, "brave://engine-test")) {
+        const char *html = browser_test_page_html();
+        int n = 0; while (html[n]) n++;
+        return browser_render_document(url, html, n, -1, 0);
+    }
+    if (starts(url, "file://")) {
+        const char *path = url + 7;
+        static char file_buf[16384];
+        int n = fs_jrk_read(path, file_buf, (int)sizeof(file_buf));
+        if (n <= 0) {
+            kputs("brave: nie moge odczytac pliku ");
+            kputs(path);
+            kputs(" (JRK zamontowany? sudo mkfs.jrk, mount)\n");
+            browser_clear_document();
+            return 0;
+        }
+        return browser_render_document(url, file_buf, n, -1, 0);
+    }
+    return 0;
 }
 static void brave_navigate(const char *url) {
     struct brave_tab *t = brave_cur();
@@ -745,7 +777,15 @@ static void brave_navigate(const char *url) {
     brave_history_add(url);
     if (starts(url, "http://") || starts(url, "https://"))
         brave_fetch(url);
-    else { t->status = 0; brave_page[0] = 0; }
+    else if (streq(url, "brave://engine-test") || starts(url, "file://")) {
+        t->status = 200;
+        brave_page[0] = 0;
+        brave_render_local(url);
+    } else {
+        t->status = 0;
+        brave_page[0] = 0;
+        browser_clear_document();
+    }
 }
 /* Adres z paska: pelny URL, domena albo zapytanie wyszukiwarki. */
 static void brave_open_address(const char *addr) {
@@ -926,12 +966,23 @@ int brave_gui_lines(char lines[][72], int max) {
         brave_line_cat(lines, &i, "prywatnosc daje transport Tor demona.", 0);
     } else if (streq(url, "brave://version")) {
         brave_line_cat(lines, &i, "Brave dla ArmaniOS (kernel ROBIN)", 0);
-        brave_line_cat(lines, &i, "Silnik: tekst ciala strony HTTP/HTTPS/Tor,", 0);
-        brave_line_cat(lines, &i, "bez HTML/CSS/JS/obrazow/wideo (uczciwie).", 0);
+        brave_line_cat(lines, &i, "Silnik HTML/CSS/JavaScript: ", browser_mode());
+        brave_line_cat(lines, &i, "Test: brave brave://engine-test, browser test", 0);
+        brave_line_cat(lines, &i, "Uczciwie: bez obrazow/wideo/JIT/fetch.", 0);
         brave_line_cat(lines, &i, "Strona domowa: ", brave_homepage);
-    } else if (starts(url, "file://")) {
-        brave_line_cat(lines, &i, "Plik lokalny: ", url + 7);
-        brave_line_cat(lines, &i, "(tresc: cat <plik> w terminalu)", 0);
+    } else if (streq(url, "brave://engine-test") ||
+               starts(url, "file://")) {
+        if (browser_has_document()) {
+            brave_line_cat(lines, &i, "Tytul: ", browser_doc_title());
+            for (int r = 0; r < browser_line_count() && i < max - 1; r++) {
+                char text[80];
+                if (browser_styled_line(r, text, sizeof(text),
+                                        0, 0, 0, 0, 0))
+                    brave_line_cat(lines, &i, text, 0);
+            }
+        } else
+            brave_line_cat(lines, &i,
+                "(brak dokumentu - brave reload)", 0);
     } else if (starts(url, "http://") || starts(url, "https://")) {
         char lb[72]; scpy(lb, "HTTP ", sizeof(lb));
         char nb[12]; num(nb, (u64)brave_cur()->status);
@@ -939,6 +990,19 @@ int brave_gui_lines(char lines[][72], int max) {
         scat(lb, starts(url, "https://")
              ? " (TLS 1.3, magazyn CA)" : " (stack TCP/IP)", sizeof(lb));
         brave_line_cat(lines, &i, lb, 0);
+        if (browser_has_document() && browser_line_count() > 0) {
+            brave_line_cat(lines, &i, "Tytul: ", browser_doc_title());
+            for (int r = 0; r < browser_line_count() && i < max - 1; r++) {
+                char text[80];
+                if (browser_styled_line(r, text, sizeof(text),
+                                        0, 0, 0, 0, 0))
+                    brave_line_cat(lines, &i, text, 0);
+            }
+            if (i < max)
+                brave_line_cat(lines, &i,
+                    "brave dom|links|click <n>|button <n>|console|js <kod>", 0);
+            return i < max ? i : max;
+        }
         const char *p = brave_page;
         while (*p && i < max - 1) {
             int n = 0; lines[i][0] = 0;
@@ -957,7 +1021,7 @@ int brave_gui_lines(char lines[][72], int max) {
     }
     if (i < max)
         brave_line_cat(lines, &i,
-            "brave tab|back|forward|reload|bookmark|history|download", 0);
+            "brave tab|back|forward|reload|bookmark|history|download|engine|dom", 0);
     return i < max ? i : max;
 }
 static void brave_print_window(void) {
@@ -987,6 +1051,9 @@ static void brave_tab_new(const char *url) {
     kputs(": "); kputs(url); kputs("\n");
     if (starts(url, "http://") || starts(url, "https://"))
         brave_fetch(url);
+    else if (streq(url, "brave://engine-test") || starts(url, "file://"))
+        brave_render_local(url);
+    else browser_clear_document();
     brave_history_add(url);
 }
 static void brave_tab_close(int idx) {
@@ -1069,9 +1136,51 @@ static void brave_status(void) {
     kputs("\n  wyszukiwarka: "); kputs(brave_search_engine);
     kputs("  zoom: ");
     { char nb[12]; num(nb, (u64)brave_zoom); kputs(nb); }
-    kputs("%  zakladek: ");
+    kputs("%");
+    kputs("\n  silnik HTML/CSS/JS: "); kputs(browser_mode());
+    if (browser_has_document()) {
+        kputs("\n  dokument: "); kputs(browser_doc_title());
+        kputs(" linkow: ");
+        { char nb[12]; num(nb, (u64)browser_link_count()); kputs(nb); }
+        kputs(" przyciskow: ");
+        { char nb[12]; num(nb, (u64)browser_button_count()); kputs(nb); }
+    }
+    kputs("\n  zakladek: ");
     { char nb[12]; num(nb, (u64)brave_bookmark_n); kputs(nb); }
     kputs("  transport: "); kputs(net_transport_name()); kputs("\n");
+}
+
+/* Rozwiaz href wzgledem biezacego adresu (schemat/host/sciezka). */
+static void brave_resolve_href(const char *href, char *out, int max) {
+    if (starts(href, "http://") || starts(href, "https://") ||
+        starts(href, "brave://") || starts(href, "file://") ||
+        starts(href, "about:")) {
+        scpy(out, href, max);
+        return;
+    }
+    const char *cur = brave_current_url();
+    if (href[0] == '/') {
+        /* schemat + host z biezacego adresu */
+        int i = 0, slashes = 0;
+        while (cur[i] && slashes < 3) {
+            if (cur[i] == '/') slashes++;
+            i++;
+        }
+        int host_end = slashes == 3 ? i - 1 : slen(cur);
+        if (host_end > max - 1) host_end = max - 1;
+        for (int j = 0; j < host_end; j++) out[j] = cur[j];
+        out[host_end] = 0;
+        scat(out, href, max);
+        return;
+    }
+    /* wzgledny: katalog biezacej sciezki */
+    scpy(out, cur, max);
+    int n = slen(out), last_slash = -1, slashes = 0;
+    for (int i = 0; i < n; i++)
+        if (out[i] == '/') { last_slash = i; slashes++; }
+    if (slashes >= 3 && last_slash >= 0) out[last_slash + 1] = 0;
+    else scat(out, "/", max);
+    scat(out, href, max);
 }
 static int cmd_brave(const char *args) {
     if (!args || !args[0] || streq(args, "gui")) {
@@ -1129,6 +1238,8 @@ static int cmd_brave(const char *args) {
             scpy(t->url, t->hist[t->hist_pos], sizeof(t->url));
             kputs("brave: wstecz "); kputs(t->url); kputs("\n");
             if (starts(t->url, "http")) brave_fetch(t->url);
+            else if (!brave_render_local(t->url))
+                browser_clear_document();
         } else kputs("brave: brak strony wstecz\n");
     } else if (streq(args, "forward")) {
         struct brave_tab *t = brave_cur();
@@ -1137,12 +1248,15 @@ static int cmd_brave(const char *args) {
             scpy(t->url, t->hist[t->hist_pos], sizeof(t->url));
             kputs("brave: dalej "); kputs(t->url); kputs("\n");
             if (starts(t->url, "http")) brave_fetch(t->url);
+            else if (!brave_render_local(t->url))
+                browser_clear_document();
         } else kputs("brave: brak strony dalej\n");
     } else if (streq(args, "reload") || streq(args, "refresh")) {
         kputs("brave: odswiezam "); kputs(brave_current_url());
         kputs("\n");
         if (starts(brave_current_url(), "http"))
             brave_fetch(brave_current_url());
+        else brave_render_local(brave_current_url());
     } else if (streq(args, "bookmark") || streq(args, "bookmark list") ||
                streq(args, "bookmarks")) {
         brave_navigate("brave://bookmarks");
@@ -1272,6 +1386,91 @@ static int cmd_brave(const char *args) {
         kputs(" wystapien na stronie\n");
         brave_print_window();
         return 1;
+    } else if (streq(args, "engine") || streq(args, "engine status")) {
+        browser_print_status();
+        brave_print_window();
+        return 1;
+    } else if (streq(args, "engine test")) {
+        brave_navigate("brave://engine-test");
+        browser_selftest();
+    } else if (streq(args, "dom")) {
+        browser_print_dom();
+        brave_print_window();
+        return 1;
+    } else if (streq(args, "links")) {
+        if (!browser_link_count())
+            kputs("brave links: brak linkow w dokumencie\n");
+        for (int i = 0; i < browser_link_count(); i++) {
+            kputs("link "); { char nb[12]; num(nb, (u64)i); kputs(nb); }
+            kputs(": "); kputs(browser_link_label(i));
+            kputs(" -> "); kputs(browser_link_href(i)); kputs("\n");
+        }
+        brave_print_window();
+        return 1;
+    } else if (starts(args, "click ")) {
+        int idx = brave_parse_num(args + 6);
+        if (idx < 0 || idx >= browser_link_count()) {
+            kputs("brave click: brak linku (brave links)\n");
+            brave_print_window();
+            return 1;
+        }
+        char target[160];
+        brave_resolve_href(browser_link_href(idx), target,
+                           (int)sizeof(target));
+        kputs("brave click: "); kputs(browser_link_label(idx));
+        kputs(" -> "); kputs(target); kputs("\n");
+        brave_open_address(target);
+    } else if (streq(args, "buttons")) {
+        if (!browser_button_count())
+            kputs("brave buttons: brak przyciskow w dokumencie\n");
+        for (int i = 0; i < browser_button_count(); i++) {
+            kputs("przycisk "); { char nb[12]; num(nb, (u64)i); kputs(nb); }
+            kputs(": "); kputs(browser_button_label(i)); kputs("\n");
+        }
+        brave_print_window();
+        return 1;
+    } else if (starts(args, "button ")) {
+        int idx = brave_parse_num(args + 7);
+        if (idx < 0 || idx >= browser_button_count()) {
+            kputs("brave button: brak przycisku (brave buttons)\n");
+            brave_print_window();
+            return 1;
+        }
+        kputs("brave button: klikam ");
+        kputs(browser_button_label(idx)); kputs("\n");
+        if (browser_click_button(idx)) {
+            for (int i = 0; i < browser_console_count(); i++) {
+                kputs("console: "); kputs(browser_console_line(i));
+                kputs("\n");
+            }
+            security_event("brave: klik przycisku (onclick JS)");
+        } else kputs("brave button: render nieudany\n");
+    } else if (streq(args, "console")) {
+        if (!browser_console_count())
+            kputs("brave console: pusta\n");
+        for (int i = 0; i < browser_console_count(); i++) {
+            kputs("console: "); kputs(browser_console_line(i));
+            kputs("\n");
+        }
+        brave_print_window();
+        return 1;
+    } else if (starts(args, "js ")) {
+        const char *code = args + 3;
+        if (!browser_has_document()) {
+            kputs("brave js: brak dokumentu "
+                  "(brave brave://engine-test)\n");
+            brave_print_window();
+            return 1;
+        }
+        if (browser_run_js(code)) {
+            kputs("brave js: wykonano, tytul: ");
+            kputs(browser_doc_title()); kputs("\n");
+            for (int i = 0; i < browser_console_count(); i++) {
+                kputs("console: "); kputs(browser_console_line(i));
+                kputs("\n");
+            }
+            security_event("brave: wykonano JS z terminala (brave js)");
+        } else kputs("brave js: render nieudany\n");
     } else if (streq(args, "welcome")) {
         brave_navigate("brave://welcome");
     } else if (streq(args, "version") || streq(args, "about")) {

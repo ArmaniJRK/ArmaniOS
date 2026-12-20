@@ -78,6 +78,12 @@ int lib_rle_compress(const unsigned char *in, int len,
                      unsigned char *out, int max);
 int lib_rle_decompress(const unsigned char *in, int len,
                        unsigned char *out, int max);
+int lib_inflate(const unsigned char *in, int len,
+                unsigned char *out, int max);
+int lib_zlib_decompress(const unsigned char *in, int len,
+                        unsigned char *out, int max);
+int lib_gzip_decompress(const unsigned char *in, int len,
+                        unsigned char *out, int max);
 
 /* ---------- libjson (parser + generator) ---------- */
 int lib_json_valid(const char *json);  /* pelna walidacja skladni */
@@ -109,6 +115,9 @@ int lib_kv_save(const char *jrk_path); /* 1 = zapisano na JRK */
 int lib_kv_load(const char *jrk_path);
 
 /* ---------- libpng/libjpeg (naglowki i wymiary) ---------- */
+int lib_image_decode_rgb(const unsigned char *data, int len,
+                         unsigned char *rgb, int max,
+                         int *w_out, int *h_out);
 struct lib_image_info {
     char format[12];  /* PNG/JPEG/GIF/BMP/? */
     int width, height;
