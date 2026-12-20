@@ -774,6 +774,8 @@ static unsigned grant_now(void) {
 }
 static int grant_expired(struct agent *ag) {
     unsigned now = grant_now();
+    /* grant off ustawia 1: wygaszenie dziala tez bez RTC/NTP */
+    if (ag->grant_expires == 1) return 1;
     return ag->grant_expires && now && now > ag->grant_expires;
 }
 static void grant_set_half_year(struct agent *ag) {

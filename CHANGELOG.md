@@ -4,6 +4,25 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## Naprawa CI: test-agents-access — 2026-12-20 (bez podbicia wersji, ROBIN 8.5)
+
+- **Przyczyna padnięcia pipeline GitLab** (`Makefile:185`,
+  po `agents user test` OK i `id`): wzorzec testu
+  `uid=1000(armani)` był traktowany jako regex, więc nawiasy
+  tworzyły grupę i nie pasowały do literalnego wyjścia `id`;
+  poprawione na `uid=1000\(armani\)` (jak w teście usermode).
+- **Drugi błąd testu:** po `sudo agents grant local off`
+  oczekiwano odmowy dla `git status`, a to komenda odczytu,
+  która po wygaśnięciu grantu ma działać. Test sprawdza teraz
+  odczyt (`git status` OK) i zapis (`git commit` odmowa
+  „uprawnienia tymczasowe wygasly”).
+- **Kernel:** ręczne `agents grant <nazwa> off` wygasza grant
+  także bez RTC/NTP (wcześniej bez zegara `grant_expired`
+  zwracał fałsz mimo `off`).
+- **Testy:** build x86_64/ARM/ARM64 bez ostrzeżeń,
+  `make test-agents-access` PASS w QEMU (51 komend),
+  `check_help.py`, `check_full.py`, `git diff --check`.
+
 ## Wersje angielskie README, CHANGELOG i release-notes — 2026-12-20 (bez podbicia wersji, ROBIN 8.5)
 
 - **Nowe pliki:** `README.en.md` i `CHANGELOG.en.md` — pełne

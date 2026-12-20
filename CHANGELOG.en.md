@@ -4,6 +4,25 @@
 
 All changes in the repository from the beginning, from newest to oldest. Each entry corresponds to one commit; the hash lets you find it in `git log`. Project rule: **after every commit we add an entry at the top of this file** (a new version of the ROBIN kernel or a commit without a version bump), and we always create `README.md` from scratch as a description of the system as a whole, rather than appending a section per commit.
 
+## CI fix: test-agents-access — 2026-12-20 (no version bump, ROBIN 8.5)
+
+- **Cause of the GitLab pipeline failure** (`Makefile:185`,
+  after `agents user test` OK and `id`): the test pattern
+  `uid=1000(armani)` was treated as a regex, so the parentheses
+  formed a group and did not match the literal `id` output;
+  fixed to `uid=1000\(armani\)` (as in the usermode test).
+- **Second test bug:** after `sudo agents grant local off`
+  a denial was expected for `git status`, but that is a read
+  command which must keep working after the grant expires.
+  The test now checks reading (`git status` OK) and writing
+  (`git commit` denied, "uprawnienia tymczasowe wygasly").
+- **Kernel:** a manual `agents grant <nazwa> off` expires the
+  grant also without RTC/NTP (previously, without a clock,
+  `grant_expired` returned false despite `off`).
+- **Tests:** warning-free x86_64/ARM/ARM64 build,
+  `make test-agents-access` PASS in QEMU (51 commands),
+  `check_help.py`, `check_full.py`, `git diff --check`.
+
 ## English versions of README, CHANGELOG and release notes — 2026-12-20 (no version bump, ROBIN 8.5)
 
 - **New files:** `README.en.md` and `CHANGELOG.en.md` — full

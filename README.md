@@ -966,7 +966,9 @@ tymczasowe domyślnie na pół roku (182 dni)** od nadania
 terminie agent zostaje przy odczycie/pomocy, reszta odmowa
 z audytem, aż człowiek odnowi (`sudo agents grant <nazwa|all>
 pol-roku`, w Linux `armani-agents grant <nazwa|all> pol-roku`);
-bez RTC/NTP data grantu jest nieznana i kernel nie zgaduje.
+bez RTC/NTP data grantu jest nieznana i kernel nie zgaduje,
+ale ręczne `sudo agents grant <nazwa> off` wygasza grant
+natychmiast także bez zegara (odczyt dalej działa, zapis nie).
 
 **Agent w kernelu i jako użytkownik (8.3/8.5):** agenci
 pozostają **wbudowani w kernel ROBIN** (rejestr

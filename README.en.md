@@ -966,7 +966,9 @@ permissions by default for half a year (182 days)** from granting
 the deadline the agent stays with reading/help, the rest is denied
 with audit until the human renews (`sudo agents grant <nazwa|all>
 pol-roku`, in Linux `armani-agents grant <nazwa|all> pol-roku`);
-without RTC/NTP the grant date is unknown and the kernel does not guess.
+without RTC/NTP the grant date is unknown and the kernel does not guess,
+but a manual `sudo agents grant <nazwa> off` expires the grant
+immediately even without a clock (reading still works, writing does not).
 
 **Agent in the kernel and as a user (8.3/8.5):** agents
 remain **built into the ROBIN kernel** (registry
