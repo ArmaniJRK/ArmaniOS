@@ -1,4 +1,4 @@
-/* Gra Snake wbudowana w ArmaniOS. Patrz snake.h.
+/* Gra Snake wbudowana w ArmaniOS (agenci: auto, ROBIN 7.9). Patrz snake.h.
    Plansza tekstowa na serialu, WASD/strzalki, jeden klawisz =
    jeden krok (serial blokujacy - gra turowa, uczciwie).
    Enter/spacja = krok w biezacym kierunku, q = wyjscie. */
@@ -177,7 +177,186 @@ int snake_gui_lines(char lines[][72], int max_lines) {
     return i;
 }
 
+/* ===== Snake agentow (7.9): auto-gra, jak najmniej zasobow =====
+   Stale bufory planszy 24x14, zero alokacji, BFS (kolejka na
+   stosie) do jedzenia z omijaniem ciala; gdy drogi brak, ruch
+   maksymalizujacy wolna przestrzen (flood fill z limitem).
+   Co trzeci agent (wg hasha nazwy) gra zachlannie (Manhattan) -
+   rozne style daja rozne wyniki w turnieju agentos snake. */
+static unsigned name_hash(const char *s) {
+    unsigned h = 5381;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h;
+}
+static int cell_blocked(int x, int y, int ignore_tail) {
+    if (x < 0 || x >= SW || y < 0 || y >= SH) return 1;
+    int check = ignore_tail ? slen_ - 1 : slen_;
+    for (int i = 0; i < check; i++)
+        if (sx[i] == x && sy[i] == y) return 1;
+    return 0;
+}
+/* BFS glowa->jedzenie; zwraca pierwszy krok (dx,dy) albo 0. */
+static int bfs_step(int rot, int *odx, int *ody) {
+    static const int dxs[4] = {1, 0, -1, 0};
+    static const int dys[4] = {0, 1, 0, -1};
+    static short prev[SMAX];
+    static short queue[SMAX];
+    for (int i = 0; i < SMAX; i++) prev[i] = -2;
+    int qh = 0, qt = 0;
+    int start = sy[0] * SW + sx[0];
+    int goal = foody * SW + foodx;
+    prev[start] = -1;
+    queue[qt++] = (short)start;
+    while (qh < qt) {
+        int cur = queue[qh++];
+        if (cur == goal) break;
+        int cx = cur % SW, cy = cur / SW;
+        for (int k = 0; k < 4; k++) {
+            int d = (k + rot) & 3;
+            int nx = cx + dxs[d], ny = cy + dys[d];
+            if (cell_blocked(nx, ny, 1)) continue;
+            int ni = ny * SW + nx;
+            if (prev[ni] != -2) continue;
+            prev[ni] = (short)cur;
+            queue[qt++] = (short)ni;
+        }
+    }
+    if (prev[goal] == -2) return 0;
+    int cur = goal;
+    while (prev[cur] != -1 && prev[cur] != start) cur = prev[cur];
+    if (prev[cur] == -1) return 0;   /* jedzenie na glowie */
+    *odx = (cur % SW) - sx[0];
+    *ody = (cur / SW) - sy[0];
+    return 1;
+}
+static int flood_free(int x, int y) {
+    static unsigned char seen[SMAX];
+    static short queue[SMAX];
+    for (int i = 0; i < SMAX; i++) seen[i] = 0;
+    int qh = 0, qt = 0, n = 0;
+    queue[qt++] = (short)(y * SW + x);
+    seen[y * SW + x] = 1;
+    while (qh < qt && n < 96) {      /* limit: oszczednie */
+        int cur = queue[qh++]; n++;
+        int cx = cur % SW, cy = cur / SW;
+        static const int dxs[4] = {1, -1, 0, 0};
+        static const int dys[4] = {0, 0, 1, -1};
+        for (int k = 0; k < 4; k++) {
+            int nx = cx + dxs[k], ny = cy + dys[k];
+            if (cell_blocked(nx, ny, 1)) continue;
+            int ni = ny * SW + nx;
+            if (seen[ni]) continue;
+            seen[ni] = 1;
+            queue[qt++] = (short)ni;
+        }
+    }
+    return n;
+}
+static int agent_choose(int greedy, int rot) {
+    static const int dxs[4] = {1, 0, -1, 0};
+    static const int dys[4] = {0, 1, 0, -1};
+    if (!greedy) {
+        int dx, dy;
+        if (bfs_step(rot, &dx, &dy) &&
+            !(dx == -dirx && dy == -diry)) {
+            dirx = dx; diry = dy;
+            return 1;
+        }
+    }
+    int best = -1, best_score = -100000;
+    for (int k = 0; k < 4; k++) {
+        int d = (k + rot) & 3;
+        int dx = dxs[d], dy = dys[d];
+        if (dx == -dirx && dy == -diry) continue;
+        int nx = sx[0] + dx, ny = sy[0] + dy;
+        int eating = (nx == foodx && ny == foody);
+        if (cell_blocked(nx, ny, !eating)) continue;
+        int dist = (nx > foodx ? nx - foodx : foodx - nx) +
+                   (ny > foody ? ny - foody : foody - ny);
+        int score = greedy ? -dist * 8 + flood_free(nx, ny) / 4
+                           : flood_free(nx, ny) * 4 - dist;
+        if (dx == dirx && dy == diry) score += 2;
+        if (score > best_score) { best_score = score; best = d; }
+    }
+    if (best < 0) return 0;
+    dirx = dxs[best]; diry = dys[best];
+    return 1;
+}
+int snake_agent_play(const char *name, int seed, int max_steps,
+                     struct snake_agent_result *out) {
+    if (!name || !name[0]) name = "local";
+    if (max_steps < 10) max_steps = 10;
+    if (max_steps > 2000) max_steps = 2000;
+    unsigned h = name_hash(name);
+    rng_state = h ^ (unsigned)(seed * 2654435761u) ^ 0x5EEDu;
+    slen_ = 3;
+    sx[0] = SW / 2;     sy[0] = SH / 2;
+    sx[1] = SW / 2 - 1; sy[1] = SH / 2;
+    sx[2] = SW / 2 - 2; sy[2] = SH / 2;
+    dirx = 1; diry = 0;
+    score = 0;
+    place_food();
+    int greedy = (h % 3) == 0;
+    int rot = (int)(h & 3);
+    int steps = 0, over = 0;
+    while (steps < max_steps) {
+        if (!agent_choose(greedy, rot)) { over = 1; break; }
+        if (!step()) { over = 1; break; }
+        steps++;
+    }
+    last_score = score;
+    last_len = slen_;
+    last_over = over;
+    if (out) {
+        out->score = score;
+        out->len = slen_;
+        out->steps = steps;
+        out->food = score / 10;
+        out->over = over;
+    }
+    return score;
+}
+int snake_agent_selftest(void) {
+    struct snake_agent_result r;
+    snake_agent_play("local", 7, 400, &r);
+    return r.steps > 10 && r.len >= 3 && r.score == r.food * 10;
+}
+static int parse_tail_num(const char *s, int fallback) {
+    int v = 0, any = 0;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s++ - '0'); any = 1;
+        if (v > 100000) break;
+    }
+    return any ? v : fallback;
+}
+
 int snake_handle(const char *line) {
     if (streq(line, "snake")) { play(); return 1; }
+    if (streq(line, "snake test")) {
+        kputs(snake_agent_selftest()
+              ? "snake test: PASS (auto BFS/zachlanny, stale bufory)\n"
+              : "snake test: FAIL\n");
+        return 1;
+    }
+    if (streq(line, "snake auto") ||
+        (line[0]=='s' && line[5]==' ' && line[6]=='a')) {
+        /* snake auto [agent] [max] */
+        char name[24]; int n = 0;
+        const char *s = line + 10;
+        while (*s == ' ') s++;
+        while (s[n] && s[n] != ' ' && n < 23) { name[n] = s[n]; n++; }
+        name[n] = 0;
+        int max_steps = parse_tail_num(s + n, 600);
+        struct snake_agent_result r;
+        snake_agent_play(n ? name : "local", 1, max_steps, &r);
+        kputs("snake auto: agent "); kputs(n ? name : "local");
+        kputs(" wynik="); putnum(r.score);
+        kputs(" dlugosc="); putnum(r.len);
+        kputs(" kroki="); putnum(r.steps);
+        kputs(" jedzenie="); putnum(r.food);
+        kputs(r.over ? " koniec=kolizja\n" : " koniec=limit krokow\n");
+        return 1;
+    }
     return 0;
 }

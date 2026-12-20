@@ -2,6 +2,63 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## Porzadek w repo: folder amd64 przeniesiony do arch/amd64 — 2026-12-20
+
+- **Przeniesienie:** `amd64/` (wrapper budowy ISO amd64) przeniesiony
+  do `arch/amd64/` (`git mv`, historia zachowana), obok `arch/x86_64/`,
+  `arch/arm/` i `arch/arm64/` — wszystkie architektury w jednym miejscu.
+- **Sciezki:** wrapper `arch/amd64/build-iso.sh` woła teraz
+  `../../linux/build-iso.sh amd64`; odwołania poprawione w README
+  (sekcja wydania Linux i struktura repozytorium, README jako całość)
+  oraz w `docs/INSTALACJA-PLATFORMY.md` i `docs/INSTALACJA-AMD64.md`.
+  Historyczne wpisy CHANGELOG ze starą ścieżką zostają bez zmian.
+- **Testy:** `DRY_RUN=1 arch/amd64/build-iso.sh` wypisuje plan budowy
+  ISO amd64 (exit 0), `sh -n` obu skryptów OK, `check_help.py` OK
+  (263 programy, 277 man), `check_full.py` OK (263/263),
+  `make test-platforms` PASS (12 komend QEMU), `git diff --check` OK.
+  Bez podbicia wersji kernela (ROBIN 7.9), ISO nie przebudowane —
+  sama zmiana układu repo, zawartość obrazu bez zmian.
+
+## ROBIN 7.9: agenci ulepszaja system (eco), Snake agentow — 2026-12-20
+
+- **AgentOS optimize (jak najmniej zasobow):** `agentos optimize [n]`
+  (aliasy `ulepsz`/`eco`/`zasoby`) — kazdy wlaczony agent probuje
+  taniego audytu (`monitor`/`info`/`uptime`/`agents access`/
+  `security status`) przez `agent_api_run` (uprawnienia/SELinux/
+  audyt), koszt mierzony bajtami wyniku, sukces uczy profil
+  (cel zdrowie). Tryb eco domyslnie ON: nauka zapisuje sie na JRK
+  raz na serie tick/run/optimize/snake zamiast co tick (licznik
+  oszczedzonych zapisow w `agentos status`), bufor wyniku ticka
+  512 B zamiast 4096 B. Uczciwie: optimize stosuje i mierzy
+  oszczednosci oraz audytuje, nie przepisuje kodu systemu.
+- **Snake agentow:** `agentos snake turniej [max]` (kazdy wlaczony
+  agent gra sam), `agentos snake <agent> [max]`, `snake auto
+  [agent] [max]`, `snake test`. Plansza 24x14, stale bufory, zero
+  alokacji, limit krokow (domyslnie 600, maks. 2000); BFS do
+  jedzenia z omijaniem ciala i flood-fill przy braku drogi, co
+  trzeci agent wg hasha nazwy gra zachlannie (Manhattan) — rozne
+  style i wyniki. Statystyki (gry/najlepszy/suma) w profilu
+  agenta (RAM), nagroda do samonauki celu szachy. Czlowiek gra
+  dalej zwyklym `snake` WASD/strzalkami.
+- **Wydanie Linux eco:** `armani-agents optimize` (audyt RAM/load/
+  dysk, bezpieczne tweaki), `armani-agents snake [rundy]`
+  (turniej wszystkich agentow, wagi snake w JSON, migracja
+  starszych wag), demon gra w szachy/snake tylko przy load
+  mniejszym niz liczba CPU (inaczej pomija cykl), Conky widget
+  zasobow co 2 s zamiast 1 s, overlay sysctl
+  `etc/sysctl.d/99-armanios-eco.conf` (`vm.swappiness=10`,
+  `vm.vfs_cache_pressure=50`), release-notes zaktualizowane.
+- **Testy przed ISO i commitem:** build bez ostrzezen x86_64/ARM/
+  ARM64, `check_help.py` OK (263 programy, 277 man),
+  `check_full.py` OK (263/263), `make test-agentos` PASS
+  (31 komend QEMU, w tym optimize/snake turniej/snake auto),
+  `make test-qemu` PASS x86_64/ARM/ARM64, `sh -n` + `DRY_RUN=1`
+  planu ISO amd64/arm64, `git diff --check` OK; Linux
+  `armani-agents snake/optimize` przetestowane lokalnie
+  (wyniki snake 300-470). ISO amd64 w tym etapie nie
+  przebudowane — zmiany overlay wejda do nastepnej budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 7.9.
+
 ## Naprawa CI: test-gcloud po podbiciu ROBIN do 7.8 — 2026-12-20
 
 - **Przyczyna padu pipeline GitLaba** (`test-gcloud`,

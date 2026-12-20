@@ -74,7 +74,7 @@ laptopie, a wydanie amd64 daje normalny, codzienny system.
 
 ## Budowa ISO ze źródeł
 
-`linux/build-iso.sh amd64` (root, Debian/Ubuntu; wrapper: `amd64/build-iso.sh`): debootstrap
+`linux/build-iso.sh amd64` (root, Debian/Ubuntu; wrapper: `arch/amd64/build-iso.sh`): debootstrap
 Debian trixie, pakiety (kernel, LXDE + XFCE, aptitude, Brave
 z oficjalnego repo, VLC, GIMP, Calamares, firmware), overlay `linux/overlay/`
 (agenci, usługa, konfiguracja Calamares), squashfs live i hybrydowe

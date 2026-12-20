@@ -31,7 +31,7 @@ i `binfmt-support`):
 ```sh
 linux/build-iso.sh amd64     # albo arm64 / armhf / riscv64
 DRY_RUN=1 linux/build-iso.sh arm64   # sam plan budowy
-amd64/build-iso.sh           # wrapper zgodności dla amd64
+arch/amd64/build-iso.sh           # wrapper zgodności dla amd64
 ```
 
 Wynik: `~/workspace/your_files/ArmaniOS_<arch>.iso` wraz

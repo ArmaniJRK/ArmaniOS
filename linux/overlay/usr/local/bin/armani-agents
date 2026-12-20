@@ -2,11 +2,14 @@
 """ArmaniOS amd64: agenci jako glowni administratorzy systemu.
 
 Uczciwy zakres: lokalny demon/CLI agentow z rejestrem, audytem,
-samonauka szachowa (gra agentow miedzy soba, wagi zapisywane na dysk)
-i zarzadzaniem systemem przez sudo/polkit w ramach uprawnien konta.
+samonauka szachowa i Snake (agenci graja sami, wagi na dysk),
+ulepszaniem systemu przy jak najmniejszych zasobach (optimize:
+audyt RAM/load/dysk + bezpieczne eco-tweaki) i zarzadzaniem
+systemem przez sudo/polkit w ramach uprawnien konta.
 To nie sa modele LLM - agenci nie maja wbudowanej inteligencji zewnetrznej.
 """
 import json, os, random, subprocess, sys, time
+from collections import deque
 
 STATE = "/var/lib/armani-agents"
 AUDIT = os.path.join(STATE, "audit.log")
@@ -22,10 +25,18 @@ def audit(msg):
 
 def load_weights():
     try:
-        return json.load(open(WEIGHTS))
+        w = json.load(open(WEIGHTS))
+        for a in AGENTS:  # migracja starszych wag (snake 7.9)
+            w.setdefault(a, {"elo": 1200, "wins": 0, "losses": 0,
+                             "draws": 0, "aggression": 0.5})
+            w[a].setdefault("snake_best", 0)
+            w[a].setdefault("snake_games", 0)
+            w[a].setdefault("snake_total", 0)
+        return w
     except Exception:
         return {a: {"elo": 1200, "wins": 0, "losses": 0, "draws": 0,
-                    "aggression": 0.5} for a in AGENTS}
+                    "aggression": 0.5, "snake_best": 0,
+                    "snake_games": 0, "snake_total": 0} for a in AGENTS}
 
 def save_weights(w):
     os.makedirs(STATE, exist_ok=True)
@@ -61,11 +72,128 @@ def tournament(rounds=10):
     save_weights(w)
     return w
 
+# --- Snake agentow: mala plansza, BFS/zachlanny, zero zaleznosci ---
+SW, SH = 24, 14
+def snake_play(agent, seed=1, max_steps=600):
+    rng = random.Random(f"{agent}:{seed}")
+    snake = [(SW//2, SH//2), (SW//2-1, SH//2), (SW//2-2, SH//2)]
+    direction = (1, 0)
+    greedy = (sum(agent.encode()) % 3) == 0
+    def food():
+        while True:
+            f = (rng.randrange(SW), rng.randrange(SH))
+            if f not in snake:
+                return f
+    target = food()
+    score = steps = 0
+    while steps < max_steps:
+        head = snake[0]
+        body = set(snake[:-1])
+        nxt = None
+        if not greedy:  # BFS do jedzenia
+            prev = {head: None}
+            q = deque([head])
+            while q:
+                cur = q.popleft()
+                if cur == target:
+                    break
+                for dx, dy in ((1,0),(0,1),(-1,0),(0,-1)):
+                    n = (cur[0]+dx, cur[1]+dy)
+                    if (0 <= n[0] < SW and 0 <= n[1] < SH
+                            and n not in body and n not in prev):
+                        prev[n] = cur
+                        q.append(n)
+            if target in prev:
+                cur = target
+                while prev[cur] not in (None, head):
+                    cur = prev[cur]
+                if prev[cur] == head:
+                    nxt = cur
+        if nxt is None:  # zachlannie / najwiecej wolnego miejsca
+            best = None
+            for dx, dy in ((1,0),(0,1),(-1,0),(0,-1)):
+                if (dx, dy) == (-direction[0], -direction[1]):
+                    continue
+                n = (head[0]+dx, head[1]+dy)
+                if not (0 <= n[0] < SW and 0 <= n[1] < SH) or n in body:
+                    continue
+                dist = abs(n[0]-target[0]) + abs(n[1]-target[1])
+                free = sum(1 for ddx, ddy in ((1,0),(-1,0),(0,1),(0,-1))
+                           if 0 <= n[0]+ddx < SW and 0 <= n[1]+ddy < SH
+                           and (n[0]+ddx, n[1]+ddy) not in body)
+                val = -dist * 8 + free if greedy else free * 8 - dist
+                if best is None or val > best[0]:
+                    best = (val, n)
+            if best is None:
+                break
+            nxt = best[1]
+        direction = (nxt[0]-head[0], nxt[1]-head[1])
+        snake.insert(0, nxt)
+        steps += 1
+        if nxt == target:
+            score += 10
+            target = food()
+        else:
+            snake.pop()
+    return score, len(snake), steps
+
+def snake_tournament(rounds=1, max_steps=600):
+    w = load_weights()
+    results = []
+    for r in range(rounds):
+        for a in AGENTS:
+            score, length, steps = snake_play(a, seed=r+1,
+                                              max_steps=max_steps)
+            w[a]["snake_games"] += 1
+            w[a]["snake_total"] += score
+            w[a]["snake_best"] = max(w[a]["snake_best"], score)
+            results.append((score, a, length, steps))
+            audit(f"snake {a}: wynik={score} dlugosc={length} kroki={steps}")
+    save_weights(w)
+    return sorted(results, reverse=True)
+
+# --- Optimize: jak najmniej zasobow, tylko bezpieczne tweaki ---
+def optimize(apply=True):
+    mem = {}
+    try:
+        for line in open("/proc/meminfo"):
+            k, _, v = line.partition(":")
+            mem[k] = int(v.split()[0]) // 1024  # MB
+    except Exception:
+        pass
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+    cpus = os.cpu_count() or 1
+    st = os.statvfs("/")
+    disk_free_gb = st.f_bavail * st.f_frsize / 1e9
+    print(f"optimize eco: RAM wolne~{mem.get('MemAvailable','?')} MB / "
+          f"{mem.get('MemTotal','?')} MB, load={load:.2f}/{cpus} CPU, "
+          f"dysk wolne={disk_free_gb:.1f} GB")
+    tweaks = []
+    # vm.swappiness=10: mniej swapowania, wiecej cache w RAM
+    if apply:
+        try:
+            cur = open("/proc/sys/vm/swappiness").read().strip()
+            if cur != "10":
+                with open("/proc/sys/vm/swappiness", "w") as f:
+                    f.write("10")
+                tweaks.append(f"vm.swappiness {cur}->10")
+        except Exception:
+            tweaks.append("vm.swappiness: brak uprawnien (sysctl w overlay)")
+    tweaks += ["Conky co 2 s (polowa wybudzen widgetu zasobow)",
+               "demon agentow: gry tylko przy load < liczba CPU",
+               "snake/szachy: limity krokow, male plansze, bez alokacji",
+               "kernel ROBIN: batch zapisow nauki JRK, bufor 512 B"]
+    for t in tweaks:
+        print(f"  eco: {t}")
+    audit(f"optimize eco load={load:.2f} ram_wolne={mem.get('MemAvailable')}MB")
+    return load < cpus
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd in ("-help", "--help", "help"):
-        print("armani-agents status|list|chess [rundy]|audit|sysinfo")
-        print("Agenci ArmaniOS amd64: rejestr, samonauka szachowa, audyt.")
+        print("armani-agents status|list|chess [rundy]|snake [rundy]|optimize|audit|sysinfo")
+        print("Agenci ArmaniOS: rejestr, szachy, snake, optimize eco, audyt.")
         return 0
     if cmd == "list":
         w = load_weights()
@@ -77,6 +205,14 @@ def main(argv):
         rounds = int(argv[2]) if len(argv) > 2 else 10
         tournament(rounds)
         print(f"Rozegrano {rounds} partii agentow. Wagi: {WEIGHTS}")
+        return 0
+    if cmd == "snake":
+        rounds = int(argv[2]) if len(argv) > 2 else 1
+        for score, a, length, steps in snake_tournament(max(1, rounds)):
+            print(f"snake {a:10s} wynik={score} dlugosc={length} kroki={steps}")
+        return 0
+    if cmd == "optimize":
+        optimize()
         return 0
     if cmd == "audit":
         try:
@@ -91,7 +227,12 @@ def main(argv):
     if cmd == "daemon":
         audit("demon agentow start")
         while True:
-            tournament(5)
+            # jak najmniej zasobow: gry tylko przy niskim obciazeniu
+            if optimize():
+                tournament(3)
+                snake_tournament(1)
+            else:
+                audit("demon: wysokie obciazenie, pomijam gry agentow")
             audit("cykl samonauki agentow zakonczony")
             time.sleep(3600)
     # status
@@ -99,7 +240,7 @@ def main(argv):
     best = max(AGENTS, key=lambda a: w[a]["elo"])
     print(f"ArmaniOS amd64: {len(AGENTS)} agentow, najlepszy szachista: "
           f"{best} (elo {w[best]['elo']})")
-    print("Komendy: armani-agents list|chess|audit|sysinfo")
+    print("Komendy: armani-agents list|chess|snake|optimize|audit|sysinfo")
     return 0
 
 if __name__ == "__main__":

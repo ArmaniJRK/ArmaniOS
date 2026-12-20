@@ -1,7 +1,7 @@
 #ifndef AGENTOS_H
 #define AGENTOS_H
 
-/* System ukierunkowany na zarzadzanie przez agentow (ROBIN 7.7).
+/* System ukierunkowany na zarzadzanie przez agentow (ROBIN 7.9).
    AgentOS laczy cele, kolejke zadan, polityke autonomii,
    samonauke kazdego agenta (bandyta UCB/epsilon-greedy,
    Q-learning/TD, EMA skutecznosci i ranking Elo) oraz szachy
@@ -17,7 +17,11 @@ void kputs(const char *s);
    tick [force]|run [n]|mode [manual|supervised|agent-managed]|
    learn status|raport|agent <nazwa>|train [n]|
    reward <agent> <zadanie> ok|fail|reset|
+   optimize [n]|snake [agent|turniej] [max]|
    chess [a1 a2 [max]|turniej|liga]|test.
+   optimize: agenci probuja ulepszac system przy jak
+   najmniejszych zasobach (eco: batch zapisow JRK, male
+   bufory, tanie audyty); snake: agenci graja w Snake.
    Zwraca 1, jesli linia byla jedna z nich. */
 int agentos_handle(const char *line);
 

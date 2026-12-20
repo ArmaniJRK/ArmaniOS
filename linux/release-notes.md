@@ -34,9 +34,12 @@ system na dysk graficznym instalatorem Calamares (ikona
   PipeWire, CUPS, Bluetooth, narzędzia dyskowe
   (GNOME Disks, GParted), Remmina, PuTTY, Midnight Commander.
 - Agenci ArmaniOS jako usługa systemd `armani-agents` (rejestr
-  agentów, samonauka i szachy agent-agent, audyt; konto
-  `agents` z ograniczonym sudo), komenda
-  `armani-agents list|chess|audit|sysinfo`.
+  agentów, samonauka, szachy i Snake agent-agent, `optimize`
+  eco przy jak najmniejszych zasobach, audyt; konto `agents`
+  z ograniczonym sudo), komenda
+  `armani-agents list|chess|snake|optimize|audit|sysinfo`.
+  Eco: Conky co 2 s, `vm.swappiness=10` (sysctl overlay),
+  gry demona tylko przy niskim obciążeniu.
 
 Kernel bare-metal **ROBIN 7.8** (x86_64/ARM/ARM64, rejestr
 platform amd64/arm64/armhf/riscv64) jest rozwijany w tym samym

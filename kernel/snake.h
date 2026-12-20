@@ -9,8 +9,19 @@
 
 void kputs(const char *s);
 
-/* Komenda: snake. Zwraca 1, jesli linia byla komenda gry. */
+/* Komendy: snake (czlowiek), snake auto [agent] [max]
+   (agent gra sam: BFS do jedzenia albo zachlannie, bez alokacji),
+   snake test. Zwraca 1, jesli linia byla komenda gry. */
 int snake_handle(const char *line);
+
+/* Wynik gry agenta (ROBIN 7.9): deterministyczna, mala plansza,
+   stale bufory - celowo jak najmniej zasobow. */
+struct snake_agent_result {
+    int score, len, steps, food, over;
+};
+int snake_agent_play(const char *name, int seed, int max_steps,
+                     struct snake_agent_result *out);
+int snake_agent_selftest(void);
 
 /* Linie okna GUI Snake po grze (plansza koncowa + wynik). */
 int snake_gui_lines(char lines[][72], int max_lines);

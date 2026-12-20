@@ -3,13 +3,18 @@
    (kernel bez FPU): UCB/epsilon-greedy wybiera zadanie, Q-learning
    aktualizuje wartosc zadania po nagrodzie, EMA sledzi
    skutecznosc, a Elo porownuje agentow. Szachy maja osobne wagi
-   TD w chess.c; tu agenci graja ze soba przez szachy auto/turniej. */
+   TD w chess.c; tu agenci graja ze soba przez szachy auto/turniej.
+   ROBIN 7.9: agenci probuja ulepszac system przy jak najmniejszych
+   zasobach (agentos optimize, tryb eco: batch zapisow nauki na JRK
+   zamiast zapisu co tick, maly bufor wyniku) i graja w Snake
+   (agentos snake, auto-gra BFS/zachlanna ze snake.c). */
 #include "agentos.h"
 #include "agents.h"
 #include "agentlib.h"
 #include "armash.h"
 #include "fs.h"
 #include "security.h"
+#include "snake.h"
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -123,6 +128,7 @@ struct learn_profile {
     int wins[NTASKS];
     int last_task;
     int last_reward;
+    int snake_games, snake_best, snake_total;  /* RAM, 7.9 */
 };
 static struct learn_profile profiles[MAX_PROFILES];
 static int mode_agent_managed = 2;  /* 0 manual, 1 supervised, 2 agent */
@@ -130,6 +136,11 @@ static int tick_count;
 static int next_agent_cursor;
 static int learn_loaded;
 static int learn_dirty_ram;
+static int eco_mode = 1;        /* 7.9: jak najmniej zasobow */
+static int save_deferred;       /* batch zapisow JRK w eco */
+static int saves_avoided;       /* ile zapisow oszczedzil batch */
+static int optimize_rounds;
+static int snake_tournaments;
 
 static const char *mode_name(void) {
     return mode_agent_managed == 2 ? "agent-managed" :
@@ -149,6 +160,7 @@ static void profile_defaults(struct learn_profile *p, const char *name) {
     }
     p->last_task = -1;
     p->last_reward = 0;
+    p->snake_games = p->snake_best = p->snake_total = 0;
 }
 static struct learn_profile *profile_for(const char *name) {
     for (int i = 0; i < MAX_PROFILES; i++)
@@ -188,7 +200,7 @@ static int enabled_count(void) {
    mode tick
    agent episodes successes failures ema elo last_task last_reward
          q0 tries0 wins0 ... q7 tries7 wins7 */
-static int learn_save(void) {
+static int learn_save_now(void) {
     if (!fs_jrk_mounted()) return 0;
     static char buf[4096];
     buf[0] = 0;
@@ -220,6 +232,12 @@ static int learn_save(void) {
         scat(buf, "\n", sizeof(buf));
     }
     return fs_jrk_write("/mnt/jrk/agentos-nauka.txt", buf) >= 0;
+}
+/* Eco: w serii tickow zapisujemy nauke raz na koncu, nie co tick
+   (mniej zapisow JRK/flash). Poza seria zapis jak dotad. */
+static int learn_save(void) {
+    if (eco_mode && save_deferred > 0) { saves_avoided++; return 1; }
+    return learn_save_now();
 }
 static int read_int(const char **sp, int *out) {
     char w[20];
@@ -324,7 +342,7 @@ static void learn_reward(struct learn_profile *p, int task, int ok) {
 static void print_status(void) {
     learn_maybe_load();
     kputs("AgentOS: system ukierunkowany na zarzadzanie przez "
-          "agentow (ROBIN 7.7)\n");
+          "agentow (ROBIN 7.9)\n");
     kputs("  tryb: "); kputs(mode_name());
     kputs(mode_agent_managed == 2
           ? " (agenci wykonuja kolejke celow; czlowiek ma weto)\n"
@@ -351,8 +369,15 @@ static void print_status(void) {
           "SELinux, audyt agents log);\n");
     kputs("  pamiec nauki: RAM + /mnt/jrk/agentos-nauka.txt, "
           "jesli JRK zamontowany.\n");
+    kputs("  eco (jak najmniej zasobow): ");
+    kputs(eco_mode ? "ON" : "OFF");
+    kputs(", zapisow JRK oszczedzonych batch: ");
+    putnum(saves_avoided);
+    kputs(", rund optimize: "); putnum(optimize_rounds);
+    kputs(", turniejow snake: "); putnum(snake_tournaments);
+    kputs("\n");
     kputs("  komendy: agentos policy|goals|queue|plan|tick|run [n]|"
-          "learn raport|chess|test\n");
+          "optimize [n]|snake [turniej]|learn raport|chess|test\n");
 }
 static void print_policy(void) {
     learn_maybe_load();
@@ -372,6 +397,9 @@ static void print_policy(void) {
           "tylko siebie, nie innych agentow.\n");
     kputs("  6. Samonauka nie zmienia uprawnien: lepszy wynik "
           "nie daje agentowi nowych praw.\n");
+    kputs("  7. Eco: agenci ulepszaja system przy jak najmniejszych "
+          "zasobach (agentos optimize); gry (snake/szachy) maja "
+          "limity krokow i stale bufory, bez alokacji.\n");
     kputs("  Zmiana trybu: sudo agentos mode "
           "manual|supervised|agent-managed\n");
 }
@@ -392,6 +420,12 @@ static void print_goals(void) {
         putnum(tries); kputs(" sukcesow="); putnum(wins);
         kputs("\n");
     }
+    kputs("  zasoby    ulepszanie przy jak najmniejszych zasobach "
+          "[agentos optimize] prob=");
+    putnum(optimize_rounds); kputs("\n");
+    kputs("  snake     agenci graja w Snake (BFS/zachlanny) "
+          "[agentos snake turniej] turniejow=");
+    putnum(snake_tournaments); kputs("\n");
 }
 static struct learn_profile *next_enabled_agent(void) {
     const char *current = agent_api_current();
@@ -470,7 +504,7 @@ static int do_tick(int force, int verbose) {
         kputs(" -> cel "); kputs(tasks[task].id);
         kputs(" ["); kputs(tasks[task].cmd); kputs("]\n");
     }
-    static char captured[4096];
+    static char captured[512];  /* eco: tylko 1. linia wyniku */
     kputs_capture_start(captured, sizeof(captured));
     int ok = agent_api_run(p->name, tasks[task].cmd);
     kputs_capture_end();
@@ -504,8 +538,11 @@ static void do_run(int count, int force) {
     if (count < 1) count = 1;
     if (count > 32) count = 32;
     int ok = 0;
+    save_deferred++;            /* eco: jeden zapis JRK na serie */
     for (int i = 0; i < count; i++)
         if (do_tick(force, 1)) ok++;
+    save_deferred--;
+    learn_save();
     kputs("agentos run: tickow "); putnum(count);
     kputs(", sukcesow "); putnum(ok);
     kputs("; raport nauki: agentos learn raport\n");
@@ -541,7 +578,8 @@ static void learn_report(void) {
         kputs("\n");
     }
     kputs("Szczegoly: agentos learn agent <nazwa>; trening: "
-          "agentos learn train [n]; szachy: agentos chess\n");
+          "agentos learn train [n]; szachy: agentos chess; "
+          "snake: agentos snake turniej\n");
 }
 static void learn_agent(const char *name) {
     learn_maybe_load();
@@ -623,6 +661,160 @@ static void chess_delegate(const char *arg) {
           "samonauka systemowa: agentos learn raport\n");
 }
 
+
+/* ================= optimize: ulepszanie, min. zasobow ================= */
+/* Tanie audyty rotowane miedzy agentami: kazdy agent probuje
+   jednego, wynik (sukces) uczy profil jak tick celu zdrowie,
+   a koszt mierzymy bajtami wyniku - im mniej, tym lepiej. */
+static const char *const eco_audits[] = {
+    "monitor", "info", "uptime", "agents access",
+    "security status",
+};
+#define NECO_AUDITS 5
+static void do_optimize(int rounds) {
+    learn_maybe_load();
+    if (mode_agent_managed == 0) {
+        kputs("agentos optimize: tryb manual - autonomia wstrzymana\n");
+        return;
+    }
+    if (security_lockdown_active()) {
+        kputs("agentos optimize: lockdown - zadania agentow wstrzymane\n");
+        security_event("agentos optimize: odmowa (lockdown)");
+        return;
+    }
+    if (rounds < 1) rounds = 1;
+    if (rounds > 16) rounds = 16;
+    optimize_rounds++;
+    kputs("agentos optimize: agenci probuja ulepszac system, "
+          "jak najmniej zasobow (eco ");
+    kputs(eco_mode ? "ON" : "OFF"); kputs(")\n");
+    kputs("  zastosowane oszczednosci: batch zapisow nauki JRK "
+          "(1 zapis na serie zamiast co tick), bufor wyniku ticka "
+          "512 B, snake/szachy stale bufory i limity krokow, "
+          "Conky Linux co 2 s, demon agentow tylko przy niskim "
+          "obciazeniu\n");
+    int tried = 0, ok_count = 0, total_cost = 0;
+    save_deferred++;
+    for (int r = 0; r < rounds; r++) {
+        struct learn_profile *p = next_enabled_agent();
+        if (!p) break;
+        const char *cmd = eco_audits[(optimize_rounds + r) % NECO_AUDITS];
+        static char captured[512];
+        kputs_capture_start(captured, sizeof(captured));
+        int ok = agent_api_run(p->name, cmd);
+        kputs_capture_end();
+        int cost = slen(captured) + slen(cmd);
+        total_cost += cost;
+        tried++;
+        if (ok) ok_count++;
+        learn_reward(p, 0, ok);   /* cel zdrowie/zasoby */
+        kputs("  "); kputs(p->name);
+        kputs(" audyt ["); kputs(cmd); kputs("] ");
+        kputs(ok ? "OK" : "FAIL");
+        kputs(" koszt="); putnum(cost); kputs(" B, EMA=");
+        putnum(p->ema1000 / 10); kputs("%\n");
+    }
+    save_deferred--;
+    int saved = learn_save();
+    if (!tried)
+        kputs("  brak wlaczonym agentow z uprawnieniem odczyt\n");
+    kputs("agentos optimize: prob="); putnum(tried);
+    kputs(" sukcesow="); putnum(ok_count);
+    kputs(" sredni koszt=");
+    putnum(tried ? total_cost / tried : 0);
+    kputs(" B, zapisow JRK oszczedzonych batch=");
+    putnum(saves_avoided);
+    kputs(saved ? " (nauka zapisana JRK)\n" : " (nauka w RAM)\n");
+    agents_chess_audit(agent_api_current()[0] ? agent_api_current()
+                                              : "czlowiek",
+                       "agentos optimize");
+}
+
+/* ================= snake agentow ================= */
+static void snake_one(struct learn_profile *p, int seed, int max_steps) {
+    struct snake_agent_result r;
+    snake_agent_play(p->name, seed, max_steps, &r);
+    p->snake_games++;
+    p->snake_total += r.score;
+    if (r.score > p->snake_best) p->snake_best = r.score;
+    /* nagroda do profilu: cel szachy (gry/samonauka) */
+    learn_reward(p, 7, r.score > 0);
+    kputs("  "); kputs(p->name);
+    kputs(" wynik="); putnum(r.score);
+    kputs(" dlugosc="); putnum(r.len);
+    kputs(" kroki="); putnum(r.steps);
+    kputs(" jedzenie="); putnum(r.food);
+    kputs(r.over ? " kolizja" : " limit");
+    kputs(" najlepszy="); putnum(p->snake_best); kputs("\n");
+}
+static void do_snake(const char *arg) {
+    learn_maybe_load();
+    if (security_lockdown_active()) {
+        kputs("agentos snake: lockdown - zadania agentow wstrzymane\n");
+        return;
+    }
+    char w1[24], w2[24];
+    const char *rest = next_word(arg, w1, sizeof(w1));
+    next_word(rest, w2, sizeof(w2));
+    int max_steps = 600;
+    if (w2[0] >= '0' && w2[0] <= '9') max_steps = parse_num(w2, 600);
+    else if (w1[0] >= '0' && w1[0] <= '9') max_steps = parse_num(w1, 600);
+    if (max_steps < 10) max_steps = 10;
+    if (max_steps > 2000) max_steps = 2000;
+    save_deferred++;
+    if (w1[0] && !streq(w1, "turniej") && !streq(w1, "liga") &&
+        !(w1[0] >= '0' && w1[0] <= '9')) {
+        struct learn_profile *p = profile_for(w1);
+        int enabled = 0, can = 0;
+        if (!p || !agents_chess_info(w1, &enabled, &can)) {
+            kputs("agentos snake: brak agenta '"); kputs(w1);
+            kputs("' (agents list)\n");
+            save_deferred--;
+            return;
+        }
+        kputs("agentos snake: agent gra sam (BFS/zachlanny, "
+              "stale bufory)\n");
+        snake_one(p, snake_tournaments + 1, max_steps);
+    } else {
+        snake_tournaments++;
+        kputs("agentos snake: turniej agentow, kazdy gra sam "
+              "(BFS/zachlanny, limit krokow ");
+        putnum(max_steps); kputs(")\n");
+        int played = 0;
+        const char *best_name = "-";
+        int best_score = -1;
+        for (int i = 0; i < MAX_PROFILES; i++) {
+            struct learn_profile *p = &profiles[i];
+            if (!p->used) continue;
+            int enabled = 0, can = 0;
+            if (!agents_chess_info(p->name, &enabled, &can) ||
+                !enabled || !can)
+                continue;
+            int before = p->snake_total;
+            snake_one(p, snake_tournaments, max_steps);
+            int gained = p->snake_total - before;
+            if (gained > best_score) {
+                best_score = gained;
+                best_name = p->name;
+            }
+            played++;
+        }
+        if (!played)
+            kputs("  brak wlaczonym agentow z uprawnieniem odczyt\n");
+        else {
+            kputs("agentos snake: zwyciezca turnieju ");
+            kputs(best_name); kputs(" wynik=");
+            putnum(best_score); kputs(", graczy=");
+            putnum(played); kputs("\n");
+        }
+    }
+    save_deferred--;
+    learn_save();
+    agents_chess_audit(agent_api_current()[0] ? agent_api_current()
+                                              : "czlowiek",
+                       "agentos snake");
+}
+
 /* ================= selftest ================= */
 int agentos_selftest(void) {
     learn_maybe_load();
@@ -640,6 +832,7 @@ int agentos_selftest(void) {
             copy.q1000[0] == before_q)
             ok = 0;
     }
+    if (!snake_agent_selftest()) ok = 0;
     return ok;
 }
 static void print_test(void) {
@@ -648,7 +841,8 @@ static void print_test(void) {
     kputs(", cele="); putnum(NTASKS);
     kputs(", UCB/Q-learning/EMA/Elo=");
     kputs(ok ? "OK" : "BLAD");
-    kputs(", szachy agent-agent=szachy auto/turniej\n");
+    kputs(", szachy agent-agent=szachy auto/turniej, "
+          "snake auto/turniej, optimize eco batch JRK\n");
     kputs(ok ? "agentos test: PASS\n" : "agentos test: FAIL\n");
 }
 
@@ -660,6 +854,8 @@ static void print_help_local(void) {
     kputs("  sudo agentos mode manual|supervised|agent-managed\n");
     kputs("  agentos learn status|raport|agent <nazwa>|train [n]|"
           "reward <agent> <cel> ok|fail|reset\n");
+    kputs("  agentos optimize [n] (ulepsz/eco: min. zasobow)\n");
+    kputs("  agentos snake [agent|turniej] [max]\n");
     kputs("  agentos chess [agent1 agent2 [max]|turniej|liga]\n");
     kputs("  agentos test\n");
 }
@@ -796,6 +992,19 @@ int agentos_handle(const char *line) {
             return 1;
         }
         learn_reset();
+        return 1;
+    }
+    if (streq(arg, "optimize") || starts(arg, "optimize ") ||
+        streq(arg, "ulepsz") || starts(arg, "ulepsz ") ||
+        streq(arg, "eco") || starts(arg, "eco ") ||
+        streq(arg, "zasoby") || starts(arg, "zasoby ")) {
+        const char *rest = arg;
+        while (*rest && *rest != ' ') rest++;
+        do_optimize(parse_num(rest, 4));
+        return 1;
+    }
+    if (streq(arg, "snake") || starts(arg, "snake ")) {
+        do_snake(arg + 5);
         return 1;
     }
     if (streq(arg, "chess") || starts(arg, "chess ") ||

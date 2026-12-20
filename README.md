@@ -1,8 +1,8 @@
-# ArmaniOS — kernel ROBIN 7.8
+# ArmaniOS — kernel ROBIN 7.9
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **7.8**) obsługuje trzy architektury
+**ROBIN** (aktualna wersja **7.9**) obsługuje trzy architektury
 (x86_64, ARM, ARM64), a instalowalne wydanie Linux cztery
 platformy (amd64, arm64, armhf, riscv64; rejestr: `platform list`),
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
@@ -46,7 +46,13 @@ uprawnienia/SELinux/audyt, weto człowieka) z **algorytmami
 samonauki każdego agenta** (bandyta UCB/epsilon-greedy,
 Q-learning/TD, EMA, Elo dla ośmiu celów systemu) oraz
 **szachy agent-agent** (`agentos chess`, turniej/liga,
-minimax alfa-beta i wagi TD po partii) oraz **poprawione GUI aplikacji**: żółto-zielony
+minimax alfa-beta i wagi TD po partii), **ulepszanie systemu
+przez agentów przy jak najmniejszych zasobach**
+(`agentos optimize`: tryb eco, batch zapisów nauki na JRK,
+małe bufory, tanie audyty z kosztem w bajtach) i **Snake
+agentów** (`agentos snake turniej`, `snake auto`: każdy agent
+gra sam BFS-em do jedzenia albo zachłannie, stałe bufory,
+limit kroków) oraz **poprawione GUI aplikacji**: żółto-zielony
 motyw okien (żółte tła i pola wyboru, zielone paski tytułu,
 ramki i przyciski), rozwijane menu pola wyboru oraz klikalne
 przyciski `+`, `-` i `Wykonaj` w każdej aplikacji
@@ -109,7 +115,9 @@ zarządzany przez agentów, samonauka każdego agenta
 i szachy agent-agent (7.7) oraz wsparcie innych platform
 ARM/arm64/armhf/riscv64: rejestr `platform` w kernelu
 i wieloplatformowa budowa instalowalnego wydania Linux
-`linux/build-iso.sh` (7.8, po wydaniu v7.0.0).
+`linux/build-iso.sh` (7.8) oraz agenci ulepszający system
+przy jak najmniejszych zasobach (`agentos optimize`, eco)
+i grający w Snake (`agentos snake`, 7.9, po wydaniu v7.0.0).
 Wydanie v7.0.0 obejmuje etapy 6.6–7.0
 i zastępuje poprzednie publiczne wydanie v6.5.0.
 Pełna historia: [CHANGELOG.md](CHANGELOG.md).
@@ -159,7 +167,8 @@ GOM i Wine w `usr/share/icons/hicolor/128x128/apps/`
 (`armani-*.png`). Po prawej stronie pulpitu
 LXDE działa **widget zasobów systemu (Conky)**: zegar z datą,
 wykresy i paski CPU/RAM, dysk, sieć (pobieranie/wysyłanie)
-i najcięższe procesy; startuje automatycznie z sesją
+i najcięższe procesy (odświeżanie co 2 s — eco, połowa
+wybudzeń); startuje automatycznie z sesją
 (`etc/skel/.config/autostart/`, konfiguracja
 `etc/skel/.config/conky/conky.conf`), a ikona Zasoby pozwala
 go uruchomić ponownie. Funkcjonalność aplikacji GUI wzmacniają
@@ -185,12 +194,16 @@ programy Debiana, nie natywne aplikacje kernela ROBIN.
 Gemini, Grok, Muse, ChatGPT i Proton Mail otwierają się
 przez `armani-webapp` w Brave (amd64/arm64) albo Chromium
 (armhf/riscv64) na ich prawdziwe adresy. Agenci działają jako usługa systemd `armani-agents`
-(rejestr agentów, samonauka szachowa agent-agent, audyt; konto
-`agents` z ograniczonym sudo na apt-get/aptitude/systemctl),
-komenda `armani-agents list|chess|audit|sysinfo`. Budowa ISO:
+(rejestr agentów, samonauka szachowa agent-agent, Snake
+agentów, `optimize` eco — audyt RAM/load/dysk i bezpieczne
+tweaki jak `vm.swappiness=10` z overlay
+`etc/sysctl.d/99-armanios-eco.conf`, gry demona tylko przy
+load mniejszym niż liczba CPU; audyt; konto `agents`
+z ograniczonym sudo na apt-get/aptitude/systemctl),
+komenda `armani-agents list|chess|snake|optimize|audit|sysinfo`. Budowa ISO:
 `linux/build-iso.sh <amd64|arm64|armhf|riscv64>` (obca
 architektura przez debootstrap --foreign + qemu-user-static;
-`amd64/build-iso.sh` to wrapper zgodności), wspólny overlay:
+`arch/amd64/build-iso.sh` to wrapper zgodności), wspólny overlay:
 `linux/overlay/`, instrukcje: [docs/INSTALACJA-PLATFORMY.md](docs/INSTALACJA-PLATFORMY.md)
 i [docs/INSTALACJA-AMD64.md](docs/INSTALACJA-AMD64.md).
 W korzeniu każdego ISO leżą `release-notes.md` (źródło:
@@ -805,7 +818,7 @@ publiczny i odcisk w formacie OpenSSH
 w live tylko RAM, po instalacji w `agenci.cfg` zawinięty ChaCha20.
 Regeneracja tylko człowiek/sudo, lockdown blokuje.
 
-**AgentOS — system zarządzany przez agentów (7.7, `agentos`,
+**AgentOS — system zarządzany przez agentów (7.7–7.9, `agentos`,
 alias `agentctl`, hybryda, biblioteka `libagentos`, pakiet
 getit `agentos`):** domyślny tryb `agent-managed` (też
 `manual` i `supervised`; zmiana trybu tylko człowiek/root:
@@ -821,6 +834,30 @@ Człowiek/root zachowuje weto: tryb AgentOS, reset nauki,
 zarządzanie agentami i uprawnieniami, regeneracja kluczy SSH,
 instalacja systemu, zapis USB, power, operacje destrukcyjne
 i wysyłka na zewnątrz (`agentos policy`).
+
+**Ulepszanie przy jak najmniejszych zasobach (7.9):**
+`agentos optimize [n]` (aliasy `ulepsz`/`eco`/`zasoby`) —
+każdy włączony agent próbuje taniego audytu (`monitor`, `info`,
+`uptime`, `agents access`, `security status`) przez
+`agent_api_run`, koszt mierzony bajtami wyniku, sukces uczy
+profil jak cel zdrowie. Tryb eco jest domyślnie włączony:
+nauka zapisuje się na JRK raz na serię ticków/optimize/snake
+zamiast co tick (licznik oszczędzonych zapisów w
+`agentos status`), bufor wyniku ticka ma 512 B, gry mają stałe
+bufory i limity kroków bez alokacji. W wydaniu Linux ten sam
+cel realizują Conky co 2 s, sysctl eco i demon agentów grający
+tylko przy niskim obciążeniu. Uczciwie: optimize nie przepisuje
+kodu systemu — stosuje i mierzy oszczędności oraz audytuje stan.
+
+**Snake agentów (7.9):** `agentos snake turniej [max]` —
+każdy włączony agent gra sam na planszy 24×14 (BFS do jedzenia
+z omijaniem ciała i flood-fill przy braku drogi; co trzeci agent
+wg hasha nazwy gra zachłannie Manhattan, więc style i wyniki się
+różnią), `agentos snake <agent> [max]` jedna gra, `snake auto
+[agent] [max]` i `snake test` poza AgentOS; wynik, długość,
+kroki i najlepszy wynik trafiają do profilu agenta (RAM),
+nagroda zasila samonaukę celu szachy. Człowiek gra dalej
+zwykłym `snake` (WASD/strzałki).
 
 **Samonauka każdego agenta (7.7):** każdy z agentów rejestru
 ma własny profil dla ośmiu celów systemu — wybór zadania
@@ -992,7 +1029,8 @@ i raport, nie dekodowanie klatek/próbek.
 ## Struktura repozytorium
 
 ```text
-arch/           boot i linker x86_64, ARM, ARM64 (+ aeabi.c)
+arch/           boot i linker x86_64, ARM, ARM64 (+ aeabi.c);
+                arch/amd64/ wrapper budowy ISO amd64
 boot/           HOOD BIOS (stage1/stage2) i HOOD UEFI
 kernel/         kernel ROBIN i podsystemy w C (w tym silnik
                 przeglądarki browser_engine.c)
@@ -1004,7 +1042,6 @@ tools/          check_help.py, test_qemu.py,
                 make_startup_voice.py, make_usermode_probe.py
 linux/          instalowalne wydanie Linux: build-iso.sh
                 (amd64/arm64/armhf/riscv64) + overlay/
-amd64/          wrapper budowy ISO amd64
 docs/           screenshoty i instrukcje instalacji
 private/        prywatny głos startowy (poza git)
 AGENTS.md       zasady pracy nad projektem
@@ -1075,8 +1112,11 @@ Screenshoty: [pulpit](docs/pulpit.png),
   w kernelu (UCB/epsilon-greedy, Q-learning/TD, EMA, Elo
   i wagi TD szachów), nie sieć neuronowa ani zewnętrzny
   trening AI; AgentOS nie ma demona w tle — kolejkę
-  wykonują `agentos tick|run|learn train`, jedna partia
-  szachów naraz, głębokość minimax 2 agent-agent.
+  wykonują `agentos tick|run|learn train|optimize|snake`, jedna
+  partia szachów naraz, głębokość minimax 2 agent-agent;
+  optimize stosuje/mierzy oszczędności eco i audyty, nie
+  przepisuje kodu systemu; snake agentów to deterministyczna
+  auto-gra BFS/zachłanna na małej planszy, statystyki w RAM.
 - Zabezpieczenia: KASLR brak, CET shadow stack tylko przy wsparciu
   CPU, MMU W^X na ARM/ARM64 brak, mitigacje IBRS/STIBP/SSBD/IBPB
   i RDRAND/RDSEED zależą od zgłoszeń CPU (domyślne QEMU ich nie ma).
