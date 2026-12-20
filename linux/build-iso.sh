@@ -73,6 +73,8 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
     echo "ArmaniOS $ARCH: Debian $SUITE, kernel $KERNEL_PKG"
     echo "  bootloader: $GRUB_PKGS (UEFI$([ "$ARCH" = amd64 ] && echo ' + BIOS'))"
     echo "  przegladarka: $BROWSER; pulpit LXDE+XFCE; aptitude; VLC; GIMP; Calamares"
+    echo "  jezyki agentow: gcc/g++/python3+pip/rustc+cargo/go/javac/kotlinc/node+npm/ruby/perl/php/lua (code create|compile|run, lekcje z bledow)"
+    echo "  modele LLM agentow: $(case $ARCH in amd64|arm64) echo 'Ollama lokalnie (Llama/Mistral/Qwen/DeepSeek, llm pull) + API';; *) echo 'tylko API (brak Ollama na te platforme)';; esac)"
     echo "  firmware: $FIRMWARE"
     echo "  qemu-user: ${QEMU_USER:-brak (architektura hosta)}"
     echo "  wynik: $OUT"
@@ -131,6 +133,17 @@ if [ "$BROWSER" = brave ]; then
         "https://brave-browser-apt-release.s3.brave.com/$BRAVE_KEYRING"
 fi
 
+# Pelne modele LLM agentow: runtime Ollama (oficjalny tarball) dla
+# amd64/arm64; wagi otwartych modeli pobiera armani-agents llm pull
+# po instalacji (kilka GB, nie pakujemy ich do ISO). armhf/riscv64:
+# brak binarki Ollama - agenci dzialaja przez API z kluczem.
+case "$ARCH" in
+    amd64|arm64)
+        curl -fsSL "https://ollama.com/download/ollama-linux-$ARCH.tgz" \
+            | tar -xz -C "$ROOTFS/usr/local"
+        ;;
+esac
+
 mount -t proc proc "$ROOTFS/proc" 2>/dev/null || true
 mount -t sysfs sys "$ROOTFS/sys" 2>/dev/null || true
 mount --bind /dev "$ROOTFS/dev" 2>/dev/null || true
@@ -174,12 +187,25 @@ apt-get install -y --no-install-recommends \
     tumbler ffmpegthumbnailer fonts-noto-core p7zip-full \
     cups system-config-printer simple-scan blueman bluez \
     calamares $GRUB_PKGS os-prober efibootmgr \
-    python3 git openssh-server curl wget ca-certificates \
+    python3 git gnupg openssh-client openssh-server curl wget ca-certificates \
+    jq rsync \
     fonts-dejavu fonts-liberation htop nano \
     squashfs-tools xorriso grub-common
 if [ "$ARCH" = amd64 ]; then
     apt-get install -y --no-install-recommends wine32:i386 || true
 fi
+# Agenci 8.2: CLI repo GitHub/GitLab (gdy pakiet jest w Debianie;
+# brak pakietu nie wywraca budowy - git+token+SSH/PGP dziala dalej)
+apt-get install -y --no-install-recommends gh glab || true
+# Agenci 8.4: skrypty i kompilacja programow we wszystkich
+# jezykach z bibliotek i repozytoriow (armani-agents code).
+# Grupy osobno z || true: brak pakietu na platformie (np.
+# kotlin/rustc na armhf/riscv64) nie wywraca calej budowy,
+# a code langs uczciwie pokazuje BRAK narzedzia.
+apt-get install -y --no-install-recommends build-essential python3-pip || true
+apt-get install -y --no-install-recommends nodejs npm ruby perl php-cli lua5.4 || true
+apt-get install -y --no-install-recommends rustc cargo golang || true
+apt-get install -y --no-install-recommends default-jdk-headless kotlin || true
 if [ "$BROWSER" = brave ]; then
     apt-get install -y --no-install-recommends /tmp/brave-keyring.deb /tmp/brave-browser.deb
     rm -f /tmp/brave-browser.deb /tmp/brave-keyring.deb
@@ -199,7 +225,27 @@ id agents >/dev/null 2>&1 || useradd -r -m -d /var/lib/armani-agents -s /bin/bas
 echo "agents ALL=(ALL) NOPASSWD: /usr/bin/apt-get, /usr/bin/aptitude, /usr/bin/systemctl, /usr/local/bin/armani-agents" \
     > /etc/sudoers.d/armani-agents
 chmod 440 /etc/sudoers.d/armani-agents
-systemctl enable NetworkManager lightdm ssh armani-agents || true
+# ROBIN 8.3: kazdy agent jest osobnym uzytkownikiem agent-<nazwa>
+# (uid 2000+, typ agent, nie czlowiek): nologin, haslo zablokowane,
+# bez sudo, ukryty w LightDM/AccountsService. Alias z prefiksem
+# agent- celowo odroznia go od konta czlowieka armani/root.
+# Jako ten uzytkownik agent sam generuje wlasny klucz API:
+# sudo -u agent-<nazwa> armani-agents api key generate
+mkdir -p /var/lib/AccountsService/users /var/lib/armani-agents/api-keys /var/lib/armani-agents/users /var/lib/armani-agents/code
+chmod 711 /var/lib/armani-agents /var/lib/armani-agents/api-keys
+uid=2000
+for a in local codex claude gemini grok mistral llama deepseek qwen operator; do
+    login="agent-$a"
+    home="/var/lib/armani-agents/users/$login"
+    id "$login" >/dev/null 2>&1 || useradd -u "$uid" -g agents -d "$home" -s /usr/sbin/nologin -c "ArmaniOS agent $a (nie czlowiek)" "$login"
+    usermod -L "$login" || true
+    mkdir -p "$home" "/var/lib/armani-agents/api-keys/$a" "/var/lib/armani-agents/code/$a"
+    chown "$login:agents" "$home" "/var/lib/armani-agents/api-keys/$a" "/var/lib/armani-agents/code/$a"
+    chmod 700 "$home" "/var/lib/armani-agents/api-keys/$a" "/var/lib/armani-agents/code/$a"
+    printf '[User]\nSystemAccount=true\n' > "/var/lib/AccountsService/users/$login"
+    uid=$((uid + 1))
+done
+systemctl enable NetworkManager lightdm ssh armani-agents ollama || true
 # Domyslny cel graficzny: samo "enable lightdm" tworzy tylko alias
 # display-manager.service, a debootstrap nie ustawia default.target
 # w /etc - bez tego systemd moze wstac w multi-user (tty1, bez GUI).
@@ -215,7 +261,9 @@ cp -a "$HERE/overlay/." "$ROOTFS/"
 # notatka laduje nizej w korzeniu ISO obok iso.sha256.
 mkdir -p "$ROOTFS/usr/share/doc/armanios"
 cp "$HERE/release-notes.md" "$ROOTFS/usr/share/doc/armanios/release-notes.md"
-chmod 644 "$ROOTFS/usr/share/doc/armanios/release-notes.md"
+cp "$HERE/release-notes.en.md" "$ROOTFS/usr/share/doc/armanios/release-notes.en.md"
+chmod 644 "$ROOTFS/usr/share/doc/armanios/release-notes.md" \
+    "$ROOTFS/usr/share/doc/armanios/release-notes.en.md"
 # Normalizacja uprawnien (patrz umask na gorze): katalogi glowne
 # rootfs i wszystko z overlay ma byc czytelne dla kazdego, inaczej
 # dbus/LightDM/sesja LXDE padaja na braku dostepu do /etc i /usr.
@@ -235,6 +283,8 @@ chmod 755 "$ROOTFS/usr/local/bin/armani-agents" "$ROOTFS/usr/local/bin/armani-we
 mkdir -p "$ROOTFS/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/armani-agents.service \
     "$ROOTFS/etc/systemd/system/multi-user.target.wants/armani-agents.service"
+ln -sf /etc/systemd/system/ollama.service \
+    "$ROOTFS/etc/systemd/system/multi-user.target.wants/ollama.service"
 # Jawny default.target=graphical.target w rootfs (nie polegamy na
 # symlinku z /usr/lib ani na systemctl w chroocie): inaczej live
 # bootuje tylko do tty1 i LightDM/LXDE nigdy nie startuje.
@@ -254,6 +304,15 @@ cp -a "$ROOTFS/etc/skel/." "$ROOTFS/home/armani/" || true
 chmod 755 "$ROOTFS/home/armani/Desktop/"*.desktop 2>/dev/null || true
 chroot "$ROOTFS" chown -R armani:armani /home/armani
 chroot "$ROOTFS" chown -R agents:agents /var/lib/armani-agents || true
+# Konta agent-<nazwa> (8.3): po chown powyzej przywroc wlascicieli
+# katalogow domowych i kluczy API kazdego agenta.
+chroot "$ROOTFS" sh -c '
+chmod 711 /var/lib/armani-agents /var/lib/armani-agents/api-keys
+for a in local codex claude gemini grok mistral llama deepseek qwen operator; do
+    mkdir -p "/var/lib/armani-agents/users/agent-$a" "/var/lib/armani-agents/api-keys/$a"
+    chown "agent-$a:agents" "/var/lib/armani-agents/users/agent-$a" "/var/lib/armani-agents/api-keys/$a"
+    chmod 700 "/var/lib/armani-agents/users/agent-$a" "/var/lib/armani-agents/api-keys/$a"
+done' || true
 
 rm -f "$ROOTFS/etc/apt/apt.conf.d/99build-proxy"
 # qemu-user tylko do budowy obcej architektury, nie do obrazu
@@ -282,15 +341,16 @@ cp "$ROOTFS"/boot/initrd.img-* "$ISO/live/initrd.img"
 # ISO (dodanie pliku zmienia sume) - finalna suma jest w pliku
 # $OUT.sha256 obok ISO i dopisana do zewnetrznej kopii notatki.
 cp "$HERE/release-notes.md" "$ISO/release-notes.md"
+cp "$HERE/release-notes.en.md" "$ISO/release-notes.en.md"
 {
     echo "# ArmaniOS $ARCH: sumy SHA256 ladunku live w tym ISO."
     echo "# Weryfikacja z zamontowanego obrazu: sha256sum -c iso.sha256"
     echo "# Suma calego pliku ISO jest w zewnetrznym pliku .sha256"
     echo "# publikowanym razem z ISO (nie moze byc w srodku ISO)."
     ( cd "$ISO" && sha256sum live/filesystem.squashfs live/vmlinuz \
-        live/initrd.img release-notes.md )
+        live/initrd.img release-notes.md release-notes.en.md )
 } > "$ISO/iso.sha256"
-chmod 644 "$ISO/release-notes.md" "$ISO/iso.sha256"
+chmod 644 "$ISO/release-notes.md" "$ISO/release-notes.en.md" "$ISO/iso.sha256"
 
 cat > "$ISO/boot/grub/grub.cfg" <<EOF
 set timeout=10
@@ -326,6 +386,7 @@ fi
 ( cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" ) > "$OUT.sha256"
 cp "$OUT.sha256" "$(dirname "$OUT")/iso.sha256"
 cp "$HERE/release-notes.md" "$(dirname "$OUT")/release-notes.md"
+cp "$HERE/release-notes.en.md" "$(dirname "$OUT")/release-notes.en.md"
 {
     echo ""
     echo "## Suma kontrolna tego pliku ISO"
@@ -333,5 +394,12 @@ cp "$HERE/release-notes.md" "$(dirname "$OUT")/release-notes.md"
     echo "- \`$(basename "$OUT")\` SHA256: \`$(awk '{print $1}' "$OUT.sha256")\`"
     echo "- Weryfikacja: \`sha256sum -c $(basename "$OUT").sha256\`"
 } >> "$(dirname "$OUT")/release-notes.md"
+{
+    echo ""
+    echo "## Checksum of this ISO file"
+    echo ""
+    echo "- \`$(basename "$OUT")\` SHA256: \`$(awk '{print $1}' "$OUT.sha256")\`"
+    echo "- Verify: \`sha256sum -c $(basename "$OUT").sha256\`"
+} >> "$(dirname "$OUT")/release-notes.en.md"
 echo "Gotowe: $OUT"
 ls -lh "$OUT"

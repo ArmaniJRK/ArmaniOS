@@ -1,5 +1,5 @@
 [Unit]
-Description=ArmaniOS agenci AI (glowni administratorzy, samonauka szachowa)
+Description=ArmaniOS agenci AI (glowni administratorzy, samonauka do wszystkiego, 24 dziedziny)
 After=network.target
 
 [Service]

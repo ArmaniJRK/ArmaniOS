@@ -51,20 +51,27 @@ static const char *first_word(const char *line, char *buf, int max) {
 
 /* ---------- konta ---------- */
 /* Konta dynamiczne (5.4): root + armani domyslnie, useradd
-   dodaje kolejne (max 8); zainstalowany system zapisuje konta
-   i hashe hasel na JRK (persist.c), live trzyma je w RAM. */
-#define NUSERS 8
+   dodaje kolejne; zainstalowany system zapisuje konta i hashe
+   hasel na JRK (persist.c), live trzyma je w RAM. Od 8.3 kazdy
+   agent ma osobne konto systemowe agent-<nazwa> (uid 2000+,
+   typ agent, bez hasla i sudo) - alias celowo odroznia je od
+   konta czlowieka, zeby granica agent/czlowiek sie nie zatarla. */
+#define NUSERS 24
+#define ACCOUNT_HUMAN 0
+#define ACCOUNT_AGENT 1
 struct account {
-    char name[24];
+    char name[32];       /* login: czlowiek albo agent-<nazwa> */
     int uid;
-    char home[40];
+    char home[48];
     int in_sudoers;
-    u64 pass_hash;       /* tylko hash, nigdy haslo jawne */
+    u64 pass_hash;       /* tylko hash; agent: 0 = haslo zablokowane */
     int used;
+    int kind;            /* ACCOUNT_HUMAN / ACCOUNT_AGENT */
+    char agent_name[24]; /* tylko konto agenta */
 };
 static struct account accounts[NUSERS] = {
-    { "root",   0,    "/root",        1, 0, 1 },
-    { "armani", 1000, "/home/armani", 1, 0, 1 },
+    { "root",   0,    "/root",        1, 0, 1, ACCOUNT_HUMAN, "" },
+    { "armani", 1000, "/home/armani", 1, 0, 1, ACCOUNT_HUMAN, "" },
 };
 static int current_user = 1;   /* shell startuje jako armani */
 static int sudo_elevated;      /* trwa wykonanie komendy przez sudo */
@@ -93,10 +100,10 @@ static struct account *find_account(const char *name) {
     return 0;
 }
 static void account_home(struct account *acc) {
-    if (acc->uid == 0) { scpy(acc->home, "/root", 40); return; }
-    scpy(acc->home, "/home/", 40);
+    if (acc->uid == 0) { scpy(acc->home, "/root", 48); return; }
+    scpy(acc->home, "/home/", 48);
     int n = slen(acc->home);
-    scpy(acc->home + n, acc->name, 40 - n);
+    scpy(acc->home + n, acc->name, 48 - n);
 }
 /* Eksport/import kont dla persist.c (hash, nigdy haslo). */
 int users_count(void) {
@@ -118,25 +125,60 @@ int users_get(int i, char *name, int max, int *uid, int *sudo,
     return 0;
 }
 int users_import(const char *name, int uid, int sudo, u64 hash) {
-    if (!name[0] || slen(name) > 23) return 0;
+    if (!name[0] || slen(name) > 31) return 0;
     struct account *acc = find_account(name);
     if (!acc) {
         for (int i = 0; i < NUSERS; i++)
             if (!accounts[i].used) { acc = &accounts[i]; break; }
         if (!acc) return 0;
-        scpy(acc->name, name, 24);
+        scpy(acc->name, name, 32);
         acc->used = 1;
     }
     acc->uid = uid; acc->in_sudoers = sudo; acc->pass_hash = hash;
+    /* Alias agent-<nazwa> jest zarezerwowany dla kont agentow:
+       import z JRK odtwarza typ, haslo i sudo pozostaja zablokowane. */
+    if (starts(name, "agent-") && name[6]) {
+        acc->kind = ACCOUNT_AGENT;
+        scpy(acc->agent_name, name + 6, 24);
+        acc->in_sudoers = 0;
+        acc->pass_hash = 0;
+    } else {
+        acc->kind = ACCOUNT_HUMAN;
+        acc->agent_name[0] = 0;
+    }
     account_home(acc);
     return 1;
+}
+int users_ensure_agent(const char *agent_name, int uid) {
+    if (!agent_name[0] || slen(agent_name) > 23 || uid < 2000)
+        return 0;
+    char login[32] = "agent-";
+    int n = slen(login);
+    scpy(login + n, agent_name, 32 - n);
+    struct account *acc = find_account(login);
+    if (acc && acc->kind != ACCOUNT_AGENT) return 0;
+    if (!users_import(login, uid, 0, 0)) return 0;
+    acc = find_account(login);
+    return acc && acc->kind == ACCOUNT_AGENT && acc->uid == uid;
+}
+int users_is_agent_account(const char *name) {
+    struct account *acc = find_account(name);
+    return acc && acc->kind == ACCOUNT_AGENT;
+}
+int users_agent_uid(const char *agent_name) {
+    char login[32] = "agent-";
+    int n = slen(login);
+    scpy(login + n, agent_name, 32 - n);
+    struct account *acc = find_account(login);
+    return acc && acc->kind == ACCOUNT_AGENT ? acc->uid : -1;
 }
 int users_ensure(const char *name, const char *password, int sudo) {
     struct account *acc = find_account(name);
     int uid = acc ? acc->uid : 1000;
     if (!acc) {
         for (int i = 0; i < NUSERS; i++)
-            if (accounts[i].used && accounts[i].uid >= uid)
+            if (accounts[i].used && accounts[i].kind == ACCOUNT_HUMAN &&
+                accounts[i].uid >= uid && accounts[i].uid < 2000)
                 uid = accounts[i].uid + 1;
     }
     return users_import(name, uid, sudo,
@@ -155,8 +197,9 @@ void users_init(void) {
     sudo_elevated = 0;
     agent_admin_ctx = 0;
     agent_ctx = 0;
-    kputs("users: konta root(0), armani(1000); shell domyslny armash "
-          "(/bin/armash) jako armani, PATH=/bin:/usr/bin, su/sudo\n");
+    kputs("users: konta czlowieka root(0), armani(1000); konta "
+          "agentow agent-<nazwa>(2000+, typ agent, bez hasla/sudo); "
+          "shell armash jako armani, PATH=/bin:/usr/bin, su/sudo\n");
 }
 
 const char *users_current_name(void) { return accounts[current_user].name; }
@@ -318,6 +361,10 @@ static int is_admin_command(const char *line) {
         starts(line, "agents provider ") ||
         starts(line, "agents apikey") ||
         starts(line, "agents ssh regen") ||
+        (starts(line, "agents grant ") &&
+         !starts(line, "agents grant list") &&
+         !starts(line, "agents grant show") &&
+         !starts(line, "agents grant status")) ||
         starts(line, "agentos mode ") ||
         starts(line, "agentctl mode ") ||
         streq(line, "agentos learn reset") ||
@@ -519,6 +566,14 @@ static int cmd_su(const char *arg) {
         kputs("' (konta: cat /etc/passwd)\n");
         return 1;
     }
+    if (acc->kind == ACCOUNT_AGENT) {
+        kputs("su: "); kputs(acc->name);
+        kputs(" to konto agenta (typ agent), nie czlowieka - "
+              "bez logowania interaktywnego; agent dziala przez "
+              "agents exec "); kputs(acc->agent_name); kputs("\n");
+        security_event("su: odmowa przejscia na konto agenta");
+        return 1;
+    }
     if (acc == &accounts[current_user]) {
         kputs("su: juz jestes "); kputs(acc->name); kputs("\n");
         return 1;
@@ -574,8 +629,9 @@ static int cmd_sudo(const char *arg) {
     }
     if (streq(arg, "-l")) {
         kputs("sudoers (RAM): armani moze sudo, root moze wszystko;\n");
-        kputs("agent-obserwator/operator: bez sudo; agent-admin: "
-              "jak sudo po wlaczeniu przez czlowieka/root.\n");
+        kputs("konta agent-<nazwa> (typ agent): bez sudo i bez "
+              "hasla; agent-admin dziala w ramach uprawnien agenta, "
+              "nie jako czlowiek/root.\n");
         kputs("Jestes "); kputs(accounts[current_user].name);
         kputs(accounts[current_user].in_sudoers
                   ? " - masz prawo sudo.\n" : " - brak prawa sudo.\n");
@@ -613,6 +669,13 @@ static int cmd_passwd(const char *arg) {
                                : &accounts[current_user];
     if (!acc) {
         kputs("passwd: brak uzytkownika '"); kputs(arg); kputs("'\n");
+        return 1;
+    }
+    if (acc->kind == ACCOUNT_AGENT) {
+        kputs("passwd: konto agenta nie ma hasla (zablokowane); "
+              "klucz API: agents exec "); kputs(acc->agent_name);
+        kputs(" agents api key generate\n");
+        security_event("passwd: odmowa dla konta agenta");
         return 1;
     }
     if (acc != &accounts[current_user] &&
@@ -685,7 +748,9 @@ int users_handle(const char *line) {
         kputs("("); kputs(a->name); kputs(") gid="); putnum(a->uid);
         kputs("("); kputs(a->name); kputs(") home=");
         kputs(a->home);
-        kputs(a->in_sudoers ? " sudoers=tak\n" : " sudoers=nie\n");
+        kputs(a->in_sudoers ? " sudoers=tak" : " sudoers=nie");
+        kputs(a->kind == ACCOUNT_AGENT ? " typ=agent\n"
+                                       : " typ=czlowiek\n");
         return 1;
     }
     if (streq(line, "su")) return cmd_su("");
@@ -702,8 +767,14 @@ int users_handle(const char *line) {
             security_event("useradd: odmowa dla agenta AI");
             return 1;
         }
-        char name[24]; const char *rest =
+        char name[32]; const char *rest =
             first_word(line + 8, name, sizeof(name));
+        if (starts(name, "agent-")) {
+            kputs("useradd: prefiks agent- jest zarezerwowany dla "
+                  "kont agentow (typ agent), nie czlowieka\n");
+            security_event("useradd: odmowa aliasu agent- dla czlowieka");
+            return 1;
+        }
         if (!name[0] || find_account(name)) {
             kputs("useradd: konto istnieje albo brak nazwy\n");
             return 1;
@@ -736,6 +807,12 @@ int users_handle(const char *line) {
             return 1;
         }
         struct account *acc = find_account(line + 8);
+        if (acc && acc->kind == ACCOUNT_AGENT) {
+            kputs("userdel: konto agenta usuwa sie z agentem; "
+                  "wylacz: sudo agents disable ");
+            kputs(acc->agent_name); kputs("\n");
+            return 1;
+        }
         if (!acc || acc->uid == 0 ||
             acc == &accounts[current_user]) {
             kputs("userdel: nie mozna usunac (root/biezace/brak)\n");
@@ -754,6 +831,7 @@ int users_handle(const char *line) {
 int users_exists(const char *name) { return find_account(name) != 0; }
 int users_verify_password(const char *name, const char *pass) {
     struct account *acc = find_account(name);
+    if (acc && acc->kind == ACCOUNT_AGENT) return 0; /* brak hasla */
     if (!acc) return 0;
     return pass_hash_of(acc->name, pass) == acc->pass_hash;
 }

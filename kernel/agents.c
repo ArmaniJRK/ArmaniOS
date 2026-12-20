@@ -10,6 +10,7 @@
 #include "security.h"
 #include "users.h"
 #include "agentlib.h"
+#include "agentos.h"
 #include "persist.h"
 #include "netstack.h"
 #include "libs.h"
@@ -196,17 +197,27 @@ enum perm {
     PERM_PROGRAMS = 4096, /* dostep do wszystkich programow
                            (komendy poza odczytem i uprawnieniami
                            szczegolowymi) */
+    PERM_API = 8192,    /* klucze API programow/aplikacji/serwisow:
+                           uzycie klucza ustawionego przez czlowieka
+                           (agents api, ask); generowanie kont/kluczy
+                           u dostawcy zostaje u czlowieka */
+    PERM_PGP = 16384,   /* wlasna tozsamosc PGP agenta: podpis i
+                           weryfikacja (agents pgp), klucz publiczny */
+    PERM_INTERNET = 32768, /* poruszanie sie po internecie: curl/
+                           wget/DNS/TLS/Brave http(s), API serwisow */
 };
 static unsigned role_default_perms(int r) {
     switch (r) {
     case ROLE_ADMIN:
         return PERM_READ | PERM_GETIT | PERM_NET | PERM_DISKS |
                PERM_POWER | PERM_SECURITY | PERM_CODE | PERM_LIBS |
-               PERM_GIT | PERM_GCLOUD | PERM_LANGS | PERM_PROGRAMS;
+               PERM_GIT | PERM_GCLOUD | PERM_LANGS | PERM_PROGRAMS |
+               PERM_API | PERM_PGP | PERM_INTERNET;
     case ROLE_OPERATOR:
         return PERM_READ | PERM_NET | PERM_DISKS |
                PERM_CODE | PERM_LIBS | PERM_GIT | PERM_GCLOUD |
-               PERM_LANGS | PERM_PROGRAMS;
+               PERM_LANGS | PERM_PROGRAMS | PERM_API | PERM_PGP |
+               PERM_INTERNET;
     case ROLE_OBSERVER:
         /* odczyt + dostep do wszystkich programow; bez zapisow
            git/gcloud, wykonywania kodu jezykow i getit */
@@ -222,12 +233,15 @@ static const struct perm_def perm_defs[] = {
     { "dyski",    PERM_DISKS,    "dyski: odczyt i operacje Disk Director (op/apply)" },
     { "power",    PERM_POWER,    "halt/shutdown/reboot" },
     { "secur",    PERM_SECURITY, "security/lockdown" },
-    { "kod",      PERM_CODE,     "edytowanie i poprawianie kodu" },
+    { "kod",      PERM_CODE,     "edytowanie kodu, tworzenie skryptow agentow (agentos code create/teach)" },
     { "biblioteki", PERM_LIBS,   "dodawanie nowych bibliotek" },
     { "git",      PERM_GIT,      "git i git-repo: init/add/commit/checkout/config/remote, repo init/sync" },
     { "gcloud",   PERM_GCLOUD,   "gcloud/gsutil/bq: auth, config set, klucze SSH do OS Login, zapisy cloud" },
-    { "jezyki",   PERM_LANGS,    "kazdy jezyk: Python/Cython/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML/crosslib" },
+    { "jezyki",   PERM_LANGS,    "kazdy jezyk: armash/Python/Cython/C/Rust/Kotlin/Ruby/JavaScript/Java/Node.js/HTML/crosslib, kompilacja programow agentow" },
     { "programy", PERM_PROGRAMS, "dostep do wszystkich programow ArmaniOS" },
+    { "api",      PERM_API,      "klucze API programow/aplikacji/serwisow (uzycie, nie generowanie kont)" },
+    { "pgp",      PERM_PGP,      "wlasna tozsamosc PGP: podpis/weryfikacja, klucz publiczny" },
+    { "internet", PERM_INTERNET, "poruszanie sie po internecie: curl/wget/DNS/TLS/Brave/API" },
     { "agenci",   PERM_AGENTS,   "zarzadzanie agentami (tylko czlowiek)" },
 };
 #define NPERMS (int)(sizeof(perm_defs) / sizeof(perm_defs[0]))
@@ -252,6 +266,16 @@ struct agent {
     unsigned ssh_created;       /* epoch RTC/NTP albo uptime */
     int ssh_ready;
     int ssh_saved;              /* kopia zaszyfrowana na JRK */
+    unsigned grant_expires;     /* 8.2: epoch konca uprawnien
+                                   tymczasowych (domyslnie pol roku
+                                   = 182 dni); 0 = brak daty (brak
+                                   RTC/NTP przy nadaniu) */
+    int user_uid;               /* 8.3: konto agent-<nazwa>, uid 2000+ */
+    unsigned api_key_generation;/* wlasny klucz API agenta (ArmaniOS) */
+    unsigned api_key_created;
+    unsigned api_key_expires;   /* pol roku, jak grant */
+    u8 api_key_hash[32];        /* tylko SHA-256 klucza, nigdy klucz */
+    int api_key_ready;
 };
 /* Wbudowani agenci AI: wszystkich osiem na raz (wybor Armaniego).
    local=operator regulowy, biblioteczny, python, serial, dostawca,
@@ -260,25 +284,25 @@ struct agent {
    (audyt), zarzadzanie agentami tylko czlowiek/root. */
 static struct agent agents[MAX_AGENTS] = {
     { "local",   "local",   "wbudowany operator regulowy (w kernelu)",
-      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "serial",  "serial",  "zewnetrzny AI przez konsole szeregowa",
-      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "network", "network", "sieciowy: transport HTTP/HTTPS do dostawcy AI",
-      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      0, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "script",  "script",  "skrypty administracyjne w RAM",
-      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "biblioteczny", "library", "biblioteki armanios/agentlib",
-      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "python",  "python",  "skryptowy Python (modul armanios)",
-      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "dostawca", "provider", "dostawca AI (transport: agent network)",
-      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "administrator", "admin", "administrator (pelne uprawnienia)",
-      1, ROLE_ADMIN, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_ADMIN, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "obserwator", "observer", "tylko odczyt statusu i logow",
-      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OBSERVER, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
     { "instalacyjny", "installer", "pomoc instalatora (potwierdza czlowiek)",
-      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0 },
+      1, ROLE_OPERATOR, 0, 1, 1, {0}, {0}, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0 },
 };
 #define AG_LOCAL 0
 #define AG_SERIAL 1
@@ -362,6 +386,17 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "selinux relabel")) return 0;
     if (starts(line, "agents ssh regen")) return 0;
     if (starts(line, "agents ssh test")) return PERM_SECURITY;
+    if (starts(line, "agents pgp test") ||
+        starts(line, "agents pgp sign")) return PERM_PGP;
+    if (starts(line, "agents api use") ||
+        starts(line, "agents api key generate") ||
+        starts(line, "agents api key status") ||
+        starts(line, "agents api key revoke") ||
+        starts(line, "agents ask")) return PERM_API;
+    if (starts(line, "agents user list") ||
+        starts(line, "agents user show") ||
+        starts(line, "agents user test") ||
+        streq(line, "agents user")) return PERM_READ;
     if (starts(line, "agents enable") || starts(line, "agents disable") ||
         starts(line, "agents revoke") || starts(line, "agents add") ||
         starts(line, "agents remove") || starts(line, "agents delete") ||
@@ -374,6 +409,8 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "agents provider ") ||
         starts(line, "agents endpoint") ||
         starts(line, "agents apikey") ||
+        starts(line, "agents grant ") ||
+        starts(line, "agents pgp regen") ||
         starts(line, "vt apikey") ||
         starts(line, "virustotal-cli apikey") ||
         starts(line, "protonmail login") ||
@@ -530,6 +567,32 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "przegladarka button") ||
         starts(line, "przegladarka engine test"))
         return PERM_LANGS;
+    /* Skrypty i programy agentow (8.4): agentos code create/
+       teach wymaga uprawnienia kod, compile/run/test jezyki,
+       lista jezykow i lekcji to odczyt. Wewnetrzne kroki i tak
+       ida przez agent_api_run nazwanego agenta. */
+    if (starts(line, "agentos code") || starts(line, "agentctl code") ||
+        starts(line, "agentos skrypt") ||
+        starts(line, "agentctl skrypt")) {
+        if (starts(line, "agentos code create") ||
+            starts(line, "agentctl code create") ||
+            starts(line, "agentos code utworz") ||
+            starts(line, "agentos code teach") ||
+            starts(line, "agentctl code teach") ||
+            starts(line, "agentos code ucz") ||
+            starts(line, "agentos skrypt create"))
+            return PERM_CODE;
+        if (starts(line, "agentos code compile") ||
+            starts(line, "agentctl code compile") ||
+            starts(line, "agentos code kompiluj") ||
+            starts(line, "agentos code run") ||
+            starts(line, "agentctl code run") ||
+            starts(line, "agentos code uruchom") ||
+            starts(line, "agentos code test") ||
+            starts(line, "agentctl code test"))
+            return PERM_LANGS;
+        return PERM_READ;
+    }
     if (starts(line, "libs add") || starts(line, "libs remove") ||
         starts(line, "libs dodaj") || starts(line, "libs usun"))
         return PERM_LIBS;
@@ -585,7 +648,7 @@ static unsigned cmd_perm(const char *line) {
         starts(line, "przegladarka search ") ||
         starts(line, "przegladarka download") ||
         streq(line, "dhclient") || streq(line, "udhcpc"))
-        return PERM_NET;
+        return PERM_INTERNET;
     if (streq(line, "net up") || streq(line, "net down") ||
         streq(line, "net dhcp") || starts(line, "net dns ") || starts(line, "net transport ") ||
         streq(line, "nmcli up") || streq(line, "nmcli down") ||
@@ -642,12 +705,14 @@ static unsigned cmd_perm(const char *line) {
             "agents list", "agents log", "agents builtin",
             "agentos status", "agentos policy", "agentos goals",
             "agentos queue", "agentos plan", "agentos mode",
-            "agentos learn", "agentos test",
+            "agentos learn", "agentos test", "agentos llm",
             "agentctl status", "agentctl policy", "agentctl goals",
             "agentctl queue", "agentctl plan", "agentctl mode",
-            "agentctl learn", "agentctl test",
+            "agentctl learn", "agentctl test", "agentctl llm",
             "agents gui", "agents lib", "agentlib", "agents ssh list",
             "agents ssh show", "agents providers",
+            "agents pgp list", "agents pgp show", "agents api list",
+            "agents api status", "agents grant list", "agents grant show",
             "getit list", "getit search", "getit show",
             "apt list", "apt search", "apt show",
             "pip list", "pip search", "python-pip list",
@@ -696,6 +761,48 @@ static const char *perm_label(unsigned bit) {
     return "?";
 }
 
+
+/* Uprawnienia tymczasowe (8.2): domyslnie pol roku (182 dni) od
+   nadania. Po terminie agent zostaje przy odczycie/pomocy, reszta
+   odmowa z audytem, az czlowiek odnowi (sudo agents grant).
+   Bez RTC/NTP data jest nieznana (0) i nie egzekwujemy zgadywania. */
+#define GRANT_HALF_YEAR_DAYS 182u
+static unsigned grant_now(void) {
+    unsigned epoch = 0;
+    if (drivers_utc_epoch(&epoch) && epoch > 1000000000u) return epoch;
+    return 0;
+}
+static int grant_expired(struct agent *ag) {
+    unsigned now = grant_now();
+    return ag->grant_expires && now && now > ag->grant_expires;
+}
+static void grant_set_half_year(struct agent *ag) {
+    unsigned now = grant_now();
+    ag->grant_expires = now ? now + GRANT_HALF_YEAR_DAYS * 86400u : 0;
+}
+static void grant_show_one(struct agent *ag) {
+    unsigned now = grant_now();
+    kputs("  "); kputs(ag->name);
+    kputs(ag->enabled ? " [ON] " : " [off] ");
+    if (!ag->grant_expires) {
+        kputs("uprawnienia tymczasowe: pol roku (182 dni) od "
+              "pierwszego RTC/NTP, data jeszcze nieznana\n");
+    } else if (grant_expired(ag)) {
+        kputs("uprawnienia tymczasowe: WYGASLE (epoch ");
+        kputnum(ag->grant_expires);
+        kputs("), zostal odczyt; odnow: sudo agents grant ");
+        kputs(ag->name); kputs(" pol-roku\n");
+    } else {
+        kputs("uprawnienia tymczasowe: do epoch ");
+        kputnum(ag->grant_expires);
+        if (now) {
+            kputs(", zostalo dni: ");
+            kputnum((ag->grant_expires - now) / 86400u);
+        }
+        kputs("\n");
+    }
+}
+
 static struct agent *current_agent;  /* kontekst bibliotek agenta */
 static struct agent *find_agent(const char *name);
 
@@ -710,6 +817,15 @@ const char *agent_api_current(void) {
 int agent_api_gate(const char *cmd) {
     if (!current_agent) return 1;
     unsigned need = cmd_perm(cmd);
+    if (need != PERM_READ && grant_expired(current_agent)) {
+        audit(current_agent->name, current_agent->role, cmd,
+              "ODMOWA (biblioteka, grant wygasl)");
+        kputs("agent "); kputs(current_agent->name);
+        kputs(": uprawnienia tymczasowe wygasly (pol roku), "
+              "zostal odczyt; odnow: sudo agents grant ");
+        kputs(current_agent->name); kputs(" pol-roku\n");
+        return 0;
+    }
     if ((need == PERM_CODE || need == PERM_LIBS ||
          need == PERM_LANGS || need == PERM_GIT) &&
         security_lockdown_active()) {
@@ -744,12 +860,23 @@ static int agent_exec(struct agent *ag, const char *cmd) {
         kputs("agent "); kputs(ag->name);
         kputs(": wylaczony (czlowiek: agents enable ");
         kputs(ag->name); kputs(")\n");
+        agentos_learn_observe(ag->name, cmd, -1);
         return 0;
     }
     if (need == 0) {
         audit(ag->name, ag->role, cmd, "ODMOWA (tylko czlowiek)");
         kputs("agent "); kputs(ag->name);
         kputs(": zarzadzanie agentami tylko dla czlowieka/root\n");
+        agentos_learn_observe(ag->name, cmd, -1);
+        return 0;
+    }
+    if (need != PERM_READ && grant_expired(ag)) {
+        audit(ag->name, ag->role, cmd, "ODMOWA (grant wygasl)");
+        kputs("agent "); kputs(ag->name);
+        kputs(": uprawnienia tymczasowe wygasly (pol roku), "
+              "zostal odczyt; odnow: sudo agents grant ");
+        kputs(ag->name); kputs(" pol-roku\n");
+        agentos_learn_observe(ag->name, cmd, -1);
         return 0;
     }
     if (!(ag->perms & need)) {
@@ -763,6 +890,7 @@ static int agent_exec(struct agent *ag, const char *cmd) {
         kputs(perm_label(need));
         kputs(" (czlowiek: agents perm "); kputs(ag->name);
         kputs(" ... on)\n");
+        agentos_learn_observe(ag->name, cmd, -1);
         return 0;
     }
     if ((need == PERM_CODE || need == PERM_LIBS ||
@@ -773,6 +901,7 @@ static int agent_exec(struct agent *ag, const char *cmd) {
         kputs("agent "); kputs(ag->name);
         kputs(": tryb lockdown - kod, biblioteki, jezyki i git "
               "zablokowane\n");
+        agentos_learn_observe(ag->name, cmd, -1);
         return 0;
     }
     audit(ag->name, ag->role, cmd, "OK");
@@ -782,12 +911,19 @@ static int agent_exec(struct agent *ag, const char *cmd) {
        biezacego agenta sprawia, ze komendy zagniezdzone
        (Python armanios.*, os.system, armash) tez przechodza
        przez bramke uprawnien (agent_api_gate w kernel.c). */
+    /* 8.4: lekcja z bledu innego agenta przed powtorka. */
+    agentos_lesson_warn(ag->name, cmd);
+    /* 8.5: wskazowka mentora przed pierwsza proba nowicjusza. */
+    agentos_experience_hint(ag->name, cmd);
     struct agent *prev = current_agent;
     current_agent = ag;
     users_agent_context(1, ag->enabled);
     int executed = shell_execute(cmd);
     users_agent_context(0, 0);
     current_agent = prev;
+    /* Samonauka do wszystkiego (8.1): kazdy wynik komendy
+       agenta uczy jego profil we wlasciwej dziedzinie. */
+    agentos_learn_observe(ag->name, cmd, executed ? 1 : -1);
     if (!executed) {
         kputs("agent "); kputs(ag->name);
         kputs(": nieznana komenda: "); kputs(cmd); kputs("\n");
@@ -1331,11 +1467,14 @@ static void agents_access_one(struct agent *a) {
         { PERM_PROGRAMS, "wszystkie programy" },
         { PERM_CODE, "kod" },
         { PERM_GETIT, "getit" },
+        { PERM_API, "api" },
+        { PERM_PGP, "pgp" },
+        { PERM_INTERNET, "internet" },
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 10; i++) {
         kputs(a->perms & rows[i].bit ? "[x] " : "[ ] ");
         kputs(rows[i].label);
-        if (i < 6) kputs(" ");
+        if (i < 9) kputs(" ");
     }
     kputs("\n");
 }
@@ -1351,6 +1490,17 @@ static int agents_access(const char *name) {
           "JavaScript, Java, Node.js, HTML, crosslib\n");
     kputs("  biblioteki: libs add/remove i biblioteki cross-"
           "jezykowe; programy: wszystkie programy ArmaniOS\n");
+    kputs("  api: agent jako konto agent-<nazwa> generuje wlasny "
+          "klucz API ArmaniOS (agents api key generate, hash tylko); "
+          "klucze dostawcow ustawia czlowiek, kont u dostawcy agent "
+          "nie zaklada\n");
+    kputs("  uzytkownik: alias agent-<nazwa>, uid 2000+, typ agent "
+          "(nie czlowiek), bez hasla/sudo/logowania (agents user list)\n");
+    kputs("  pgp: wlasna tozsamosc PGP kazdego agenta (agents pgp "
+          "list|show|test), internet: curl/wget/DNS/TLS/Brave/API\n");
+    kputs("  uprawnienia tymczasowe: pol roku (182 dni), potem "
+          "tylko odczyt do odnowienia przez czlowieka "
+          "(agents grant list)\n");
     kputs("  zarzadzanie agentami i uprawnieniami: tylko "
           "czlowiek/root (sudo agents perm <nazwa> <upr> on|off)\n");
     if (name && name[0]) {
@@ -1386,7 +1536,7 @@ static void agents_help(void) {
     kputs("agents add <nazwa> <local|serial|network|script|library|"
           "python|provider|admin|observer|installer> "
           "<admin|operator|obserwator> [uprawnienia]  (root/sudo)\n");
-    kputs("agents perm <nazwa> <odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy> "
+    kputs("agents perm <nazwa> <odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy|api|pgp|internet> "
           "on|off  (root/sudo)\n");
     kputs("agents enable <agent> [admin|operator|obserwator]\n");
     kputs("agents disable <agent>  - wylacz agenta\n");
@@ -1414,7 +1564,7 @@ static void agents_help(void) {
     kputs("agents endpoint <url>   - endpoint dostawcy (root/sudo)\n");
     kputs("agents learn status|raport|reset - samonauka agentow (szachy, wagi TD)\n");
     kputs("agentos status|policy|goals|queue|plan|tick|run [n] - system zarzadzany przez agentow\n");
-    kputs("agentos learn raport|train [n] - samonauka kazdego agenta (UCB/Q/EMA/Elo)\n");
+    kputs("agentos learn raport|train [n] - samonauka kazdego agenta do wszystkiego, 24 dziedziny (UCB/Q/EMA/Elo)\n");
     kputs("agentos chess [a1 a2 [max]|turniej] - szachy agent-agent\n");
     kputs("agents ssh list         - klucze SSH Ed25519 wszystkich agentow\n");
     kputs("agents ssh show [nazwa] - klucz publiczny i odcisk agenta\n");
@@ -1422,6 +1572,12 @@ static void agents_help(void) {
     kputs("agents ssh authorized   - klucze publiczne (authorized_keys)\n");
     kputs("agents ssh test [nazwa|all] - test podpisu Ed25519 (security)\n");
     kputs("agents ssh regen <nazwa|all> - nowa para kluczy (sudo, czlowiek)\n");
+    kputs("agents pgp list|show [nazwa]|test [nazwa|all] - tozsamosc PGP agenta (Ed25519)\n");
+    kputs("agents api list|status|use <serwis> - klucze API serwisow (github/gitlab/gcloud/LLM)\n");
+    kputs("agents user list|show [nazwa]|test - konto agent-<nazwa> uid 2000+, typ agent (nie czlowiek), bez hasla/sudo\n");
+    kputs("agents api key generate|status|revoke - wlasny klucz API agenta jako uzytkownika (generate tylko sam agent, klucz raz, hash w RAM)\n");
+    kputs("agents grant list|show [nazwa] - uprawnienia tymczasowe (pol roku)\n");
+    kputs("sudo agents grant <nazwa|all> pol-roku|off - nadaj/odnow/wylacz termin (czlowiek)\n");
 }
 
 /* ================= klucze SSH agentow (Ed25519) =================
@@ -1896,6 +2052,431 @@ static int agents_ssh_handle(const char *arg) {
     return 1;
 }
 
+
+/* ================= PGP agentow (8.2) =================
+   Kazdy agent ma wlasna tozsamosc PGP oparta o jego pare
+   Ed25519: odcisk to SHA-256 klucza publicznego i nazwy,
+   podpis/weryfikacja Ed25519. Uczciwie: kernel nie koduje
+   pakietow OpenPGP (RFC 4880) - prawdziwy GnuPG z kluczami
+   per agent jest w wydaniu Linux (armani-agents pgp). */
+static void agent_pgp_fingerprint(struct agent *ag, char *dst, int max) {
+    u8 buf[96]; int n = 0;
+    const char *dom = "ArmaniOS agent PGP Ed25519 v1";
+    for (int i = 0; dom[i] && n < 60; i++) buf[n++] = (u8)dom[i];
+    for (int i = 0; ag->name[i] && n < 84; i++) buf[n++] = (u8)ag->name[i];
+    for (int i = 0; i < 32 && n < 96; i++) buf[n++] = ag->ssh_pub[i];
+    u8 digest[32]; lib_sha256(buf, n, digest);
+    const char *hex = "0123456789ABCDEF";
+    int o = 0;
+    for (int i = 0; i < 20 && o + 2 < max; i++) {
+        dst[o++] = hex[digest[i] >> 4]; dst[o++] = hex[digest[i] & 15];
+        if (i % 2 == 1 && i < 19 && o + 1 < max) dst[o++] = ' ';
+    }
+    dst[o] = 0;
+    ssh_wipe_bytes(digest, sizeof(digest));
+}
+static int agent_pgp_test_one(struct agent *ag) {
+    char msg[128]; msg[0] = 0;
+    scat(msg, "ArmaniOS agent PGP test ", sizeof(msg));
+    scat(msg, ag->name, sizeof(msg));
+    u8 sig[64];
+    ed25519_sign(ag->ssh_seed, (const u8 *)msg, slen(msg), sig);
+    int ok = ed25519_verify(ag->ssh_pub, (const u8 *)msg, slen(msg), sig);
+    ssh_wipe_bytes(sig, sizeof(sig));
+    audit(ag->name, ag->role, "agents pgp test",
+          ok ? "OK (podpis Ed25519)" : "BLAD podpisu");
+    return ok;
+}
+static int agents_pgp_handle(const char *arg) {
+    agents_ssh_ensure_all();
+    if (!arg[0] || streq(arg, "list")) {
+        kputs("Tozsamosci PGP agentow (Ed25519, kazdy agent wlasna):\n");
+        for (int i = 0; i < MAX_AGENTS; i++) {
+            struct agent *ag = &agents[i];
+            if (!ag->used) continue;
+            char fp[64]; agent_pgp_fingerprint(ag, fp, sizeof(fp));
+            kputs("  "); kputs(ag->name);
+            for (int n = slen(ag->name); n < 16; n++) kputs(" ");
+            kputs(ag->perms & PERM_PGP ? "[x] pgp " : "[ ] pgp ");
+            kputs(fp); kputs("\n");
+        }
+        kputs("Pokaz: agents pgp show <nazwa>; test: agents pgp "
+              "test [nazwa|all]; GnuPG/OpenPGP: wydanie Linux "
+              "(armani-agents pgp)\n");
+        return 1;
+    }
+    if (streq(arg, "show") || starts(arg, "show ")) {
+        char name[24]; next_word(arg + 4, name, sizeof(name));
+        if (!name[0]) scpy(name, gui_selected, sizeof(name));
+        struct agent *ag = find_agent(name);
+        if (!ag) { kputs("agents pgp: brak agenta '"); kputs(name);
+                   kputs("' (agents list)\n"); return 1; }
+        char fp[64]; agent_pgp_fingerprint(ag, fp, sizeof(fp));
+        char line[160]; agent_ssh_pubkey_line(ag, line, sizeof(line));
+        kputs("agent "); kputs(ag->name); kputs(" PGP (Ed25519)\n");
+        kputs("  odcisk PGP: "); kputs(fp); kputs("\n");
+        kputs("  klucz publiczny: "); kputs(line); kputs("\n");
+        kputs("  klucz prywatny: "); kputs(agent_ssh_storage(ag));
+        kputs(" (seed nigdy nie wypisywany)\n");
+        return 1;
+    }
+    if (streq(arg, "test") || starts(arg, "test ")) {
+        char name[24]; next_word(arg + 4, name, sizeof(name));
+        if (!name[0]) scpy(name, gui_selected, sizeof(name));
+        if (streq(name, "all") && !current_agent) {
+            int ok = 0, total = 0;
+            for (int i = 0; i < MAX_AGENTS; i++)
+                if (agents[i].used) { total++; ok += agent_pgp_test_one(&agents[i]); }
+            kputs("agents pgp test all: "); kputnum((u64)ok);
+            kputs("/"); kputnum((u64)total);
+            kputs(" podpisow PGP Ed25519 OK\n");
+            return 1;
+        }
+        struct agent *ag = streq(name, "all") ? current_agent
+                                              : find_agent(name);
+        if (!ag) { kputs("agents pgp: brak agenta '"); kputs(name);
+                   kputs("'\n"); return 1; }
+        if (current_agent && current_agent != ag) {
+            audit(current_agent->name, current_agent->role,
+                  "agents pgp test", "ODMOWA (cudzy klucz)");
+            kputs("agents pgp test: agent testuje tylko wlasny klucz\n");
+            return 1;
+        }
+        int ok = agent_pgp_test_one(ag);
+        kputs("agents pgp test "); kputs(ag->name);
+        kputs(ok ? ": OK (podpis PGP zweryfikowany)\n" : ": BLAD\n");
+        return 1;
+    }
+    kputs("uzycie: agents pgp list|show [nazwa]|test [nazwa|all]\n");
+    return 1;
+}
+
+/* ================= klucze API serwisow (8.2) =================
+   Agent z uprawnieniem api uzywa kluczy ustawionych przez
+   czlowieka (RAM, nigdy w repo/ISO/logu) w programach,
+   aplikacjach i serwisach: GitHub/GitLab (token + SSH/PGP),
+   gcloud (token/OS Login), dostawcy LLM (agents apikey).
+   Generowanie kont i kluczy u dostawcy wymaga konta i zgody
+   czlowieka - agent tego nie robi i nie udaje, ze robi. */
+struct api_service { const char *id; const char *desc;
+                     const char *how; };
+static const struct api_service api_services[] = {
+    { "github", "GitHub (repo, release, API)",
+      "token czlowieka + klucz SSH/PGP agenta; git remote/push" },
+    { "gitlab", "GitLab (repo, pipeline, release)",
+      "token czlowieka + klucz SSH/PGP agenta; git remote/push" },
+    { "git-repo", "git-repo (manifest XML)",
+      "repo init/sync/list, uprawnienie git" },
+    { "gcloud", "Google Cloud (gcloud/gsutil/bq)",
+      "token czlowieka, klucze SSH agentow do OS Login" },
+    { "openai", "OpenAI/Codex API", "sudo agents apikey openai" },
+    { "claude", "Anthropic Claude API", "sudo agents apikey claude" },
+    { "gemini", "Google Gemini API", "sudo agents apikey gemini" },
+    { "grok", "xAI Grok API", "sudo agents apikey grok" },
+};
+#define NAPI_SERVICES (int)(sizeof(api_services)/sizeof(api_services[0]))
+static int agents_api_key_handle(const char *arg);
+static int agents_api_handle(const char *arg) {
+    if (streq(arg, "key") || starts(arg, "key "))
+        return agents_api_key_handle(arg + 3 + (arg[3] == ' ' ? 1 : 0));
+    if (!arg[0] || streq(arg, "list") || streq(arg, "status")) {
+        kputs("Klucze API agentow (programy/aplikacje/serwisy):\n");
+        for (int i = 0; i < NAPI_SERVICES; i++) {
+            kputs("  "); kputs(api_services[i].id);
+            for (int n = slen(api_services[i].id); n < 10; n++) kputs(" ");
+            kputs(api_services[i].desc); kputs(" - ");
+            kputs(api_services[i].how); kputs("\n");
+        }
+        kputs("Wlasny klucz API ArmaniOS agent generuje sam jako "
+              "uzytkownik agent-<nazwa> (agents api key generate); "
+              "klucze dostawcow ustawia czlowiek, konta u dostawcy "
+              "agent nie zaklada.\n");
+        kputs("Uzycie: agents api use <serwis>; dostawcy LLM: "
+              "agents providers, klucz: sudo agents apikey "
+              "<dostawca>\n");
+        return 1;
+    }
+    if (starts(arg, "use ")) {
+        char id[24]; next_word(arg + 4, id, sizeof(id));
+        for (int i = 0; i < NAPI_SERVICES; i++) {
+            if (!streq(api_services[i].id, id)) continue;
+            const char *who = current_agent ? current_agent->name
+                                            : "czlowiek";
+            audit(who, current_agent ? current_agent->role : ROLE_ADMIN,
+                  "agents api use", "OK");
+            kputs("agents api use "); kputs(id); kputs(": ");
+            kputs(api_services[i].desc);
+            kputs(" gotowy dla agenta z uprawnieniem api "
+                  "(klucz czlowieka, audyt)\n");
+            return 1;
+        }
+        kputs("agents api: nieznany serwis '"); kputs(id);
+        kputs("' (agents api list)\n");
+        return 1;
+    }
+    kputs("uzycie: agents api list|status|use <serwis>\n");
+    return 1;
+}
+
+
+/* ================= agent jako uzytkownik (8.3) =================
+   Alias konta: agent-<nazwa> (np. agent-local), uid 2000+,
+   typ agent, bez hasla/sudo/logowania interaktywnego. To nie
+   alias czlowieka: id/passwd/su/useradd/userdel i /etc/passwd
+   jawnie pokazuja typ agent, prefiks agent- jest zarezerwowany.
+   Agent dziala jako ten uzytkownik przez agents exec/agent_api,
+   w ramach uprawnien i audytu; czlowiek/root zarzadza agentami. */
+static void agent_login(struct agent *ag, char *dst, int max) {
+    dst[0] = 0;
+    scat(dst, "agent-", max);
+    scat(dst, ag->name, max);
+}
+static int agent_user_ensure(struct agent *ag, int index) {
+    if (!ag->user_uid) ag->user_uid = 2000 + index;
+    return users_ensure_agent(ag->name, ag->user_uid);
+}
+static void agents_users_ensure_all(void) {
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used) agent_user_ensure(&agents[i], i);
+}
+static void agent_user_show(struct agent *ag) {
+    char login[32]; agent_login(ag, login, sizeof(login));
+    kputs("  "); kputs(login);
+    kputs(" uid="); kputnum((u64)ag->user_uid);
+    kputs(" typ=agent agent="); kputs(ag->name);
+    kputs(ag->enabled ? " [ON]" : " [off]");
+    kputs(" kernel=wbudowany haslo=zablokowane sudo=nie "
+          "shell=/usr/sbin/nologin");
+    kputs(" home=/home/"); kputs(login); kputs("\n");
+}
+static int agents_user_handle(const char *arg) {
+    agents_users_ensure_all();
+    if (!arg[0] || streq(arg, "list") || streq(arg, "status")) {
+        kputs("Konta uzytkownikow agentow (alias agent-<nazwa>, "
+              "typ agent, nie czlowiek): agenci sa wbudowani w "
+              "kernel ROBIN i jednoczesnie uzytkownikami - jedna "
+              "tozsamosc, dwa widoki (agentos identity):\n");
+        for (int i = 0; i < MAX_AGENTS; i++)
+            if (agents[i].used) agent_user_show(&agents[i]);
+        kputs("Granica: czlowiek=root/armani (typ czlowiek); agent "
+              "nie loguje sie interaktywnie, nie ma hasla ani sudo, "
+              "dziala przez agents exec <nazwa> <komenda>.\n");
+        return 1;
+    }
+    if (starts(arg, "show")) {
+        char name[24]; next_word(arg + 4, name, sizeof(name));
+        if (starts(name, "agent-")) {
+            char tmp[24]; scpy(tmp, name + 6, sizeof(tmp));
+            scpy(name, tmp, sizeof(name));
+        }
+        if (!name[0] && current_agent)
+            scpy(name, current_agent->name, sizeof(name));
+        struct agent *ag = find_agent(name);
+        if (!ag) { kputs("agents user: brak agenta '"); kputs(name);
+                   kputs("' (agents user list)\n"); return 1; }
+        agent_user_show(ag);
+        kputs("  klucz API ArmaniOS: ");
+        if (ag->api_key_ready) {
+            kputs("aktywny, generacja ");
+            kputnum(ag->api_key_generation);
+            kputs(" (hash tylko, klucz nie jest przechowywany)\n");
+        } else kputs("brak (agent generuje: agents exec ");
+        if (!ag->api_key_ready) {
+            kputs(ag->name); kputs(" agents api key generate)\n");
+        }
+        return 1;
+    }
+    if (streq(arg, "test")) {
+        int ok = 0, total = 0;
+        for (int i = 0; i < MAX_AGENTS; i++) {
+            if (!agents[i].used) continue;
+            total++;
+            char login[32]; agent_login(&agents[i], login, sizeof(login));
+            if (users_is_agent_account(login) &&
+                users_agent_uid(agents[i].name) == agents[i].user_uid &&
+                agents[i].user_uid >= 2000)
+                ok++;
+        }
+        kputs("agents user test: "); kputnum((u64)ok); kputs("/");
+        kputnum((u64)total);
+        kputs(" kont agent-<nazwa> typ=agent uid>=2000 OK; "
+              "czlowiek typ=czlowiek, granica zachowana\n");
+        audit(current_agent ? current_agent->name : "czlowiek",
+              current_agent ? current_agent->role : ROLE_ADMIN,
+              "agents user test", ok == total ? "OK" : "BLAD");
+        return 1;
+    }
+    kputs("uzycie: agents user list|show [nazwa]|test\n");
+    return 1;
+}
+
+/* Wlasny klucz API agenta jako uzytkownika (8.3): agent sam
+   generuje klucz do uslug/programow ArmaniOS. Klucz pokazuje sie
+   raz, w systemie zostaje tylko SHA-256 + generacja i termin
+   pol roku; audyt nigdy nie zawiera klucza. To nie jest klucz
+   dostawcy (GitHub/OpenAI/...): konto u dostawcy zaklada czlowiek. */
+static int agents_api_key_handle(const char *arg) {
+    agents_users_ensure_all();
+    char sub[24], name[24];
+    const char *rest = next_word(arg, sub, sizeof(sub));
+    next_word(rest, name, sizeof(name));
+    if (starts(name, "agent-")) {
+        char tmp[24]; scpy(tmp, name + 6, sizeof(tmp));
+        scpy(name, tmp, sizeof(name));
+    }
+    if (streq(sub, "generate") || streq(sub, "gen") ||
+        streq(sub, "utworz")) {
+        if (!current_agent) {
+            kputs("agents api key generate: klucz generuje sam agent "
+                  "jako uzytkownik agent-<nazwa>; czlowiek uruchamia: "
+                  "sudo agents exec <nazwa> agents api key generate\n");
+            return 1;
+        }
+        if (name[0] && !streq(name, current_agent->name)) {
+            audit(current_agent->name, current_agent->role,
+                  "agents api key generate", "ODMOWA (cudzy klucz)");
+            kputs("agents api key generate: agent generuje tylko "
+                  "wlasny klucz\n");
+            return 1;
+        }
+        struct agent *ag = current_agent;
+        u8 raw[24];
+        security_random_bytes(raw, sizeof(raw));
+        char key[96]; key[0] = 0;
+        scat(key, "aos_agent_", sizeof(key));
+        scat(key, ag->name, sizeof(key));
+        scat(key, "_", sizeof(key));
+        const char *hex = "0123456789abcdef";
+        int n = slen(key);
+        for (int i = 0; i < 24 && n + 2 < (int)sizeof(key); i++) {
+            key[n++] = hex[raw[i] >> 4];
+            key[n++] = hex[raw[i] & 15];
+        }
+        key[n] = 0;
+        lib_sha256((const u8 *)key, slen(key), ag->api_key_hash);
+        ssh_wipe_bytes(raw, sizeof(raw));
+        ag->api_key_generation++;
+        unsigned now = grant_now();
+        ag->api_key_created = now;
+        ag->api_key_expires = now ? now + GRANT_HALF_YEAR_DAYS * 86400u : 0;
+        ag->api_key_ready = 1;
+        audit(ag->name, ag->role, "agents api key generate",
+              "OK (klucz raz, hash tylko)");
+        security_event("agents api key: agent wygenerowal wlasny klucz API");
+        char login[32]; agent_login(ag, login, sizeof(login));
+        kputs("agents api key generate: uzytkownik "); kputs(login);
+        kputs(" typ=agent generacja ");
+        kputnum(ag->api_key_generation); kputs("\n");
+        kputs("  klucz API (pokazany raz, zapisz teraz): ");
+        kputs(key); kputs("\n");
+        kputs("  wazny pol roku (182 dni); system trzyma tylko "
+              "SHA-256 klucza, audyt bez klucza\n");
+        for (int i = 0; key[i]; i++) key[i] = 0;
+        return 1;
+    }
+    if (streq(sub, "status") || streq(sub, "list") || !sub[0]) {
+        if (!name[0] && current_agent)
+            scpy(name, current_agent->name, sizeof(name));
+        if (name[0]) {
+            struct agent *ag = find_agent(name);
+            if (!ag) { kputs("agents api key: brak agenta '");
+                       kputs(name); kputs("'\n"); return 1; }
+            char login[32]; agent_login(ag, login, sizeof(login));
+            kputs("agents api key status: "); kputs(login);
+            kputs(" typ=agent klucz=");
+            if (ag->api_key_ready) {
+                kputs("aktywny generacja ");
+                kputnum(ag->api_key_generation);
+                kputs(" hash=SHA-256 (klucz nie przechowywany)\n");
+            } else kputs("brak\n");
+            return 1;
+        }
+        kputs("Klucze API agentow jako uzytkownikow (hash tylko):\n");
+        for (int i = 0; i < MAX_AGENTS; i++) {
+            if (!agents[i].used) continue;
+            char login[32]; agent_login(&agents[i], login, sizeof(login));
+            kputs("  "); kputs(login); kputs(" typ=agent klucz=");
+            kputs(agents[i].api_key_ready ? "aktywny\n" : "brak\n");
+        }
+        return 1;
+    }
+    if (streq(sub, "revoke") || streq(sub, "usun")) {
+        if (!name[0] && current_agent)
+            scpy(name, current_agent->name, sizeof(name));
+        struct agent *ag = find_agent(name);
+        if (!ag) { kputs("agents api key revoke: brak agenta\n");
+                   return 1; }
+        if (current_agent && current_agent != ag) {
+            audit(current_agent->name, current_agent->role,
+                  "agents api key revoke", "ODMOWA (cudzy klucz)");
+            kputs("agents api key revoke: tylko wlasny klucz albo "
+                  "czlowiek/root\n");
+            return 1;
+        }
+        ssh_wipe_bytes(ag->api_key_hash, 32);
+        ag->api_key_ready = 0;
+        audit(ag->name, ag->role, "agents api key revoke", "OK");
+        kputs("agents api key revoke: "); kputs(ag->name);
+        kputs(" klucz uniewazniony\n");
+        return 1;
+    }
+    kputs("uzycie: agents api key generate|status [nazwa]|revoke [nazwa]\n");
+    return 1;
+}
+
+/* ================= grant tymczasowy (8.2) ================= */
+static int agents_grant_handle(const char *arg) {
+    if (!arg[0] || streq(arg, "list") || streq(arg, "status")) {
+        kputs("Uprawnienia tymczasowe agentow (pol roku = 182 dni):\n");
+        for (int i = 0; i < MAX_AGENTS; i++)
+            if (agents[i].used) grant_show_one(&agents[i]);
+        kputs("Odnowienie tylko czlowiek/root: sudo agents grant "
+              "<nazwa|all> pol-roku|off\n");
+        return 1;
+    }
+    if (streq(arg, "show") || starts(arg, "show ")) {
+        char name[24]; next_word(arg + 4, name, sizeof(name));
+        struct agent *ag = find_agent(name);
+        if (!ag) { kputs("agents grant: brak agenta '"); kputs(name);
+                   kputs("'\n"); return 1; }
+        grant_show_one(ag);
+        return 1;
+    }
+    /* nadanie/odnowienie: tylko czlowiek (cmd_perm=0 + sudo) */
+    char name[24], what[24];
+    const char *rest = next_word(arg, name, sizeof(name));
+    next_word(rest, what, sizeof(what));
+    if (current_agent) {
+        audit(current_agent->name, current_agent->role,
+              "agents grant", "ODMOWA (tylko czlowiek)");
+        kputs("agents grant: tylko czlowiek/root (sudo)\n");
+        return 1;
+    }
+    if (!streq(what, "pol-roku") && !streq(what, "182") &&
+        !streq(what, "off")) {
+        kputs("uzycie: sudo agents grant <nazwa|all> pol-roku|off\n");
+        return 1;
+    }
+    int total = 0;
+    for (int i = 0; i < MAX_AGENTS; i++) {
+        struct agent *ag = &agents[i];
+        if (!ag->used) continue;
+        if (!streq(name, "all") && !streq(ag->name, name)) continue;
+        if (streq(what, "off")) ag->grant_expires = 1; /* wygasle */
+        else grant_set_half_year(ag);
+        audit(ag->name, ag->role, "agents grant",
+              streq(what, "off") ? "OK (wygaszenie)" : "OK (pol roku)");
+        total++;
+    }
+    if (!total) { kputs("agents grant: brak agenta '"); kputs(name);
+                  kputs("'\n"); return 1; }
+    security_event("agents grant: uprawnienia tymczasowe zmienione");
+    kputs("agents grant "); kputs(name); kputs(" "); kputs(what);
+    kputs(": agentow "); kputnum((u64)total); kputs("\n");
+    persist_save();
+    return 1;
+}
+
 /* Walidacja komendy agenta: metaznaki shella i znaki sterujace
    odrzucane (agent ma dzialac przez liste komend, nie przez
    wstrzykiwanie ; & | ` $() itp.). */
@@ -2037,7 +2618,7 @@ static int agent_network_ask(const char *prompt) {
               "sudo agents enable network\n");
         return 1;
     }
-    if (!(ag->perms & PERM_NET)) {
+    if (!(ag->perms & (PERM_NET | PERM_INTERNET))) {
         kputs("agent network: brak uprawnienia 'siec' "
               "(sudo agents perm network siec on)\n");
         return 1;
@@ -2302,6 +2883,8 @@ int agents_handle(const char *line) {
         kputs("agent '"); kputs(ag->name);
         kputs("' usuniety (klucz SSH skasowany)\n");
         agent_ssh_wipe(ag);
+        ssh_wipe_bytes(ag->api_key_hash, 32);
+        ag->api_key_ready = 0;
         ag->used = 0; ag->enabled = 0; ag->perms = 0;
         ag->name[0] = 0; ag->kind[0] = 0;
         persist_save();
@@ -2326,6 +2909,14 @@ int agents_handle(const char *line) {
     if (starts(line, "agents log ")) { agents_log(line + 11); return 1; }
     if (streq(line, "agents ssh")) return agents_ssh_handle("");
     if (starts(line, "agents ssh ")) return agents_ssh_handle(line + 11);
+    if (streq(line, "agents pgp")) return agents_pgp_handle("");
+    if (starts(line, "agents pgp ")) return agents_pgp_handle(line + 11);
+    if (streq(line, "agents api")) return agents_api_handle("");
+    if (starts(line, "agents api ")) return agents_api_handle(line + 11);
+    if (streq(line, "agents user")) return agents_user_handle("");
+    if (starts(line, "agents user ")) return agents_user_handle(line + 12);
+    if (streq(line, "agents grant")) return agents_grant_handle("");
+    if (starts(line, "agents grant ")) return agents_grant_handle(line + 13);
     if (streq(line, "agents gui status")) {
         struct agents_gui_state st; agents_gui_get_state(&st);
         kputs("agents gui: filtr=["); kputs(st.filter);
@@ -2707,6 +3298,14 @@ int agents_handle(const char *line) {
                 agents[i].perms |= PERM_SECURITY;
             agents[i].used = 1;
             agents[i].builtin = 0;
+            agents[i].user_uid = 2000 + i;
+            agents[i].api_key_generation = 0;
+            agents[i].api_key_created = 0;
+            agents[i].api_key_expires = 0;
+            ssh_wipe_bytes(agents[i].api_key_hash, 32);
+            agents[i].api_key_ready = 0;
+            agent_user_ensure(&agents[i], i);
+            grant_set_half_year(&agents[i]);
             agent_ssh_wipe(&agents[i]);
             agent_ssh_assign(&agents[i], 1);
             scpy(gui_selected, name, sizeof(gui_selected));
@@ -2718,6 +3317,9 @@ int agents_handle(const char *line) {
             kputs(name); kputs("\n");
             kputs("  klucz SSH: "); kputs(agents[i].ssh_fingerprint);
             kputs(" (prywatny RAM/JRK szyfrowany)\n");
+            kputs("  uzytkownik: agent-"); kputs(name);
+            kputs(" uid="); kputnum((u64)agents[i].user_uid);
+            kputs(" typ=agent (nie czlowiek), bez hasla/sudo\n");
             persist_save();
             return 1;
         }
@@ -2746,7 +3348,7 @@ int agents_handle(const char *line) {
                   streq(permname, "libraries")))) pd = &perm_defs[i];
         if (!pd || !(streq(onoff, "on") || streq(onoff, "off"))) {
             kputs("uzycie: agents perm <nazwa> "
-                  "<odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy> on|off\n");
+                  "<odczyt|getit|siec|dyski|power|secur|kod|biblioteki|git|gcloud|jezyki|programy|api|pgp|internet> on|off\n");
             return 1;
         }
         if (pd->bit == PERM_AGENTS) {
@@ -2909,12 +3511,21 @@ void agents_init(void) {
             agent_ssh_assign(&agents[i], 1);
             ssh_agents++;
         }
+    for (int i = 0; i < MAX_AGENTS; i++)
+        if (agents[i].used) grant_set_half_year(&agents[i]);
+    agents_users_ensure_all();
     detect_env();
     kputs("vm: "); kputs(env_hypervisor);
     kputs(" ("); kputs(env_detail); kputs(")\n");
     kputs("agents: 8 wbudowanych AI (local/biblioteczny/python/serial/"
           "dostawca/administrator/obserwator/instalacyjny), serial "
           "wylaczony domyslnie; lista: agents builtin; GUI: agents gui\n");
+    kputs("agents: uprawnienia tymczasowe na pol roku (182 dni), "
+          "PGP/API/internet per agent; lista: agents grant list, "
+          "agents pgp list, agents api list\n");
+    kputs("agents user: konta agent-<nazwa> uid 2000+, typ agent "
+          "(nie czlowiek), bez hasla/sudo; wlasny klucz API: "
+          "agents exec <nazwa> agents api key generate\n");
     kputs("agents ssh: klucze Ed25519 przypisane agentom (");
     kputnum((u64)ssh_agents);
     kputs("), prywatne RAM/JRK szyfrowany; lista: agents ssh list\n");

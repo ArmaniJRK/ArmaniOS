@@ -7,6 +7,7 @@
    wzgledem przewidywania z materialu x srednie cechy partii). */
 #include "chess.h"
 #include "agents.h"
+#include "agentos.h"
 #include "desktop.h"
 #include "drivers.h"
 #include "fs.h"
@@ -876,6 +877,9 @@ static void finish_game(struct profile *pw, struct profile *pb,
     int rw = game_over == 1 ? 1 : game_over == -1 ? -1 : 0;
     if (pw) learn_after_game(pw, WHITE, rw);
     if (pb) learn_after_game(pb, BLACK, -rw);
+    /* wynik partii uczy tez wspolny profil dziedzin (8.1) */
+    if (pw) agentos_learn_observe_domain(pw->name, "szachy", rw);
+    if (pb) agentos_learn_observe_domain(pb->name, "szachy", -rw);
     if (pw) agents_chess_audit(pw->name, "szachy: partia zakonczona");
     if (pb) agents_chess_audit(pb->name, "szachy: partia zakonczona");
     int saved_pgn = save_pgn_jrk();

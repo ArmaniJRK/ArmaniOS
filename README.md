@@ -1,8 +1,10 @@
-# ArmaniOS — kernel ROBIN 7.9
+# ArmaniOS — kernel ROBIN 8.5
+
+[English version](README.en.md) · [CHANGELOG](CHANGELOG.md) · [CHANGELOG (EN)](CHANGELOG.en.md)
 
 ArmaniOS to system operacyjny budowany od zera według specyfikacji
 Armaniego, funkcja po funkcji. Jeden bare-metalowy kernel w C o nazwie
-**ROBIN** (aktualna wersja **7.9**) obsługuje trzy architektury
+**ROBIN** (aktualna wersja **8.5**) obsługuje trzy architektury
 (x86_64, ARM, ARM64), a instalowalne wydanie Linux cztery
 platformy (amd64, arm64, armhf, riscv64; rejestr: `platform list`),
 pulpit graficzny, shell **armash**, menedżer pakietów **getit**
@@ -43,8 +45,11 @@ przez agentów** (**AgentOS**, `agentos`/`agentctl`: cele
 i kolejka zadań systemu, polityka autonomii
 `manual|supervised|agent-managed`, wykonanie przez
 uprawnienia/SELinux/audyt, weto człowieka) z **algorytmami
-samonauki każdego agenta** (bandyta UCB/epsilon-greedy,
-Q-learning/TD, EMA, Elo dla ośmiu celów systemu) oraz
+samonauki każdego agenta do wszystkiego** (bandyta
+UCB/epsilon-greedy, Q-learning/TD, EMA, Elo dla **24 dziedzin
+całego systemu**; każda komenda agenta — sukces, odmowa
+uprawnień i nieznana komenda — uczy profil we właściwej
+dziedzinie, nie tylko szachy/Snake) oraz
 **szachy agent-agent** (`agentos chess`, turniej/liga,
 minimax alfa-beta i wagi TD po partii), **ulepszanie systemu
 przez agentów przy jak najmniejszych zasobach**
@@ -52,7 +57,25 @@ przez agentów przy jak najmniejszych zasobach**
 małe bufory, tanie audyty z kosztem w bajtach) i **Snake
 agentów** (`agentos snake turniej`, `snake auto`: każdy agent
 gra sam BFS-em do jedzenia albo zachłannie, stałe bufory,
-limit kroków) oraz **poprawione GUI aplikacji**: żółto-zielony
+limit kroków) oraz **pełne modele LLM każdego agenta**
+(`agentos llm`: otwarte wagi Llama/Mistral/Qwen/DeepSeek lokalnie
+przez Ollama w wydaniu Linux, modele zamknięte Claude/Gemini/
+Grok/Codex przez API z kluczem użytkownika), **skrypty
+i programy agentów we wszystkich językach** (`agentos code`:
+agent tworzy skrypt, kompiluje i uruchamia programy
+z bibliotek i repozytoriów — armash/Python/Cython/C/Rust/
+Kotlin/Ruby/JavaScript/Node.js/Java/HTML w kernelu, prawdziwe
+kompilatory gcc/g++/rustc/go/javac/kotlinc/node/ruby/perl/php/
+lua w wydaniu Linux), **uczenie innych agentów na
+błędach** (wspólny rejestr lekcji: błąd jednego agenta obniża
+Q dziedziny pozostałych i ostrzega przed powtórzeniem komendy)
+oraz **agentów wbudowanych w kernel i jednocześnie
+użytkowników** (`agent-<nazwa>`, jedna tożsamość, dwa widoki;
+`agentos identity`), którzy **uczą innych z doświadczenia**:
+agent, który już coś zrobił, dzieli się sukcesem z nowicjuszami
+dziedziny (rejestr doświadczenia, `agentos learn experience`)
+oraz **poprawione
+GUI aplikacji**: żółto-zielony
 motyw okien (żółte tła i pola wyboru, zielone paski tytułu,
 ramki i przyciski), rozwijane menu pola wyboru oraz klikalne
 przyciski `+`, `-` i `Wykonaj` w każdej aplikacji
@@ -111,7 +134,7 @@ do Google Cloud OS Login (7.4) oraz git-repo `repo`/`git-repo`
 z manifestem XML (7.5) oraz git i dostęp agentów do git/
 git-repo/gcloud/języków/bibliotek/wszystkich programów pod
 uprawnieniami i audytem (7.6) oraz AgentOS: system
-zarządzany przez agentów, samonauka każdego agenta
+zarządzany przez agentów, samonauka każdego agenta do wszystkiego (24 dziedziny)
 i szachy agent-agent (7.7) oraz wsparcie innych platform
 ARM/arm64/armhf/riscv64: rejestr `platform` w kernelu
 i wieloplatformowa budowa instalowalnego wydania Linux
@@ -194,13 +217,30 @@ programy Debiana, nie natywne aplikacje kernela ROBIN.
 Gemini, Grok, Muse, ChatGPT i Proton Mail otwierają się
 przez `armani-webapp` w Brave (amd64/arm64) albo Chromium
 (armhf/riscv64) na ich prawdziwe adresy. Agenci działają jako usługa systemd `armani-agents`
-(rejestr agentów, samonauka szachowa agent-agent, Snake
-agentów, `optimize` eco — audyt RAM/load/dysk i bezpieczne
-tweaki jak `vm.swappiness=10` z overlay
-`etc/sysctl.d/99-armanios-eco.conf`, gry demona tylko przy
-load mniejszym niż liczba CPU; audyt; konto `agents`
-z ograniczonym sudo na apt-get/aptitude/systemctl),
-komenda `armani-agents list|chess|snake|optimize|audit|sysinfo`. Budowa ISO:
+(rejestr agentów, **samonauka do wszystkiego** — 24 dziedziny,
+`armani-agents learn raport|agent|train|reward`, trening dziedzin
+i nauka z LLM/optimize/sysinfo/szachów/Snake, `optimize` eco —
+audyt RAM/load/dysk i bezpieczne tweaki jak `vm.swappiness=10`
+z overlay `etc/sysctl.d/99-armanios-eco.conf`, trening demona
+tylko przy load mniejszym niż liczba CPU; audyt; konto `agents`
+z ograniczonym sudo na apt-get/aptitude/systemctl), komenda
+`armani-agents list|learn raport|train|llm list|status|pull|chat|chess|snake|optimize|audit|sysinfo`.
+**Modele LLM agentów (8.0):** runtime **Ollama** (usługa systemd
+`ollama`, oficjalny tarball w ISO amd64/arm64) uruchamia pełne
+otwarte wagi lokalnie — `llama`→`llama3.2:3b`, `mistral`→
+`mistral:7b`, `qwen`→`qwen2.5:7b`, `deepseek`→`deepseek-r1:7b`,
+`local`/`operator`→`qwen2.5:3b`; wagi pobiera raz
+`armani-agents llm pull [agent|all]` (kilka GB na model, do
+`/var/lib/armani-agents/ollama-models`, nie pakujemy ich do ISO),
+rozmowa: `armani-agents llm chat <agent> <prompt>`. Modele
+zamknięte — `claude`, `gemini`, `grok`, `codex` — działają przez
+ich API (Anthropic / Google / xAI / OpenAI) z kluczem użytkownika
+w zmiennej środowiskowej (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+`XAI_API_KEY`, `OPENAI_API_KEY`); ich wag nie ma w ISO ani
+kernelu, bo są zamknięte. Nazwy modeli i adresy API zmienia
+`/etc/armani-agents/llm.json`. Na armhf/riscv64 nie ma binarki
+Ollama — tam agenci działają tylko przez API. Kernel ROBIN
+trzyma rejestr `agentos llm` i nie ładuje wag LLM. Budowa ISO:
 `linux/build-iso.sh <amd64|arm64|armhf|riscv64>` (obca
 architektura przez debootstrap --foreign + qemu-user-static;
 `arch/amd64/build-iso.sh` to wrapper zgodności), wspólny overlay:
@@ -219,7 +259,7 @@ Uczciwie: to Debian z nakładką ArmaniOS, nie kernel ROBIN na
 prawdziwym sprzęcie; obraz nie ma podpisu Secure Boot (na części
 laptopów trzeba go wyłączyć), konto live to `armani`/`armani`
 (zmień po instalacji), agenci wydania Linux to lokalny rejestr +
-samonauka + audyt, bez wbudowanych modeli LLM, a obrazy
+samonauka do wszystkiego (24 dziedziny) + audyt + modele LLM (Ollama lokalnie po `llm pull`, API z kluczem), a obrazy
 armhf/riscv64 nie były testowane na fizycznym SBC. Obraz amd64
 bootowano w QEMU do sesji LXDE (LightDM autologin, `lxsession`,
 `openbox`, `lxpanel` działają, `systemctl is-system-running`
@@ -818,13 +858,16 @@ publiczny i odcisk w formacie OpenSSH
 w live tylko RAM, po instalacji w `agenci.cfg` zawinięty ChaCha20.
 Regeneracja tylko człowiek/sudo, lockdown blokuje.
 
-**AgentOS — system zarządzany przez agentów (7.7–7.9, `agentos`,
+**AgentOS — system zarządzany przez agentów (7.7–8.5, `agentos`,
 alias `agentctl`, hybryda, biblioteka `libagentos`, pakiet
 getit `agentos`):** domyślny tryb `agent-managed` (też
 `manual` i `supervised`; zmiana trybu tylko człowiek/root:
-`sudo agentos mode ...`). System ma osiem celów — zdrowie,
-bezpieczeństwo, agenci, języki, biblioteki, cloud, git,
-szachy — z kolejką zadań (`agentos goals|queue|plan`).
+`sudo agentos mode ...`). System ma **24 dziedziny samonauki
+i kolejki** — zdrowie, bezpieczeństwo, agenci, języki,
+biblioteki, cloud, git, szachy, Snake, zasoby, sieć, pliki,
+dyski, pakiety, GUI, multimedia, przeglądarka, komunikacja,
+kodowanie, dane, urządzenia, wirtualizacja, LLM i system
+(`agentos goals|queue|plan`).
 `agentos tick`/`run [n]` wybiera włączonego agenta z odczytem
 i cel, a wykonanie idzie przez `agent_api_run`, więc obowiązują
 uprawnienia per agent, SELinux i audyt (`agents log`); agent
@@ -840,7 +883,7 @@ i wysyłka na zewnątrz (`agentos policy`).
 każdy włączony agent próbuje taniego audytu (`monitor`, `info`,
 `uptime`, `agents access`, `security status`) przez
 `agent_api_run`, koszt mierzony bajtami wyniku, sukces uczy
-profil jak cel zdrowie. Tryb eco jest domyślnie włączony:
+profil w dziedzinie każdego audytu. Tryb eco jest domyślnie włączony:
 nauka zapisuje się na JRK raz na serię ticków/optimize/snake
 zamiast co tick (licznik oszczędzonych zapisów w
 `agentos status`), bufor wyniku ticka ma 512 B, gry mają stałe
@@ -856,20 +899,165 @@ wg hasha nazwy gra zachłannie Manhattan, więc style i wyniki się
 różnią), `agentos snake <agent> [max]` jedna gra, `snake auto
 [agent] [max]` i `snake test` poza AgentOS; wynik, długość,
 kroki i najlepszy wynik trafiają do profilu agenta (RAM),
-nagroda zasila samonaukę celu szachy. Człowiek gra dalej
+nagroda zasila dziedzinę Snake (wynik ≥100: +1, >0: 0, 0: −1). Człowiek gra dalej
 zwykłym `snake` (WASD/strzałki).
 
-**Samonauka każdego agenta (7.7):** każdy z agentów rejestru
-ma własny profil dla ośmiu celów systemu — wybór zadania
-algorytmem bandyty **UCB/epsilon-greedy** (niepróbowane cele
-najpierw, bonus rzadkości, eksploracja co piąty epizod),
-aktualizacja **Q-learning/TD** po nagrodzie +1/−1, wykładnicza
-średnia sukcesu **EMA** i ranking **Elo**; komendy
-`agentos learn status|raport|agent <nazwa>|train [n]|reward
-<agent> <cel> ok|fail|reset` (reset tylko człowiek), zapis
-RAM oraz `/mnt/jrk/agentos-nauka.txt`, jeśli JRK zamontowany.
+**Pełne modele LLM agentów (8.0):** `agentos llm` wypisuje
+przypisanie agent→model: otwarte wagi (Llama 3.2 3B, Mistral 7B,
+Qwen2.5 3B/7B, DeepSeek-R1 7B) lokalnie przez Ollama w wydaniu
+Linux (`armani-agents llm pull|chat`), modele zamknięte
+(Claude/Gemini/Grok/Codex) tylko przez API z kluczem użytkownika.
+Kernel nie ładuje wag LLM (RAM/QEMU); prawdziwa inferencja jest
+w wydaniu Linux/API, rejestr i status są wspólne.
+
+**Samonauka każdego agenta do wszystkiego (7.7, 8.1):** każdy
+agent rejestru ma własny profil dla **24 dziedzin całego
+systemu** (lista wyżej), a nie tylko szachów/Snake. Wybór
+zadania kolejki: bandyta **UCB/epsilon-greedy** (niepróbowane
+dziedziny najpierw, bonus rzadkości, eksploracja co piąty
+epizod); aktualizacja **Q-learning/TD** po nagrodzie +1/0/−1
+(sukces/remis lub wynik częściowy/błąd), wykładnicza średnia
+sukcesu **EMA** i ranking **Elo**. Poza kolejką **każda komenda
+wykonana przez agenta** (`agents exec`, `agent_api_run`,
+biblioteki Python/C) jest klasyfikowana do dziedziny i uczy
+profil — także odmowa uprawnień, lockdown i nieznana komenda
+(nagroda −1); komendy sterujące nauką/kolejką nie liczą się
+podwójnie, uczą zadania wykonywane w ich środku. Wynik partii
+szachów uczy dziedzinę szachy (remis: 0), Snake dziedzinę
+snake, audyty `optimize` własne dziedziny, `agentos llm`
+dziedzinę LLM. Komendy `agentos learn
+status|raport|agent <nazwa>|train [n]|reward <agent>
+<dziedzina> ok|remis|fail|reset` (reset tylko człowiek),
+raport pokazuje pokrycie dziedzin każdego agenta; zapis RAM
+oraz `/mnt/jrk/agentos-nauka.txt` w formacie 2 (24 dziedziny,
+batch eco co 16 obserwacji/na koniec serii), stary format 1
+(ośmiu dziedzin) jest migrowany przy odczycie. W wydaniu Linux
+ten sam model działa w `armani-agents learn
+raport|agent|train|reward`: profile dziedzin w JSON (migracja
+starych wag szachowych), trening UCB lekkimi, bezpiecznymi
+sprawdzeniami każdej dziedziny, nauka z `llm chat|pull`,
+`optimize`, `sysinfo`, szachów i Snake; demon co godzinę przy
+niskim obciążeniu trenuje dziedziny zamiast grać tylko w gry.
 Samonauka nie zmienia uprawnień: odmowa daje nagrodę ujemną
 i agent uczy się z niej, ale nie dostaje nowych praw.
+
+**PGP, klucze API, repo/internet i grant na pół roku (8.2):**
+każdy agent ma własną tożsamość **PGP** (`agents pgp
+list|show|test`): w kernelu odcisk SHA-256 i podpis Ed25519 na
+jego parze kluczy (uczciwie: bez kodowania pakietów OpenPGP),
+w wydaniu Linux prawdziwy **GnuPG** per agent
+(`armani-agents pgp list|show|test`, klucz Ed25519 + podklucz
+szyfrujący cv25519, ważny 182 dni, prywatny tylko w
+`/var/lib/armani-agents/pgp/<agent>` 0700). Nowe uprawnienia
+**api**, **pgp** i **internet** (operator/admin domyślnie):
+agent porusza się po systemie i internecie (curl/wget/DNS/TLS/
+Brave/API), używa **GitLab/GitHub/git-repo** (git, token
+człowieka, klucze SSH/PGP agenta; w ISO także `gh`/`glab`, gdy
+pakiet jest w Debianie) oraz **gcloud** (token, klucze SSH do
+OS Login), a kluczy API programów/aplikacji/serwisów używa
+z kluczem ustawionym przez człowieka (`agents api list|status|
+use <serwis>`, `armani-agents api list|use`; serwisy:
+github/gitlab/git-repo/gcloud/openai/claude/gemini/grok).
+Kont u dostawcy agent nie zakłada — to konto, płatność i zgoda
+człowieka; klucze dostawców nigdy w repo/ISO/logu. Własny klucz
+API ArmaniOS agent generuje sam jako użytkownik (8.3, niżej). **Uprawnienia
+tymczasowe domyślnie na pół roku (182 dni)** od nadania
+(`agents grant list|show`, `armani-agents grant list`): po
+terminie agent zostaje przy odczycie/pomocy, reszta odmowa
+z audytem, aż człowiek odnowi (`sudo agents grant <nazwa|all>
+pol-roku`, w Linux `armani-agents grant <nazwa|all> pol-roku`);
+bez RTC/NTP data grantu jest nieznana i kernel nie zgaduje.
+
+**Agent w kernelu i jako użytkownik (8.3/8.5):** agenci
+pozostają **wbudowani w kernel ROBIN** (rejestr
+`kernel/agents.c`, AgentOS i samonauka w kernelu) i
+**jednocześnie** każdy agent jest osobnym użytkownikiem
+systemowym o aliasie
+**`agent-<nazwa>`** (np. `agent-local`, `agent-claude`), UID
+2000+, z jawnym typem **agent** — to nie alias człowieka i granica
+się nie zaciera: człowiek to `root`/`armani` (typ człowiek,
+`id` pokazuje `typ=czlowiek`), agent ma `typ=agent`, hasło
+zablokowane, brak sudo i shell `/usr/sbin/nologin`, więc nie
+loguje się interaktywnie (`su agent-local`, `passwd agent-local`
+i `useradd agent-...` są odrzucane, prefiks `agent-` jest
+zarezerwowany; w wydaniu Linux konta są ukryte w LightDM).
+Agent działa jako ten użytkownik przez `agents exec <nazwa>
+<komenda>` / `agent_api_run`, w ramach uprawnień per agent,
+SELinux i audytu; zarządzanie agentami zostaje u człowieka/root.
+Lista i test granicy: `agents user list|show [nazwa]|test`,
+w Linux `armani-agents user list|show|test`; podwójną
+tożsamość (kernel + użytkownik, jedna osoba agenta, nie dwie)
+pokazuje `agentos identity` / `armani-agents identity`. **Jako użytkownik
+agent sam generuje własny klucz API ArmaniOS** do programów,
+aplikacji i serwisów systemu: `sudo agents exec <nazwa> agents
+api key generate` w kernelu, `sudo -u agent-<nazwa>
+armani-agents api key generate` w Linux — generowanie działa
+tylko z konta tego agenta, cudzy klucz jest odrzucany, klucz
+pokazuje się raz, system trzyma tylko jego SHA-256, generację
+i termin pół roku (182 dni), audyt nigdy nie zawiera klucza;
+status i unieważnienie: `agents api key status|revoke`.
+Uczciwie: to klucz do usług ArmaniOS, nie konto u zewnętrznego
+dostawcy — klucze GitHub/GitLab/gcloud/LLM dalej ustawia człowiek.
+
+**Skrypty, kompilacja i wszystkie języki (8.4):** agenci mogą
+tworzyć skrypty i kompilować programy z dostępnych bibliotek
+i repozytoriów oraz programować we wszystkich językach
+ArmaniOS. `agentos code langs` wypisuje rejestr języków
+z komendami kompilacji/uruchomienia i źródłami bibliotek;
+`agentos code create <agent> <język> [nazwa]` tworzy skrypt
+agenta na JRK (`/mnt/jrk/agent-<agent>-<nazwa>.<ext>`, przez
+`kod write`, uprawnienie `kod`), a `agentos code compile|run
+<agent> <język>` kompiluje/uruchamia go komendą języka
+(uprawnienie `jezyki`). Każdy krok idzie przez `agent_api_run`
+nazwanego agenta: uprawnienia per agent, SELinux, audyt
+i samonauka w dziedzinie języki/kodowanie; biblioteki to
+crosslib/libs i biblioteka agenta, pakiety i repozytoria
+dociąga getit/pip/cargo/npm/gem pod uprawnieniami
+`getit`/`biblioteki`. Języki kernela: armash/sh, Python,
+Cython, C (translator Cython + crosslib ABI), Rust, Kotlin,
+Ruby, JavaScript, Node.js, Java i HTML/CSS/JS — uczciwie
+podzbiory userspace silnika Brave, nie pełne upstream
+rustc/JVM/CRuby/V8. W wydaniu Linux ten sam interfejs
+(`armani-agents code langs|create|compile|run|teach|lessons|
+test`) używa prawdziwych kompilatorów i interpreterów
+Debiana — gcc/g++, python3+pip, rustc+cargo, go, javac,
+kotlinc, node+npm, ruby, perl, php, lua, sh (pakiety w ISO,
+brak pakietu na platformie nie wywraca budowy, a `code langs`
+pokazuje BRAK narzędzia) — pliki w
+`/var/lib/armani-agents/code/<agent>/`, grant pół roku
+i audyt obowiązują jak wszędzie.
+
+**Uczenie innych agentów na błędach (8.4):** jeżeli jeden
+agent napotka problem albo zrobi błąd, uczy pozostałych,
+żeby nie popełnili go w przyszłości. Każdy błąd, odmowa
+uprawnień i nieznana komenda agenta trafia do wspólnego
+rejestru lekcji (nauczyciel, dziedzina, komenda, notatka,
+licznik powtórek; kernel: RAM ring 32, Linux:
+`lessons.json`), Q dziedziny pozostałych agentów lekko spada
+(−15/−0,015 — uczą się bez popełniania błędu), a przed
+powtórzeniem tej samej komendy inny agent dostaje
+ostrzeżenie z lekcją nauczyciela. Lista: `agentos learn
+lessons` / `agentos code lessons` / `armani-agents learn
+lessons`; ręczna lekcja: `agentos code teach <agent>
+<dziedzina> <notatka>`. Lekcje nie zmieniają uprawnień —
+odmowa dalej jest odmową, tylko wszyscy o niej wiedzą.
+
+**Uczenie innych agentów z doświadczenia (8.5):** agent uczy
+też z sukcesu — jeżeli już coś zrobił, czego inny agent
+jeszcze nie robił, dzieli się doświadczeniem z nowicjuszami
+dziedziny (próby = 0 w tej dziedzinie). Każdy sukces agenta
+trafia do wspólnego rejestru doświadczenia (mentor, dziedzina,
+komenda, notatka, licznik, ilu nauczono; kernel: RAM ring 32,
+Linux: `experience.json`), nowicjusz dostaje Q dziedziny
++10/+0,010 (lekki start bez fałszowania prób i sukcesów
+i bez zmiany uprawnień; każdy nowicjusz uczony raz na wpis),
+a przed pierwszą próbą tej samej komendy wskazówkę mentora.
+Lista: `agentos learn experience` /
+`armani-agents learn experience`; ręczne dzielenie się
+wymaga własnego sukcesu mentora w dziedzinie:
+`agentos learn share <agent> [dziedzina]` (agent dzieli się
+tylko własnym doświadczeniem). Kto już próbował dziedziny,
+nie jest uczony z cudzego sukcesu — ma własne doświadczenie.
 
 **Szachy agent-agent:** `agentos chess <agent1> <agent2> [max]`
 rozgrywa partię agentów nawzajem, `agentos chess turniej|liga`
@@ -1108,11 +1296,13 @@ Screenshoty: [pulpit](docs/pulpit.png),
   na silniku JS Brave (bez pełnego rustc/JVM/CRuby/V8, crate/gem/
   npm/Maven); biblioteki cross-językowe rozwiązują literały
   mostem FFI przy transpilacji (bez dynamicznego linkowania);
-  samonauka to proste, deterministyczne algorytmy
-  w kernelu (UCB/epsilon-greedy, Q-learning/TD, EMA, Elo
-  i wagi TD szachów), nie sieć neuronowa ani zewnętrzny
-  trening AI; AgentOS nie ma demona w tle — kolejkę
-  wykonują `agentos tick|run|learn train|optimize|snake`, jedna
+  samonauka do wszystkiego to proste, deterministyczne
+  algorytmy w kernelu i wydaniu Linux (UCB/epsilon-greedy,
+  Q-learning/TD, EMA, Elo dla 24 dziedzin i wagi TD szachów),
+  nie sieć neuronowa ani zewnętrzny trening AI — profile uczą
+  się z wyników działań agentów, nie dostrajają wag LLM;
+  AgentOS kernela nie ma demona w tle — kolejkę wykonują
+  `agentos tick|run|learn train|optimize|snake`, jedna
   partia szachów naraz, głębokość minimax 2 agent-agent;
   optimize stosuje/mierzy oszczędności eco i audyty, nie
   przepisuje kodu systemu; snake agentów to deterministyczna

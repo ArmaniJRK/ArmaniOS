@@ -1,6 +1,271 @@
 # CHANGELOG — ArmaniOS / kernel ROBIN
 
+[English version](CHANGELOG.en.md)
+
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
+
+## Wersje angielskie README, CHANGELOG i release-notes — 2026-12-20 (bez podbicia wersji, ROBIN 8.5)
+
+- **Nowe pliki:** `README.en.md` i `CHANGELOG.en.md` — pełne
+  tłumaczenia angielskie (ta sama liczba linii i nagłówków co
+  wersje polskie, komendy/nazwy własne/hashe bez zmian) oraz
+  `linux/release-notes.en.md`. Linki językowe na górze README
+  i CHANGELOG w obu wersjach.
+- **ISO:** `linux/build-iso.sh` wkłada `release-notes.en.md`
+  do korzenia ISO (suma w `iso.sha256`), do
+  `/usr/share/doc/armanios/` w zainstalowanym systemie i obok
+  ISO z dopisaną sumą SHA256 całego ISO — tak samo jak wersję
+  polską. Polskie release-notes wspominają wersję angielską.
+- **Zasada w `AGENTS.md`:** przy każdej zmianie polskiej wersji
+  README/CHANGELOG/release-notes aktualizujemy też angielską.
+- **Testy:** `sh -n linux/build-iso.sh`, `DRY_RUN=1` planu ISO
+  amd64, `check_help.py`, `check_full.py`, `git diff --check`.
+  ISO w tym etapie nie przebudowane — wersja angielska
+  release-notes wejdzie do następnej budowy ISO.
+
+## ROBIN 8.5: agenci w kernelu i jako uzytkownicy, uczenie z doswiadczenia — 2026-12-20
+
+- **Podwojna tozsamosc agenta:** agenci pozostaja wbudowani
+  w kernel ROBIN (rejestr `kernel/agents.c`, AgentOS,
+  samonauka w kernelu) i jednoczesnie sa uzytkownikami
+  `agent-<nazwa>` (uid 2000+, typ agent, nie czlowiek, bez
+  hasla/sudo/logowania) - jedna tozsamosc, dwa widoki, nie
+  dwie osoby. Nowa komenda `agentos identity` (alias
+  `tozsamosc`) i `armani-agents identity` wypisuje mapowanie
+  kernel:<agent> = uzytkownik agent-<nazwa> z epizodami
+  i pokryciem dziedzin; `agents user list` i status AgentOS
+  mowia to wprost, granica agent/czlowiek bez zmian.
+- **Uczenie innych agentow z doswiadczenia:** agent, ktory
+  juz cos zrobil (sukces w dziedzinie), uczy tych, ktorzy
+  jeszcze tego nie robili (proby=0 w dziedzinie). Kazdy
+  sukces trafia do wspolnego rejestru doswiadczenia (mentor,
+  dziedzina, komenda, notatka, licznik, ilu nauczono; kernel
+  RAM ring 32, Linux `experience.json`), nowicjusz dostaje
+  Q dziedziny +10/+0.010 raz na wpis (bez falszowania prob
+  i sukcesow, bez zmiany uprawnien), a przed pierwsza proba
+  tej samej komendy wskazowke mentora
+  (`agentos_experience_hint` w `agent_exec`). Lista:
+  `agentos learn experience|doswiadczenie|mentor`,
+  `armani-agents learn experience`; reczne dzielenie sie
+  wymaga wlasnego sukcesu mentora: `agentos learn share
+  <agent> [dziedzina]` (agent tylko wlasnym doswiadczeniem).
+- **Testy przed ISO i commitem:** build kernela x86_64/ARM/
+  ARM64 bez ostrzezen, `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263), `sh -n` + DRY_RUN planu ISO
+  amd64, `git diff --check` OK, test Linux na tymczasowym
+  stanie: sukces local w git utworzyl wpis doswiadczenia,
+  nauczyl 9 nowicjuszy (Q +0.010, proby dalej 0), share bez
+  sukcesu odrzucone, identity PASS. **`make test-agentos`
+  PASS w QEMU (50 komend)**, w tym nowe identity/learn
+  share/learn experience; przy okazji naprawione stare
+  wzorce testu (policy, mkfs przed mount, odmowa jezyki,
+  -help), szablon Pythona bez srednika (armash dzielil
+  komende) i suma integralnosci pakietu getit agentos 8.5.
+  ISO w tym etapie nie przebudowane - overlay wejdzie do
+  nastepnej budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.5.
+
+## ROBIN 8.4: skrypty i kompilacja agentow, nauka na bledach — 2026-12-20
+
+- **Agenci tworza skrypty i kompilują programy:** `agentos code
+  langs|create <agent> <jezyk> [nazwa]|compile|run <agent>
+  <jezyk>|teach|lessons|test` (alias `agentos skrypt`).
+  Create pisze skrypt agenta na JRK przez `kod write`
+  (uprawnienie `kod`), compile/run wykonuje komende jezyka
+  (uprawnienie `jezyki`) - kazdy krok przez `agent_api_run`
+  nazwanego agenta: uprawnienia per agent, SELinux, audyt
+  i samonauka (dziedziny jezyki/kodowanie). Biblioteki:
+  crosslib/libs i biblioteka agenta; repozytoria pakietow:
+  getit/pip/cargo/npm/gem pod uprawnieniami
+  `getit`/`biblioteki`.
+- **Programowanie we wszystkich jezykach:** rejestr 11 jezykow
+  kernela - armash/sh, Python, Cython, C (translator Cython
+  + crosslib ABI), Rust, Kotlin, Ruby, JavaScript, Node.js,
+  Java, HTML/CSS/JS (uczciwie podzbiory userspace silnika
+  Brave). Wydanie Linux `armani-agents code` ma 16 jezykow
+  z prawdziwymi kompilatorami/interpreterami Debiana
+  (gcc/g++, python3+pip, rustc+cargo, go, javac, kotlinc,
+  node+npm, ruby, perl, php, lua, sh; pakiety dodane do ISO
+  grupami z `|| true`, brak pakietu na platformie nie wywraca
+  budowy, `code langs` pokazuje BRAK narzedzia), pliki
+  w `/var/lib/armani-agents/code/<agent>/` (0700, konto
+  agent-<nazwa>), grant pol roku i audyt.
+- **Uczenie innych agentow na bledach:** jesli jeden agent
+  napotka problem albo zrobi blad, uczy pozostalych - kazdy
+  blad/odmowa/nieznana komenda trafia do wspolnego rejestru
+  lekcji (nauczyciel, dziedzina, komenda, notatka, licznik;
+  kernel RAM ring 32, Linux `lessons.json`), Q dziedziny
+  pozostalych agentow spada o 15/0.015, a przed powtorzeniem
+  tej samej komendy inny agent dostaje ostrzezenie z lekcja
+  (`agentos_lesson_warn` w `agent_exec`). Lista: `agentos
+  learn lessons`, reczna lekcja: `agentos code teach <agent>
+  <dziedzina> <notatka>`. Lekcje nie zmieniaja uprawnien.
+- **Testy przed ISO i commitem:** build kernela x86_64/ARM/
+  ARM64 bez ostrzezen, `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263), `sh -n` + DRY_RUN planu ISO
+  amd64/arm64/armhf, `git diff --check` OK, test Linux na
+  tymczasowym stanie: code create/compile/run Python, C
+  i sh PASS, blad skladni Pythona utworzyl lekcje, a inny
+  agent (qwen) dostal ostrzezenie przed ta sama komenda
+  i skompilowal poprawnie; wzorce wersji gcloud/repo/git
+  w testach CI uniezaleznione od numeru ROBIN
+  (`[0-9]+\.[0-9]+`). Nowe przypadki dopisane do
+  `test-agentos`, ale QEMU w tym srodowisku niedostepne
+  (brak qemu-system-x86_64). ISO w tym etapie nie
+  przebudowane - kompilatory i overlay wejda do nastepnej
+  budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.4.
+
+## ROBIN 8.3: agent jako uzytkownik, wlasny klucz API — 2026-12-20
+
+- **Alias i granica agent/czlowiek:** kazdy agent jest osobnym
+  uzytkownikiem systemowym `agent-<nazwa>` (uid 2000+, typ
+  agent, nie czlowiek). Czlowiek to root/armani (typ czlowiek,
+  `id` pokazuje typ), agent ma haslo zablokowane, brak sudo
+  i shell `/usr/sbin/nologin`, wiec nie loguje sie interaktywnie:
+  `su agent-<nazwa>`, `passwd agent-<nazwa>` i `useradd
+  agent-...` sa odrzucane, prefiks `agent-` jest zarezerwowany,
+  `/etc/passwd` pokazuje typ w GECOS i nologin. Lista/test:
+  `agents user list|show [nazwa]|test`, Linux
+  `armani-agents user list|show|test` (konta tworzone w budowie
+  ISO, ukryte w LightDM/AccountsService, home i katalog kluczy
+  API 0700 per agent).
+- **Generowanie klucza API jako uzytkownik:** agent sam generuje
+  wlasny klucz API ArmaniOS do programow/aplikacji/serwisow
+  systemu — kernel: `sudo agents exec <nazwa> agents api key
+  generate`, Linux: `sudo -u agent-<nazwa> armani-agents api
+  key generate`. Generowanie dziala tylko z konta tego agenta
+  (czlowiek/root i cudzy agent: odmowa), wymaga uprawnienia
+  api i waznego grantu, klucz `aos_agent_<nazwa>_...` pokazuje
+  sie raz, system trzyma tylko SHA-256, generacje i termin pol
+  roku (182 dni), audyt bez klucza; `agents api key
+  status|revoke`. Uczciwie: to klucz do uslug ArmaniOS, nie
+  konto u dostawcy — klucze GitHub/GitLab/gcloud/LLM dalej
+  ustawia czlowiek.
+- **Testy przed ISO i commitem:** build kernela x86_64/ARM/
+  ARM64 bez ostrzezen, `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263), `sh -n` + DRY_RUN planu ISO
+  amd64, test Linux na prawdziwym koncie tymczasowym
+  agent-local uid 2000 nologin (generate jako agent PASS,
+  status hash PASS, generate jako root odmowa PASS; konto
+  testowe usuniete); nowe przypadki dopisane do
+  `test-agents-access`, ale QEMU w tym srodowisku niedostepne
+  (brak qemu-system-x86_64). ISO w tym etapie nie przebudowane
+  - konta agent-<nazwa> wejda do nastepnej budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.3.
+
+## ROBIN 8.2: PGP, klucze API, repo/internet, grant na pol roku — 2026-12-20
+
+- **PGP kazdego agenta:** kernel `agents pgp list|show|test`
+  (odcisk SHA-256 i podpis Ed25519 na parze kluczy agenta;
+  uczciwie bez pakietow OpenPGP w kernelu), wydanie Linux
+  prawdziwy GnuPG per agent (`armani-agents pgp list|show|test`,
+  Ed25519 + podklucz cv25519, wazny 182 dni, prywatny tylko
+  w stanie agentow 0700); pakiet `gnupg` w ISO.
+- **Klucze API programow/aplikacji/serwisow:** nowe uprawnienie
+  `api`, rejestr serwisow github/gitlab/git-repo/gcloud/openai/
+  claude/gemini/grok (`agents api list|status|use`,
+  `armani-agents api list|status|use`). Agent uzywa klucza
+  ustawionego przez czlowieka (RAM/env, nigdy repo/ISO/log);
+  kont i kluczy u dostawcy nie generuje - konto, platnosc
+  i zgoda czlowieka.
+- **Repo i internet:** uprawnienie `internet` (curl/wget/DNS/
+  TLS/Brave/API) obok `siec`; GitLab/GitHub/git-repo przez git,
+  token czlowieka i klucze SSH/PGP agentow, w ISO `gh`/`glab`
+  gdy pakiet jest w Debianie (brak nie wywraca budowy), gcloud
+  token/OS Login jak dotad; macierz `agents access` pokazuje
+  api/pgp/internet.
+- **Uprawnienia tymczasowe na pol roku:** domyslnie 182 dni od
+  nadania (`agents grant list|show`, Linux `grant.json`);
+  po terminie tylko odczyt/pomoc, reszta odmowa z audytem
+  w `agent_exec` i bramce bibliotek, odnowienie tylko czlowiek
+  (`sudo agents grant <nazwa|all> pol-roku|off`, SELinux
+  agent_mgmt). Bez RTC/NTP data nieznana, bez zgadywania.
+- **Testy przed ISO i commitem:** build kernela x86_64/ARM/
+  ARM64 bez ostrzezen, `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263), `sh -n` + DRY_RUN planu ISO
+  amd64, test Linux na tymczasowym stanie (grant list/off/
+  pol-roku, api list, pgp test local z prawdziwym GnuPG PASS);
+  nowe przypadki dopisane do `test-agents-access`, ale QEMU
+  w tym srodowisku niedostepne (brak qemu-system-x86_64).
+  ISO w tym etapie nie przebudowane - zmiany overlay wejda
+  do nastepnej budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.2.
+
+## ROBIN 8.1: samonauka agentow do wszystkiego — 2026-12-20
+
+- **24 dziedziny zamiast tylko szachow/Snake:** zdrowie,
+  bezpieczenstwo, agenci, jezyki, biblioteki, cloud, git,
+  szachy, snake, zasoby, siec, pliki, dyski, pakiety, gui,
+  multimedia, przegladarka, komunikacja, kodowanie, dane,
+  urzadzenia, wirtualizacja, llm i system. Kazdy agent ma
+  osobne Q/proby/sukcesy kazdej dziedziny oraz wspolne
+  EMA/Elo; wybor kolejki UCB/epsilon-greedy najpierw probuje
+  nieprobowane dziedziny.
+- **Kazda komenda agenta uczy profil:** `agents exec`,
+  `agent_api_run` i biblioteki Python/C sa klasyfikowane do
+  dziedziny; sukces +1, remis/wynik czesciowy 0, blad, odmowa
+  uprawnien, lockdown i nieznana komenda -1. Komendy sterujace
+  nauka/kolejka nie licza sie podwojnie. Wynik szachow uczy
+  dziedzine szachy (opcz wag TD), Snake dziedzine snake,
+  audyty `optimize` wlasne dziedziny, `agentos llm` dziedzine
+  llm. Samonauka nadal nie zmienia uprawnien.
+- **Raport i zapis:** `agentos learn raport|agent <nazwa>`
+  pokazuje pokrycie dziedzin, `learn reward <agent>
+  <dziedzina> ok|remis|fail`; zapis JRK format 2 (24 dziedziny,
+  batch eco co 16 obserwacji/na koniec serii), format 1
+  (8 dziedzin) migrowany przy odczycie.
+- **Wydanie Linux:** `armani-agents learn
+  raport|agent|train|reward` z tymi samymi 24 dziedzinami w
+  JSON (migracja starych wag szachowych), trening UCB lekkimi
+  bezpiecznymi sprawdzeniami kazdej dziedziny, nauka z
+  `llm chat|pull`, `optimize`, `sysinfo`, szachow i Snake;
+  demon przy niskim obciazeniu trenuje dziedziny zamiast grac
+  tylko w gry. Uczciwie: to profile Q/EMA/Elo z wynikow
+  dzialan, nie dostrajanie wag LLM ani siec neuronowa.
+- **Testy przed ISO i commitem:** build kernela
+  x86_64/ARM/ARM64 bez ostrzezen, `check_help.py` OK
+  (263 programy, 277 man), `check_full.py` OK (263/263),
+  `sh -n` + DRY_RUN planu ISO amd64, test skryptu Linux na
+  tymczasowym stanie z migracja starych wag (`learn train 24`,
+  raport, agent, reward remis, status) PASS; nowe przypadki
+  dopisane do `test-agentos`, ale QEMU w tym srodowisku
+  niedostepne (brak qemu-system-x86_64 w PATH). ISO w tym
+  etapie nie przebudowane - zmiany overlay wejda do nastepnej
+  budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.1.
+
+## ROBIN 8.0: pelne modele LLM agentow — 2026-12-20
+
+- **Modele lokalne (otwarte wagi):** wydanie Linux amd64/arm64 ma
+  runtime **Ollama** (oficjalny tarball w ISO, usluga systemd
+  `ollama`, modele w `/var/lib/armani-agents/ollama-models`).
+  Przypisania: `llama`->`llama3.2:3b`, `mistral`->`mistral:7b`,
+  `qwen`->`qwen2.5:7b`, `deepseek`->`deepseek-r1:7b`,
+  `local`/`operator`->`qwen2.5:3b`. Pelne wagi pobiera raz
+  `armani-agents llm pull [agent|all]` (kilka GB/model, swiadomie
+  nie pakujemy ich do ISO), rozmowa `armani-agents llm chat
+  <agent> <prompt>`, status `llm list|status`.
+- **Modele zamkniete przez API:** `claude` (Anthropic Messages),
+  `gemini`/`grok`/`codex` (OpenAI-compatible: Google/xAI/OpenAI)
+  z kluczem uzytkownika w zmiennej srodowiskowej
+  (`ANTHROPIC_API_KEY`/`GEMINI_API_KEY`/`XAI_API_KEY`/
+  `OPENAI_API_KEY`); klucze nigdy w repo/ISO. Wag Claude/Gemini/
+  Grok/GPT nie ma w ISO ani kernelu - sa zamkniete. Nazwy modeli
+  i adresy API: `/etc/armani-agents/llm.json`.
+- **Kernel ROBIN 8.0:** `agentos llm` - rejestr agent->model i
+  uczciwy status (kernel nie laduje wag LLM, inferencja w Linux/
+  API); wpis w pomocy agentos i test QEMU.
+- **Platformy:** armhf/riscv64 bez binarki Ollama - agenci tylko
+  przez API (DRY_RUN planu ISO to wypisuje).
+- **Testy przed ISO i commitem:** `armani-agents llm list|status|
+  chat` na mocku Ollama/API (lokalny, Anthropic, OpenAI-compat,
+  brak klucza), build kernela x86_64/ARM/ARM64 bez ostrzezen,
+  check_help/check_full OK, `sh -n` + DRY_RUN ISO amd64/armhf;
+  test QEMU (`agentos llm` dopisany do test-agentos) w tym
+  srodowisku niedostepny - brak qemu-system w PATH. ISO w tym etapie nie przebudowane -
+  Ollama wejdzie do nastepnej budowy ISO.
+- README zaktualizowane jako calosc systemu do ROBIN 8.0.
 
 ## Porzadek w repo: folder amd64 przeniesiony do arch/amd64 — 2026-12-20
 

@@ -2,8 +2,11 @@
 #define USERS_H
 
 /* Uzytkownicy, superuser (su/sudo) i domyslna sciezka programow.
-   - konta: root (uid 0) i armani (uid 1000); shell startuje jako
-     armani, zeby sudo mialo sens,
+   - konta czlowieka: root (uid 0) i armani (uid 1000); shell
+     startuje jako armani, zeby sudo mialo sens,
+   - konta agentow (8.3): alias agent-<nazwa>, uid 2000+, typ
+     agent (nie czlowiek), bez hasla/sudo i bez logowania
+     interaktywnego; granica jest jawna w id/users/agents user,
    - /bin i /usr/bin to rejestr programow w RAM (kernel nie ma
      filesystemu dyskowego): /bin = programy systemowe kernela,
      /usr/bin = komendy zainstalowanych pakietow getit,
@@ -59,5 +62,10 @@ int users_import(const char *name, int uid, int sudo,
                  unsigned long long hash);
 int users_ensure(const char *name, const char *password, int sudo);
 int users_current_uid(void);
+/* Konta agentow (8.3): alias agent-<nazwa>, uid 2000+, typ agent,
+   haslo zablokowane, bez sudo. Tworzy agents_init/agents add. */
+int users_ensure_agent(const char *agent_name, int uid);
+int users_is_agent_account(const char *name);
+int users_agent_uid(const char *agent_name);
 
 #endif

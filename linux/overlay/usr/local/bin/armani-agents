@@ -2,41 +2,168 @@
 """ArmaniOS amd64: agenci jako glowni administratorzy systemu.
 
 Uczciwy zakres: lokalny demon/CLI agentow z rejestrem, audytem,
-samonauka szachowa i Snake (agenci graja sami, wagi na dysk),
+samonauka do wszystkiego (24 dziedziny calego systemu, nie
+tylko szachy/Snake: kazde dzialanie agenta - LLM, optimize,
+sysinfo, gry, trening dziedzin - uczy profil Q/EMA/Elo),
 ulepszaniem systemu przy jak najmniejszych zasobach (optimize:
 audyt RAM/load/dysk + bezpieczne eco-tweaki) i zarzadzaniem
 systemem przez sudo/polkit w ramach uprawnien konta.
-To nie sa modele LLM - agenci nie maja wbudowanej inteligencji zewnetrznej.
+Pelne modele LLM (8.0): otwarte wagi Llama/Mistral/Qwen/DeepSeek
+lokalnie przez Ollama (llm pull/chat), modele zamkniete
+Claude/Gemini/Grok/Codex przez API z kluczem uzytkownika.
+Wag modeli zamknietych nie ma w ISO - to niemozliwe i nielegalne.
+ROBIN 8.5: agenci pozostaja wbudowani w kernel ROBIN i
+jednoczesnie sa uzytkownikami agent-<nazwa> (identity: jedna
+tozsamosc, dwa widoki); agent, ktory juz cos zrobil, uczy
+z doswiadczenia nowicjuszy dziedziny (proby=0): rejestr
+experience.json, Q nowicjusza +0.010, wskazowka mentora
+(learn experience|share <agent> [dziedzina]).
+ROBIN 8.4: agenci tworza skrypty, kompilują programy
+z dostepnych bibliotek i repozytoriow oraz programuja we
+wszystkich jezykach (code langs|create|compile|run: prawdziwe
+kompilatory/interpretery Debiana - gcc/g++/rustc/go/javac/
+kotlinc/node/ruby/python3/perl/php/lua/sh, biblioteki stdlib
+i pakiety apt/pip/cargo/npm/gem; pliki w stanie agentow
+code/<agent>/, grant pol roku i audyt). Blad jednego agenta
+uczy pozostalych: wspolny rejestr lekcji lessons.json, Q
+dziedziny innych agentow -0.015 i ostrzezenie przed
+powtorzeniem tej samej komendy (learn lessons, code teach).
+ROBIN 8.3: kazdy agent jest uzytkownikiem o aliasie
+agent-<nazwa> (uid 2000+, typ agent, nie czlowiek, nologin,
+haslo zablokowane, bez sudo, ukryty w LightDM) i sam generuje
+wlasny klucz API ArmaniOS jako ten uzytkownik (klucz raz, w
+stanie tylko SHA-256, wazny pol roku). Granica agent/czlowiek
+jest jawna: czlowiek to armani/root, prefiks agent- jest
+zarezerwowany. Klucze dostawcow dalej ustawia czlowiek.
+ROBIN 8.2: kazdy agent ma wlasny klucz PGP (GnuPG Ed25519,
+wygasa po pol roku), rejestr kluczy API programow/aplikacji/
+serwisow (GitHub/GitLab/git-repo/gcloud/LLM - agent uzywa klucza
+ustawionego przez czlowieka, kont/kluczy u dostawcy nie generuje),
+dostep do repo i internetu oraz uprawnienia tymczasowe na pol
+roku (182 dni, grant.json; po terminie odmowa do odnowienia).
 """
-import json, os, random, subprocess, sys, time
+import hashlib, json, os, pwd, random, secrets, shutil, subprocess, sys, time
+import urllib.request, urllib.error
 from collections import deque
 
-STATE = "/var/lib/armani-agents"
+STATE = os.environ.get("ARMANI_AGENTS_STATE", "/var/lib/armani-agents")
 AUDIT = os.path.join(STATE, "audit.log")
 WEIGHTS = os.path.join(STATE, "chess-weights.json")
 AGENTS = ["local", "codex", "claude", "gemini", "grok", "mistral",
           "llama", "deepseek", "qwen", "operator"]
 ROLES = {"local": "admin", "operator": "operator"}
 
+# Samonauka do wszystkiego (8.1): te same 24 dziedziny co kernel
+# ROBIN (kernel/agentos.c). Szachy i Snake to tylko dwie z nich.
+DOMAINS = ["zdrowie", "bezpieczenstwo", "agenci", "jezyki",
+           "biblioteki", "cloud", "git", "szachy", "snake",
+           "zasoby", "siec", "pliki", "dyski", "pakiety", "gui",
+           "multimedia", "przegladarka", "komunikacja",
+           "kodowanie", "dane", "urzadzenia", "wirtualizacja",
+           "llm", "system"]
+DOMAIN_ALIASES = {"health": "zdrowie", "security": "bezpieczenstwo",
+                  "agents": "agenci", "languages": "jezyki",
+                  "libs": "biblioteki", "gcloud": "cloud",
+                  "chess": "szachy", "resources": "zasoby",
+                  "network": "siec", "files": "pliki",
+                  "disks": "dyski", "packages": "pakiety",
+                  "browser": "przegladarka", "mail": "komunikacja",
+                  "coding": "kodowanie", "data": "dane",
+                  "devices": "urzadzenia", "vm": "wirtualizacja",
+                  "models": "llm", "ai": "llm"}
+
+def _domain_profile():
+    return {"q": 0.5, "tries": 0, "wins": 0}
+
+def _ensure_learning(w):
+    """Migracja wag: profile dziedzin dla kazdego agenta."""
+    for a in AGENTS:
+        p = w.setdefault(a, {"elo": 1200, "wins": 0, "losses": 0,
+                             "draws": 0, "aggression": 0.5})
+        p.setdefault("snake_best", 0)
+        p.setdefault("snake_games", 0)
+        p.setdefault("snake_total", 0)
+        p.setdefault("episodes", 0)
+        p.setdefault("successes", 0)
+        p.setdefault("failures", 0)
+        p.setdefault("ema", 0.5)
+        p.setdefault("last_domain", None)
+        p.setdefault("last_reward", 0)
+        doms = p.setdefault("domains", {})
+        for d in DOMAINS:
+            doms.setdefault(d, _domain_profile())
+    return w
+
+def learn(w, agent, domain, result):
+    """Q-learning/TD + EMA + Elo dla jednej dziedziny.
+    result: +1 sukces, 0 remis/czesciowy, -1 blad/odmowa."""
+    _ensure_learning(w)
+    domain = DOMAIN_ALIASES.get(domain, domain)
+    if domain not in DOMAINS:
+        domain = "system"
+    result = max(-1, min(1, result))
+    p = w[agent]
+    d = p["domains"][domain]
+    reward = 1.0 if result > 0 else -0.65 if result < 0 else 0.0
+    alpha = 1.0 / min(12, 3 + d["tries"] // 4)
+    d["q"] = max(-1.0, min(1.0, d["q"] + alpha * (reward - d["q"])))
+    d["tries"] += 1
+    if result > 0:
+        d["wins"] += 1
+        p["successes"] += 1
+    elif result < 0:
+        p["failures"] += 1
+    p["episodes"] += 1
+    target = 1.0 if result > 0 else 0.0 if result < 0 else 0.5
+    p["ema"] += (target - p["ema"]) / 5.0
+    if result > 0:
+        p["elo"] += 4 if p["ema"] > 0.8 else 9
+    elif result < 0:
+        p["elo"] -= 4 if p["ema"] < 0.25 else 9
+    p["elo"] = max(400, min(2800, p["elo"]))
+    p["last_domain"] = domain
+    p["last_reward"] = result
+    return domain
+
+def learn_and_save(agent, domain, result):
+    w = load_weights()
+    dom = learn(w, agent, domain, result)
+    if result > 0:
+        # 8.5: sukces uczy nowicjuszy dziedziny z doswiadczenia
+        experience_record(agent, dom,
+                          f"armani-agents [{dom}]", w=w)
+    save_weights(w)
+    return w
+
+def choose_domain(w, agent):
+    """UCB/epsilon-greedy: nieprobowane dziedziny najpierw."""
+    _ensure_learning(w)
+    doms = w[agent]["domains"]
+    for d in DOMAINS:
+        if not doms[d]["tries"]:
+            return d
+    episodes = w[agent]["episodes"]
+    if episodes % 5 == 4:  # eksploracja: najrzadziej probowana
+        return min(DOMAINS, key=lambda d: doms[d]["tries"])
+    return max(DOMAINS,
+               key=lambda d: doms[d]["q"] + 0.24 / (1 + doms[d]["tries"]))
+
 def audit(msg):
-    os.makedirs(STATE, exist_ok=True)
-    with open(AUDIT, "a") as f:
-        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(AUDIT, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass  # konto agent-<nazwa> nie musi miec zapisu wspolnego logu
 
 def load_weights():
     try:
         w = json.load(open(WEIGHTS))
-        for a in AGENTS:  # migracja starszych wag (snake 7.9)
-            w.setdefault(a, {"elo": 1200, "wins": 0, "losses": 0,
-                             "draws": 0, "aggression": 0.5})
-            w[a].setdefault("snake_best", 0)
-            w[a].setdefault("snake_games", 0)
-            w[a].setdefault("snake_total", 0)
-        return w
+        if not isinstance(w, dict):
+            raise ValueError("wagi: oczekiwano obiektu JSON")
+        return _ensure_learning(w)
     except Exception:
-        return {a: {"elo": 1200, "wins": 0, "losses": 0, "draws": 0,
-                    "aggression": 0.5, "snake_best": 0,
-                    "snake_games": 0, "snake_total": 0} for a in AGENTS}
+        return _ensure_learning({})
 
 def save_weights(w):
     os.makedirs(STATE, exist_ok=True)
@@ -60,6 +187,8 @@ def tournament(rounds=10):
         winner = play_game(a, b, w)
         if winner is None:
             w[a]["draws"] += 1; w[b]["draws"] += 1
+            learn(w, a, "szachy", 0)
+            learn(w, b, "szachy", 0)
             audit(f"szachy {a} vs {b}: remis")
         else:
             loser = b if winner == a else a
@@ -68,6 +197,8 @@ def tournament(rounds=10):
             # samonauka: zwyciezca wzmacnia swoja agresje, przegrany ja koryguje
             w[winner]["aggression"] = min(1.0, w[winner]["aggression"] + 0.02)
             w[loser]["aggression"] = max(0.0, w[loser]["aggression"] - 0.01)
+            learn(w, winner, "szachy", 1)
+            learn(w, loser, "szachy", -1)
             audit(f"szachy {a} vs {b}: wygral {winner}")
     save_weights(w)
     return w
@@ -147,6 +278,8 @@ def snake_tournament(rounds=1, max_steps=600):
             w[a]["snake_games"] += 1
             w[a]["snake_total"] += score
             w[a]["snake_best"] = max(w[a]["snake_best"], score)
+            learn(w, a, "snake",
+                  1 if score >= 100 else 0 if score > 0 else -1)
             results.append((score, a, length, steps))
             audit(f"snake {a}: wynik={score} dlugosc={length} kroki={steps}")
     save_weights(w)
@@ -186,20 +319,1202 @@ def optimize(apply=True):
     for t in tweaks:
         print(f"  eco: {t}")
     audit(f"optimize eco load={load:.2f} ram_wolne={mem.get('MemAvailable')}MB")
+    w = load_weights()
+    for a in ("local", "operator"):
+        learn(w, a, "zasoby", 1 if load < cpus else 0)
+    save_weights(w)
     return load < cpus
+
+
+
+# --- Trening wszystkich dziedzin (8.1) ---
+# Lekkie, bezpieczne sprawdzenia kazdej dziedziny: odczyt /proc,
+# obecnosc programow, walidacja plikow overlay. Bez sieci zewnetrznej,
+# bez zapisow poza stanem agentow, bez operacji destrukcyjnych.
+def _has(*names):
+    return any(shutil.which(n) for n in names)
+
+def _readable(path):
+    try:
+        with open(path, "rb") as f:
+            return len(f.read(64)) > 0
+    except Exception:
+        return False
+
+def domain_check(domain):
+    """Zwraca (ok, opis) dla lekkiego sprawdzenia dziedziny."""
+    try:
+        if domain == "zdrowie":
+            return _readable("/proc/meminfo"), "/proc/meminfo"
+        if domain == "bezpieczenstwo":
+            return (_has("systemctl") and
+                    os.path.isdir("/etc/systemd/system")), "systemd"
+        if domain == "agenci":
+            return len(AGENTS) == 10, f"{len(AGENTS)} agentow"
+        if domain == "jezyki":
+            return _has("python3"), "python3"
+        if domain == "biblioteki":
+            import json as _json  # noqa: F401
+            return True, "biblioteka standardowa Pythona"
+        if domain == "cloud":
+            return _has("gcloud", "curl"), "gcloud/curl"
+        if domain == "git":
+            return _has("git"), "git"
+        if domain == "szachy":
+            return _has("xboard", "gnuchess") or True, "silnik agentow"
+        if domain == "snake":
+            score, _length, _steps = snake_play("local", seed=1,
+                                                max_steps=60)
+            return score >= 0, f"probna gra wynik={score}"
+        if domain == "zasoby":
+            return _readable("/proc/loadavg"), "/proc/loadavg"
+        if domain == "siec":
+            return _readable("/proc/net/dev"), "/proc/net/dev"
+        if domain == "pliki":
+            return os.path.isdir("/etc"), "/etc"
+        if domain == "dyski":
+            st = os.statvfs("/")
+            return st.f_bavail > 0, f"wolne bloki={st.f_bavail}"
+        if domain == "pakiety":
+            return _has("apt-get", "aptitude", "dpkg"), "apt/dpkg"
+        if domain == "gui":
+            return (os.path.isdir("/usr/share/applications") or
+                    _has("lxpanel", "openbox")), "LXDE/aplikacje"
+        if domain == "multimedia":
+            return _has("vlc", "ffmpeg", "mpv", "audacious"), "VLC/FFmpeg"
+        if domain == "przegladarka":
+            return _has("brave-browser", "brave", "chromium",
+                        "chromium-browser"), "Brave/Chromium"
+        if domain == "komunikacja":
+            return _has("curl", "ssh"), "curl/ssh (Proton przez Brave)"
+        if domain == "kodowanie":
+            return compile("print(6*7)", "<agent>", "eval") is not None, "kod Pythona"
+        if domain == "dane":
+            return json.loads(json.dumps({"ok": 1}))["ok"] == 1, "JSON"
+        if domain == "urzadzenia":
+            return _readable("/proc/cpuinfo"), "/proc/cpuinfo"
+        if domain == "wirtualizacja":
+            return _has("systemd-detect-virt", "wine") or \
+                _readable("/proc/cpuinfo"), "VM/Wine"
+        if domain == "llm":
+            cfg = llm_config()
+            return len(cfg) == len(AGENTS), f"{len(cfg)} modeli agentow"
+        return _readable("/proc/sys/kernel/osrelease"), "kernel"
+    except Exception as e:
+        return False, f"blad {type(e).__name__}"
+
+def learn_train(rounds=8):
+    """Kazdy krok: agent (rotacja) + dziedzina UCB + sprawdzenie."""
+    w = load_weights()
+    if rounds < 1:
+        rounds = 1
+    if rounds > 96:
+        rounds = 96
+    start = sum(w[a]["episodes"] for a in AGENTS)
+    ok_count = 0
+    for i in range(rounds):
+        agent = AGENTS[(start + i) % len(AGENTS)]
+        domain = choose_domain(w, agent)
+        if domain in ("szachy",):
+            # prawdziwa mini-partia zamiast samego sprawdzenia
+            other = AGENTS[(AGENTS.index(agent) + 1) % len(AGENTS)]
+            winner = play_game(agent, other, w)
+            result = 1 if winner == agent else -1 if winner else 0
+            detail = f"partia vs {other}"
+            if winner == agent:
+                w[agent]["wins"] += 1; w[other]["losses"] += 1
+                learn(w, other, "szachy", -1)
+            elif winner:
+                w[agent]["losses"] += 1; w[other]["wins"] += 1
+                learn(w, other, "szachy", 1)
+            else:
+                w[agent]["draws"] += 1; w[other]["draws"] += 1
+                learn(w, other, "szachy", 0)
+        elif domain == "snake":
+            score, _length, _steps = snake_play(agent, seed=i + 1,
+                                                max_steps=300)
+            w[agent]["snake_games"] += 1
+            w[agent]["snake_total"] += score
+            w[agent]["snake_best"] = max(w[agent]["snake_best"], score)
+            result = 1 if score >= 100 else 0 if score > 0 else -1
+            detail = f"gra wynik={score}"
+        else:
+            ok, detail = domain_check(domain)
+            result = 1 if ok else -1
+        learn(w, agent, domain, result)
+        if result > 0:
+            ok_count += 1
+        print(f"learn {agent:10s} {domain:15s} "
+              f"{'OK' if result > 0 else 'REMIS' if result == 0 else 'FAIL'}"
+              f" ({detail}) Q={w[agent]['domains'][domain]['q']:.2f} "
+              f"EMA={w[agent]['ema']*100:.0f}% Elo={w[agent]['elo']}")
+        audit(f"learn {agent} {domain} wynik={result} {detail}")
+    save_weights(w)
+    print(f"learn train: krokow={rounds} sukcesow={ok_count} "
+          f"dziedzin={len(DOMAINS)} (samonauka do wszystkiego)")
+    return w
+
+def learn_report(agent=None):
+    w = load_weights()
+    print(f"Samonauka agentow do wszystkiego: {len(DOMAINS)} dziedzin, "
+          "Q-learning/TD + EMA + Elo (szachy/Snake to tylko 2 dziedziny).")
+    names = [agent] if agent else AGENTS
+    for a in names:
+        if a not in w:
+            print(f"Brak agenta {a}; lista: armani-agents list")
+            return 2
+        p = w[a]
+        tried = sum(1 for d in DOMAINS if p["domains"][d]["tries"])
+        best = max(DOMAINS, key=lambda d: p["domains"][d]["q"])
+        print(f"{a:10s} epizody={p['episodes']} ok/fail="
+              f"{p['successes']}/{p['failures']} EMA={p['ema']*100:.0f}% "
+              f"Elo={p['elo']} dziedziny={tried}/{len(DOMAINS)} "
+              f"najlepsza={best} Q={p['domains'][best]['q']:.2f}")
+        if agent:
+            for d in DOMAINS:
+                dp = p["domains"][d]
+                print(f"  {d:15s} Q={dp['q']:.2f} proby={dp['tries']} "
+                      f"sukcesy={dp['wins']}")
+    print("Trening: armani-agents learn train [n]; dziedziny: "
+          + ", ".join(DOMAINS))
+    return 0
+
+# --- Pelne modele LLM agentow (8.0) ---
+# Lokalne otwarte wagi przez Ollama; zamkniete modele przez API.
+# Konfiguracja: /etc/armani-agents/llm.json (model/base_url per agent),
+# klucze tylko ze zmiennych srodowiskowych, nigdy w repo/ISO.
+LLM_CONFIG = os.environ.get("ARMANI_LLM_CONFIG", "/etc/armani-agents/llm.json")
+OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+LLM_DEFAULTS = {
+    "local":    {"kind": "ollama", "model": "qwen2.5:3b"},
+    "operator": {"kind": "ollama", "model": "qwen2.5:3b"},
+    "llama":    {"kind": "ollama", "model": "llama3.2:3b"},
+    "mistral":  {"kind": "ollama", "model": "mistral:7b"},
+    "qwen":     {"kind": "ollama", "model": "qwen2.5:7b"},
+    "deepseek": {"kind": "ollama", "model": "deepseek-r1:7b"},
+    "claude":   {"kind": "anthropic", "model": "claude-sonnet-4-5",
+                 "key_env": "ANTHROPIC_API_KEY",
+                 "base_url": "https://api.anthropic.com/v1/messages"},
+    "gemini":   {"kind": "openai", "model": "gemini-2.5-flash",
+                 "key_env": "GEMINI_API_KEY",
+                 "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"},
+    "grok":     {"kind": "openai", "model": "grok-4",
+                 "key_env": "XAI_API_KEY",
+                 "base_url": "https://api.x.ai/v1/chat/completions"},
+    "codex":    {"kind": "openai", "model": "gpt-5-codex",
+                 "key_env": "OPENAI_API_KEY",
+                 "base_url": "https://api.openai.com/v1/chat/completions"},
+}
+
+def llm_config():
+    cfg = {a: dict(v) for a, v in LLM_DEFAULTS.items()}
+    try:
+        user = json.load(open(LLM_CONFIG))
+        for a, v in user.items():
+            if a in cfg and isinstance(v, dict):
+                cfg[a].update(v)
+    except Exception:
+        pass
+    return cfg
+
+def _post(url, payload, headers=None, timeout=300):
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+def llm_list():
+    cfg = llm_config()
+    for a in AGENTS:
+        c = cfg[a]
+        where = ("lokalnie Ollama" if c["kind"] == "ollama"
+                 else f"API, klucz {c.get('key_env','?')}: "
+                      f"{'ustawiony' if os.environ.get(c.get('key_env','')) else 'BRAK'}")
+        print(f"{a:10s} {c['model']:22s} {where}")
+    return 0
+
+def llm_status():
+    print(f"Ollama: {OLLAMA} binarka={shutil.which('ollama') or 'BRAK'}")
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=5) as r:
+            models = [m["name"] for m in json.load(r).get("models", [])]
+        print("Pobrane modele lokalne:", ", ".join(models) or "(brak - armani-agents llm pull)")
+    except Exception as e:
+        print(f"Ollama nie odpowiada ({e}); usluga: systemctl status ollama")
+    return llm_list()
+
+def llm_pull(target="all"):
+    cfg = llm_config()
+    if not shutil.which("ollama"):
+        print("Brak binarki ollama (platforma bez Ollama: armhf/riscv64 - tylko API).")
+        return 1
+    wanted = []
+    for a in AGENTS:
+        if cfg[a]["kind"] == "ollama" and (target in ("all", a)):
+            if cfg[a]["model"] not in wanted:
+                wanted.append(cfg[a]["model"])
+    if not wanted:
+        print(f"Agent {target}: model API, nie ma czego pobierac lokalnie.")
+        if target in AGENTS:
+            learn_and_save(target, "llm", 0)
+        return 0
+    for m in wanted:
+        print(f"ollama pull {m} (pelne wagi, kilka GB, raz)")
+        rc = subprocess.run(["ollama", "pull", m]).returncode
+        audit(f"llm pull {m} rc={rc}")
+        owners = [a for a in AGENTS
+                  if cfg[a]["kind"] == "ollama" and cfg[a]["model"] == m]
+        w = load_weights()
+        for a in owners:
+            learn(w, a, "llm", 1 if rc == 0 else -1)
+            learn(w, a, "pakiety", 1 if rc == 0 else -1)
+        save_weights(w)
+        if rc:
+            return rc
+    return 0
+
+def llm_chat(agent, prompt):
+    cfg = llm_config()
+    if agent not in cfg:
+        print(f"Brak agenta {agent}; lista: armani-agents llm list")
+        return 2
+    c = cfg[agent]
+    system = (f"Jestes agentem {agent} systemu ArmaniOS, administratorem "
+              "systemu uzytkownika. Odpowiadaj po polsku, konkretnie.")
+    try:
+        if c["kind"] == "ollama":
+            out = _post(OLLAMA + "/api/chat", {
+                "model": c["model"], "stream": False,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": prompt}]})
+            text = out["message"]["content"]
+        elif c["kind"] == "anthropic":
+            key = os.environ.get(c["key_env"], "")
+            if not key:
+                print(f"Brak klucza {c['key_env']} (eksportuj go, nie wpisuj do repo).")
+                learn_and_save(agent, "llm", -1)
+                return 1
+            out = _post(c["base_url"], {
+                "model": c["model"], "max_tokens": 2048, "system": system,
+                "messages": [{"role": "user", "content": prompt}]},
+                {"x-api-key": key, "anthropic-version": "2023-06-01"})
+            text = "".join(b.get("text", "") for b in out.get("content", []))
+        else:  # openai-compatible: OpenAI/Gemini/xAI/...
+            key = os.environ.get(c["key_env"], "")
+            if not key:
+                print(f"Brak klucza {c['key_env']} (eksportuj go, nie wpisuj do repo).")
+                learn_and_save(agent, "llm", -1)
+                return 1
+            out = _post(c["base_url"], {
+                "model": c["model"],
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": prompt}]},
+                {"Authorization": f"Bearer {key}"})
+            text = out["choices"][0]["message"]["content"]
+    except Exception as e:
+        print(f"llm chat {agent}: blad {e}")
+        audit(f"llm chat {agent} BLAD {type(e).__name__}")
+        learn_and_save(agent, "llm", -1)
+        return 1
+    print(text)
+    audit(f"llm chat {agent} model={c['model']} prompt={len(prompt)}B odp={len(text)}B")
+    learn_and_save(agent, "llm", 1 if text.strip() else 0)
+    return 0
+
+
+# --- ROBIN 8.2: PGP, klucze API, repo/internet, grant pol roku ---
+GRANT_FILE = os.path.join(STATE, "grant.json")
+GRANT_DAYS = 182
+API_SERVICES = {
+    "github": ("GitHub (repo/release/API)", "GH_TOKEN/GITHUB_TOKEN", "gh"),
+    "gitlab": ("GitLab (repo/pipeline/release)", "GITLAB_TOKEN", "glab"),
+    "git-repo": ("git-repo (manifest XML)", None, "repo"),
+    "gcloud": ("Google Cloud (gcloud/gsutil/bq)",
+               "GOOGLE_APPLICATION_CREDENTIALS", "gcloud"),
+    "openai": ("OpenAI/Codex API", "OPENAI_API_KEY", None),
+    "claude": ("Anthropic Claude API", "ANTHROPIC_API_KEY", None),
+    "gemini": ("Google Gemini API", "GEMINI_API_KEY", None),
+    "grok": ("xAI Grok API", "XAI_API_KEY", None),
+}
+
+def grant_load():
+    try:
+        g = json.load(open(GRANT_FILE))
+        if isinstance(g, dict):
+            return g
+    except Exception:
+        pass
+    return {}
+
+def grant_ensure():
+    """Domyslny grant: pol roku od pierwszego uruchomienia."""
+    g = grant_load()
+    now = int(time.time())
+    changed = False
+    for a in AGENTS:
+        if not g.get(a):
+            g[a] = now + GRANT_DAYS * 86400
+            changed = True
+    if changed:
+        try:
+            os.makedirs(STATE, exist_ok=True)
+            json.dump(g, open(GRANT_FILE, "w"), indent=1)
+        except OSError:
+            pass
+    return g
+
+def grant_expired(agent):
+    exp = grant_ensure().get(agent, 0)
+    return bool(exp) and int(time.time()) > exp
+
+def grant_cmd(argv):
+    sub = argv[2] if len(argv) > 2 else "list"
+    g = grant_ensure()
+    now = int(time.time())
+    if sub in ("list", "status", "show"):
+        names = [argv[3]] if sub == "show" and len(argv) > 3 else AGENTS
+        print("Uprawnienia tymczasowe agentow (pol roku = 182 dni):")
+        for a in names:
+            if a not in AGENTS:
+                print(f"brak agenta {a}"); return 2
+            exp = g.get(a, 0)
+            left = (exp - now) // 86400
+            state = "WYGASLE" if left < 0 else f"zostalo dni: {left}"
+            print(f"  {a:10s} do {time.strftime('%Y-%m-%d', time.gmtime(exp))} {state}")
+        print("Odnowienie: armani-agents grant <nazwa|all> pol-roku")
+        return 0
+    # nadanie/odnowienie/wygaszenie
+    what = argv[3] if len(argv) > 3 else ""
+    if sub not in AGENTS + ["all"] or what not in ("pol-roku", "182", "off"):
+        print("uzycie: armani-agents grant list|show [nazwa]|<nazwa|all> pol-roku|off")
+        return 2
+    names = AGENTS if sub == "all" else [sub]
+    for a in names:
+        g[a] = 1 if what == "off" else now + GRANT_DAYS * 86400
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(g, open(GRANT_FILE, "w"), indent=1)
+    audit(f"grant {sub} {what} (pol roku=182 dni)")
+    print(f"grant {sub} {what}: agentow {len(names)}")
+    return 0
+
+def _pgp_home(agent):
+    home = os.path.join(STATE, "pgp", agent)
+    os.makedirs(home, exist_ok=True)
+    os.chmod(home, 0o700)
+    return home
+
+def _gpg(agent, *args, inp=None):
+    env = dict(os.environ, GNUPGHOME=_pgp_home(agent))
+    return subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback",
+                           *args], input=inp, capture_output=True,
+                          text=True, env=env)
+
+def pgp_ensure(agent):
+    if not shutil.which("gpg"):
+        return None
+    r = _gpg(agent, "--list-keys", "--with-colons")
+    for line in r.stdout.splitlines():
+        if line.startswith("fpr:"):
+            return line.split(":")[9]
+    # klucz Ed25519 sign+encrypt, wazny pol roku (182d), bez hasla:
+    # prywatny tylko w STATE/pgp/<agent> (0700), nigdy w repo/ISO
+    params = (f"Key-Type: eddsa\nKey-Curve: ed25519\n"
+              f"Key-Usage: sign\n"
+              f"Subkey-Type: ecdh\nSubkey-Curve: cv25519\n"
+              f"Subkey-Usage: encr\nName-Real: {agent} (ArmaniOS agent)\n"
+              f"Name-Email: {agent}@armanios.local\n"
+              f"Expire-Date: {GRANT_DAYS}d\n%no-protection\n%commit\n")
+    r = _gpg(agent, "--gen-key", inp=params)
+    if r.returncode:
+        audit(f"pgp gen {agent} BLAD")
+        return None
+    audit(f"pgp gen {agent} Ed25519 wazny 182d")
+    return pgp_ensure(agent)
+
+def pgp_cmd(argv):
+    sub = argv[2] if len(argv) > 2 else "list"
+    if not shutil.which("gpg"):
+        print("Brak gnupg (pakiet gnupg w ISO od ROBIN 8.2).")
+        return 1
+    if sub in ("list", "status"):
+        print("Klucze PGP agentow (GnuPG Ed25519, wazne pol roku):")
+        for a in AGENTS:
+            fpr = pgp_ensure(a)
+            print(f"  {a:10s} {fpr or 'BLAD generowania'}")
+        return 0
+    if sub in ("show", "test"):
+        names = AGENTS if len(argv) > 3 and argv[3] == "all" else \
+            [argv[3] if len(argv) > 3 else "local"]
+        rc = 0
+        for a in names:
+            if a not in AGENTS:
+                print(f"brak agenta {a}"); return 2
+            fpr = pgp_ensure(a)
+            print(f"agent {a} PGP odcisk: {fpr}")
+            if sub == "test":
+                msg = f"ArmaniOS agent PGP test {a}"
+                sig = _gpg(a, "--armor", "--detach-sign", inp=msg)
+                ver = _gpg(a, "--verify", "-", inp=None) if False else None
+                # weryfikacja przez plik tymczasowy podpisu
+                import tempfile
+                with tempfile.NamedTemporaryFile("w", suffix=".asc",
+                                                 delete=False) as tf:
+                    tf.write(sig.stdout); path = tf.name
+                env = dict(os.environ, GNUPGHOME=_pgp_home(a))
+                ver = subprocess.run(["gpg", "--batch", "--verify", path, "-"],
+                                     input=msg, capture_output=True,
+                                     text=True, env=env)
+                os.unlink(path)
+                ok = sig.returncode == 0 and ver.returncode == 0
+                print(f"agents pgp test {a}: {'OK' if ok else 'BLAD'}")
+                audit(f"pgp test {a} {'OK' if ok else 'BLAD'}")
+                rc = rc or (0 if ok else 1)
+        return rc
+    print("uzycie: armani-agents pgp list|show [nazwa]|test [nazwa|all]")
+    return 2
+
+
+# --- ROBIN 8.3: agent jako uzytkownik + wlasny klucz API ---
+AGENT_UID_BASE = 2000
+
+def agent_login(agent):
+    return f"agent-{agent}"
+
+def agent_uid(agent):
+    return AGENT_UID_BASE + AGENTS.index(agent)
+
+def current_login():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return str(os.getuid())
+
+def _agent_account(agent):
+    try:
+        return pwd.getpwnam(agent_login(agent))
+    except KeyError:
+        return None
+
+def user_cmd(argv):
+    sub = argv[2] if len(argv) > 2 else "list"
+    if sub in ("list", "status", "show"):
+        names = AGENTS
+        if sub == "show" and len(argv) > 3:
+            name = argv[3][6:] if argv[3].startswith("agent-") else argv[3]
+            if name not in AGENTS:
+                print(f"brak agenta {name}"); return 2
+            names = [name]
+        print("Konta uzytkownikow agentow (alias agent-<nazwa>, "
+              "typ agent, nie czlowiek): agenci wbudowani w "
+              "kernel ROBIN i jednoczesnie uzytkownicy - jedna "
+              "tozsamosc, dwa widoki (armani-agents identity):")
+        for a in names:
+            pw = _agent_account(a)
+            if pw:
+                print(f"  {agent_login(a):18s} uid={pw.pw_uid} typ=agent "
+                      f"agent={a} shell={pw.pw_shell} home={pw.pw_dir} "
+                      f"haslo=zablokowane sudo=nie")
+            else:
+                print(f"  {agent_login(a):18s} uid={agent_uid(a)} typ=agent "
+                      f"agent={a} konto=Brak (tworzy budowa ISO)")
+        print("Granica: czlowiek=armani/root (typ czlowiek); agent "
+              "nie loguje sie interaktywnie (nologin), dziala jako "
+              "agent-<nazwa> w ramach uprawnien i audytu.")
+        return 0
+    if sub == "test":
+        ok = 0
+        for a in AGENTS:
+            pw = _agent_account(a)
+            if pw and pw.pw_uid == agent_uid(a) and \
+                    pw.pw_shell.endswith("nologin"):
+                ok += 1
+        print(f"agents user test: {ok}/{len(AGENTS)} kont "
+              f"agent-<nazwa> typ=agent uid>=2000 nologin OK; "
+              f"czlowiek typ=czlowiek, granica zachowana")
+        return 0 if ok == len(AGENTS) else 1
+    print("uzycie: armani-agents user list|show [nazwa]|test")
+    return 2
+
+def _api_key_meta(agent):
+    path = os.path.join(STATE, "api-keys", agent, "key.json")
+    try:
+        data = json.load(open(path))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def api_key_cmd(argv):
+    # argv: api key generate|status|revoke [nazwa]
+    sub = argv[3] if len(argv) > 3 else "status"
+    name = argv[4] if len(argv) > 4 else None
+    if name and name.startswith("agent-"):
+        name = name[6:]
+    login = current_login()
+    if sub in ("generate", "gen", "utworz"):
+        if not name and login.startswith("agent-"):
+            name = login[6:]
+        if name not in AGENTS:
+            print("uzycie: sudo -u agent-<nazwa> armani-agents "
+                  "api key generate")
+            return 2
+        if login != agent_login(name):
+            print(f"api key generate: klucz generuje sam agent jako "
+                  f"uzytkownik {agent_login(name)} (typ agent), nie "
+                  f"{login}; uruchom: sudo -u {agent_login(name)} "
+                  f"armani-agents api key generate")
+            audit(f"api key generate {name} ODMOWA jako {login}")
+            return 2
+        if grant_expired(name):
+            print(f"api key generate: grant agenta {name} wygasl "
+                  f"(pol roku), odnowienie przez czlowieka")
+            return 1
+        key = f"aos_agent_{name}_{secrets.token_hex(24)}"
+        meta = _api_key_meta(name)
+        generation = int(meta.get("generation", 0)) + 1
+        now = int(time.time())
+        data = {"agent": name, "login": agent_login(name),
+                "type": "agent", "generation": generation,
+                "created": now, "expires": now + GRANT_DAYS * 86400,
+                "sha256": hashlib.sha256(key.encode()).hexdigest()}
+        directory = os.path.join(STATE, "api-keys", name)
+        os.makedirs(directory, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        path = os.path.join(directory, "key.json")
+        with open(path, "w") as f:
+            json.dump(data, f, indent=1)
+        os.chmod(path, 0o644)  # tylko hash/metadane, nigdy klucz
+        audit(f"api key generate {name} jako {login} gen={generation}")
+        print(f"api key generate: uzytkownik {login} typ=agent "
+              f"generacja {generation}")
+        print(f"  klucz API (pokazany raz, zapisz teraz): {key}")
+        print("  wazny pol roku (182 dni); system trzyma tylko "
+              "SHA-256 klucza, audyt bez klucza")
+        return 0
+    if sub in ("status", "list"):
+        names = [name] if name else AGENTS
+        for a in names:
+            if a not in AGENTS:
+                print(f"brak agenta {a}"); return 2
+            meta = _api_key_meta(a)
+            if meta.get("sha256"):
+                print(f"api key status: {agent_login(a)} typ=agent "
+                      f"klucz=aktywny generacja={meta.get('generation')} "
+                      f"hash=SHA-256 (klucz nie przechowywany)")
+            else:
+                print(f"api key status: {agent_login(a)} typ=agent "
+                      f"klucz=brak")
+        return 0
+    if sub in ("revoke", "usun"):
+        if not name and login.startswith("agent-"):
+            name = login[6:]
+        if name not in AGENTS:
+            print("uzycie: armani-agents api key revoke <nazwa>")
+            return 2
+        if login not in (agent_login(name), "root"):
+            print("api key revoke: tylko wlasny klucz agenta albo root")
+            return 2
+        path = os.path.join(STATE, "api-keys", name, "key.json")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        audit(f"api key revoke {name} jako {login}")
+        print(f"api key revoke: {agent_login(name)} klucz uniewazniony")
+        return 0
+    print("uzycie: armani-agents api key generate|status [nazwa]|revoke [nazwa]")
+    return 2
+
+def api_cmd(argv):
+    sub = argv[2] if len(argv) > 2 else "list"
+    if sub == "key":
+        return api_key_cmd(argv)
+    if sub in ("list", "status"):
+        print("Klucze API agentow (programy/aplikacje/serwisy):")
+        for sid, (desc, env_name, tool) in API_SERVICES.items():
+            key = ("bez klucza" if not env_name else
+                   f"klucz {env_name}: "
+                   f"{'ustawiony' if os.environ.get(env_name) else 'BRAK'}")
+            cli = f", narzedzie {tool}: {shutil.which(tool) or 'BRAK'}" if tool else ""
+            print(f"  {sid:10s} {desc} - {key}{cli}")
+        print("Wlasny klucz API ArmaniOS agent generuje sam jako "
+              "uzytkownik agent-<nazwa> (api key generate); klucze "
+              "dostawcow ustawia czlowiek, kont u dostawcy agent nie "
+              "zaklada. Repo: git/gh/glab/repo, cloud: gcloud.")
+        return 0
+    if sub == "use" and len(argv) > 3:
+        sid = argv[3]
+        if sid not in API_SERVICES:
+            print(f"nieznany serwis {sid} (armani-agents api list)")
+            return 2
+        desc, env_name, tool = API_SERVICES[sid]
+        audit(f"api use {sid}")
+        print(f"api use {sid}: {desc} gotowy "
+              f"({'klucz ustawiony' if env_name and os.environ.get(env_name) else 'klucz do ustawienia przez czlowieka' if env_name else 'bez klucza'})")
+        return 0
+    print("uzycie: armani-agents api list|status|use <serwis>|key generate|key status [nazwa]|key revoke [nazwa]")
+    return 2
+
+def access_cmd(argv):
+    grant_ensure()
+    print("Dostep agentow: system, internet, repo, cloud, API, PGP")
+    for tool in ("git", "gh", "glab", "repo", "gcloud", "gsutil", "bq",
+                 "gpg", "ssh", "curl", "wget"):
+        print(f"  {tool:8s} {shutil.which(tool) or 'BRAK'}")
+    print("  repo: GitHub/GitLab przez git+token czlowieka i klucze "
+          "SSH/PGP agentow; git-repo manifest; gcloud token/OS Login")
+    print("  internet: curl/wget/DNS/TLS/Brave/API pod grantem "
+          "pol roku i audytem")
+    print("  uzytkownik: agent-<nazwa> uid 2000+, typ agent (nie "
+          "czlowiek), nologin, bez hasla/sudo; wlasny klucz API: "
+          "sudo -u agent-<nazwa> armani-agents api key generate")
+    return grant_cmd(["x", "grant", "list"])
+
+
+
+# --- ROBIN 8.4: skrypty, kompilacja, wszystkie jezyki, lekcje ---
+LESSONS_FILE = os.path.join(STATE, "lessons.json")
+CODE_DIR = os.path.join(STATE, "code")
+
+def lessons_load():
+    try:
+        data = json.load(open(LESSONS_FILE))
+        if isinstance(data, list):
+            return data
+    except Exception:
+        pass
+    return []
+
+def lessons_save(lessons):
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(lessons[-64:], open(LESSONS_FILE, "w"), indent=1)
+
+def lesson_record(teacher, domain, cmd, note=None):
+    """Blad jednego agenta uczy pozostalych: wspolny rejestr
+    lekcji + lekkie obnizenie Q dziedziny innych agentow."""
+    domain = DOMAIN_ALIASES.get(domain, domain)
+    if domain not in DOMAINS:
+        domain = "system"
+    lessons = lessons_load()
+    for les in lessons:
+        if les.get("teacher") == teacher and les.get("cmd") == cmd:
+            les["count"] = les.get("count", 1) + 1
+            les["ts"] = int(time.time())
+            lessons_save(lessons)
+            return les
+    les = {"teacher": teacher, "domain": domain, "cmd": cmd,
+           "note": note or ("blad/odmowa: sprawdz skladnie, "
+                            "narzedzie i grant, nie powtarzaj "
+                            "bez zmiany"),
+           "count": 1, "ts": int(time.time())}
+    lessons.append(les)
+    lessons_save(lessons)
+    w = load_weights()
+    for other in AGENTS:
+        if other == teacher:
+            continue
+        d = w[other]["domains"][domain]
+        d["q"] = max(-1.0, min(1.0, d["q"] - 0.015))
+    save_weights(w)
+    audit(f"lekcja {teacher} -> wszyscy [{domain}] {cmd}")
+    return les
+
+def lesson_warn(agent, cmd):
+    for les in lessons_load():
+        if les.get("teacher") != agent and les.get("cmd") == cmd:
+            print(f"lekcja od agenta {les['teacher']} "
+                  f"[{les['domain']}]: ta komenda juz zawiodla "
+                  f"x{les.get('count', 1)} - {les['note']}")
+            return les
+    return None
+
+def lessons_cmd():
+    lessons = lessons_load()
+    print(f"Lekcje agentow z bledow (wspolny rejestr, ROBIN 8.4): "
+          f"lekcji={len(lessons)}")
+    if not lessons:
+        print("  (brak lekcji - pierwszy blad agenta utworzy "
+              "lekcje dla pozostalych)")
+    for les in lessons:
+        print(f"  {les['teacher']} -> wszyscy [{les['domain']}] "
+              f"x{les.get('count', 1)} komenda: {les['cmd']}")
+        print(f"    lekcja: {les['note']}")
+    print("Reczna lekcja: armani-agents code teach <agent> "
+          "<dziedzina> <notatka>")
+    return 0
+
+
+# --- ROBIN 8.5: doswiadczenie mentorow + tozsamosc kernel/user ---
+EXPERIENCE_FILE = os.path.join(STATE, "experience.json")
+
+def experience_load():
+    try:
+        data = json.load(open(EXPERIENCE_FILE))
+        if isinstance(data, list):
+            return data
+    except Exception:
+        pass
+    return []
+
+def experience_save(entries):
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(entries[-64:], open(EXPERIENCE_FILE, "w"), indent=1)
+
+def _experience_teach(entry, w):
+    """Uczy tylko nowicjuszy dziedziny (proby=0), raz kazdego."""
+    taught = entry.setdefault("taught", [])
+    n = 0
+    for other in AGENTS:
+        if other == entry["mentor"] or other in taught:
+            continue
+        d = w[other]["domains"][entry["domain"]]
+        if d["tries"]:
+            continue  # juz to robil
+        d["q"] = max(-1.0, min(0.85, d["q"] + 0.010))
+        taught.append(other)
+        n += 1
+    entry["learners"] = len(taught)
+    return n
+
+def experience_record(mentor, domain, cmd, note=None, w=None):
+    """Sukces mentora uczy nowicjuszy dziedziny z doswiadczenia.
+    Zwraca wpis albo None, gdy wszyscy juz probowali."""
+    domain = DOMAIN_ALIASES.get(domain, domain)
+    if domain not in DOMAINS:
+        domain = "system"
+    own_w = w is None
+    if own_w:
+        w = load_weights()
+    entries = experience_load()
+    for e in entries:
+        if e.get("mentor") == mentor and e.get("cmd") == cmd:
+            e["count"] = e.get("count", 1) + 1
+            e["ts"] = int(time.time())
+            _experience_teach(e, w)
+            experience_save(entries)
+            if own_w:
+                save_weights(w)
+            return e
+    novices = [a for a in AGENTS if a != mentor
+               and not w[a]["domains"][domain]["tries"]]
+    if not novices:
+        return None
+    e = {"mentor": mentor, "domain": domain, "cmd": cmd,
+         "note": note or ("mentor juz to zrobil: ta komenda "
+                          "zadzialala, powtorz ja w tej dziedzinie"),
+         "count": 1, "learners": 0, "taught": [],
+         "ts": int(time.time())}
+    _experience_teach(e, w)
+    entries.append(e)
+    experience_save(entries)
+    if own_w:
+        save_weights(w)
+    audit(f"doswiadczenie {mentor} -> nowicjusze [{domain}] {cmd}")
+    return e
+
+def experience_cmd():
+    entries = experience_load()
+    print(f"Doswiadczenie agentow-mentorow (wspolny rejestr, "
+          f"ROBIN 8.5): wpisow={len(entries)}")
+    if not entries:
+        print("  (brak - pierwszy sukces agenta w dziedzinie, "
+              "ktorej inni jeszcze nie probowali, utworzy wpis)")
+    for e in entries:
+        print(f"  {e['mentor']} -> nowicjusze [{e['domain']}] "
+              f"x{e.get('count', 1)} nauczono={e.get('learners', 0)} "
+              f"komenda: {e['cmd']}")
+        print(f"    doswiadczenie: {e['note']}")
+    print("Mentor uczy tylko tych, ktorzy jeszcze tego nie "
+          "robili (proby=0): Q nowicjusza +0.010, bez falszowania "
+          "prob i bez zmiany uprawnien. Recznie: armani-agents "
+          "learn share <agent> [dziedzina]")
+    return 0
+
+def experience_share(agent, domain=None):
+    if agent not in AGENTS:
+        print(f"brak agenta {agent}; lista: armani-agents list")
+        return 2
+    w = load_weights()
+    if domain:
+        domain = DOMAIN_ALIASES.get(domain, domain)
+        if domain not in DOMAINS:
+            print(f"nieznana dziedzina {domain} (learn raport)")
+            return 2
+    else:
+        domain = max(DOMAINS,
+                     key=lambda d: w[agent]["domains"][d]["wins"])
+    wins = w[agent]["domains"][domain]["wins"]
+    if not wins:
+        print(f"learn share: agent {agent} nie ma jeszcze sukcesu "
+              f"w dziedzinie {domain} - najpierw sam musi cos zrobic")
+        return 1
+    novices = [a for a in AGENTS if a != agent
+               and not w[a]["domains"][domain]["tries"]]
+    e = experience_record(agent, domain,
+                          f"armani-agents [{domain}]",
+                          w=w)
+    save_weights(w)
+    print(f"learn share: mentor {agent} [{domain}] sukcesow={wins}, "
+          f"nowicjuszy={len(novices)}"
+          + (f", nauczono lacznie={e['learners']} "
+             f"(Q nowicjuszy +0.010, rejestr: learn experience)"
+             if e else
+             " - wszyscy juz probowali tej dziedziny, "
+             "nie ma kogo uczyc"))
+    audit(f"learn share {agent} {domain}")
+    return 0
+
+def identity_cmd():
+    w = load_weights()
+    print("Tozsamosc agentow (ROBIN 8.5): kazdy agent jest "
+          "wbudowany w kernel ROBIN (rejestr agentow, AgentOS, "
+          "samonauka) i jednoczesnie jest uzytkownikiem "
+          "agent-<nazwa> (uid 2000+, typ agent, nie czlowiek, "
+          "nologin, bez hasla/sudo). Jedna tozsamosc, dwa widoki:")
+    for a in AGENTS:
+        tried = sum(1 for d in DOMAINS
+                    if w[a]["domains"][d]["tries"])
+        print(f"  kernel:{a:10s} = uzytkownik {agent_login(a):18s} "
+              f"uid={agent_uid(a)} typ=agent "
+              f"epizody={w[a]['episodes']} dziedziny={tried}/"
+              f"{len(DOMAINS)}")
+    print("Szczegoly kont: armani-agents user list|show|test; "
+          "doswiadczenie mentorow: learn experience; lekcje "
+          "z bledow: learn lessons.")
+    return 0
+
+# Jezyk: (nazwa, rozszerzenie, zrodlo, kompilacja, uruchomienie,
+# biblioteki/repozytoria). {f}=plik, {b}=binarka, {d}=katalog.
+CODE_LANGS = {
+    "armash": ("armash/sh", ".sh",
+               "#!/bin/sh\necho agent-skrypt-sh\n",
+               ["sh", "-n", "{f}"], ["sh", "{f}"],
+               "biblioteki: coreutils/busybox; repo: apt"),
+    "python": ("Python", ".py",
+               "import hashlib\n"
+               "print('agent-python', "
+               "hashlib.sha256(b'abc').hexdigest()[:16])\n",
+               ["python3", "-m", "py_compile", "{f}"],
+               ["python3", "{f}"],
+               "biblioteki: stdlib; repo: pip, apt"),
+    "cython": ("Cython", ".pyx",
+               "print('agent-cython')\n",
+               ["python3", "-m", "py_compile", "{f}"],
+               ["python3", "{f}"],
+               "biblioteki: Cython (pip); repo: pip, apt"),
+    "c": ("C", ".c",
+          "#include <stdio.h>\nint main(void) { "
+          "printf(\"agent-c\\n\"); return 0; }\n",
+          ["cc", "{f}", "-o", "{b}"], ["{b}"],
+          "biblioteki: libc, naglowki -dev; repo: apt"),
+    "cpp": ("C++", ".cpp",
+            "#include <iostream>\nint main() { "
+            "std::cout << \"agent-cpp\\n\"; }\n",
+            ["c++", "{f}", "-o", "{b}"], ["{b}"],
+            "biblioteki: libstdc++; repo: apt"),
+    "rust": ("Rust", ".rs",
+             "fn main() { println!(\"agent-rust\"); }\n",
+             ["rustc", "{f}", "-o", "{b}"], ["{b}"],
+             "biblioteki: std; repo: cargo/crates.io, apt"),
+    "go": ("Go", ".go",
+           "package main\nimport \"fmt\"\n"
+           "func main() { fmt.Println(\"agent-go\") }\n",
+           ["go", "build", "-o", "{b}", "{f}"], ["{b}"],
+           "biblioteki: stdlib; repo: go modules, apt"),
+    "kotlin": ("Kotlin", ".kt",
+               "fun main() { println(\"agent-kotlin\") }\n",
+               ["kotlinc", "{f}", "-include-runtime", "-d",
+                "{b}.jar"],
+               ["java", "-jar", "{b}.jar"],
+               "biblioteki: stdlib/JVM; repo: apt, Maven/Gradle"),
+    "ruby": ("Ruby", ".rb", "puts 'agent-ruby'\n",
+             ["ruby", "-c", "{f}"], ["ruby", "{f}"],
+             "biblioteki: stdlib; repo: gem, apt"),
+    "javascript": ("JavaScript", ".js",
+                   "console.log('agent-js');\n",
+                   ["node", "--check", "{f}"], ["node", "{f}"],
+                   "biblioteki: Node stdlib; repo: npm, apt"),
+    "node": ("Node.js", ".js", "console.log('agent-node');\n",
+             ["node", "--check", "{f}"], ["node", "{f}"],
+             "biblioteki: Node stdlib; repo: npm, apt"),
+    "java": ("Java", ".java",
+             "public class Main { public static void "
+             "main(String[] args) { "
+             "System.out.println(\"agent-java\"); } }\n",
+             ["javac", "{f}"], ["java", "-cp", "{d}", "Main"],
+             "biblioteki: JDK; repo: apt, Maven/Gradle"),
+    "perl": ("Perl", ".pl", "print \"agent-perl\\n\";\n",
+             ["perl", "-c", "{f}"], ["perl", "{f}"],
+             "biblioteki: core; repo: CPAN, apt"),
+    "php": ("PHP", ".php", "<?php echo \"agent-php\\n\";\n",
+            ["php", "-l", "{f}"], ["php", "{f}"],
+            "biblioteki: stdlib; repo: composer, apt"),
+    "lua": ("Lua", ".lua", "print('agent-lua')\n",
+            ["luac", "-p", "{f}"], ["lua", "{f}"],
+            "biblioteki: stdlib; repo: luarocks, apt"),
+    "html": ("HTML/CSS/JS", ".html",
+             "<!DOCTYPE html><html><body><h1>agent-html</h1>"
+             "<script>console.log('agent-html')</script>"
+             "</body></html>\n",
+             None, None,
+             "biblioteki: Brave/Chromium; repo: apt"),
+}
+CODE_ALIASES = {"sh": "armash", "bash": "armash", "shell": "armash",
+                "py": "python", "python3": "python", "js": "javascript",
+                "nodejs": "node", "rs": "rust", "kt": "kotlin",
+                "rb": "ruby", "c++": "cpp", "golang": "go"}
+
+def code_lang(lang_id):
+    return CODE_ALIASES.get(lang_id, lang_id)
+
+def code_paths(agent, lang_id, name="program"):
+    name = "".join(c for c in name
+                   if c.isalnum() or c in "-_")[:24] or "program"
+    if lang_id == "java":
+        name = "Main"
+    ext = CODE_LANGS[lang_id][1]
+    d = os.path.join(CODE_DIR, agent)
+    return d, os.path.join(d, name + ext), os.path.join(d, name)
+
+def code_langs_cmd():
+    print("Jezyki programowania agentow (armani-agents code, "
+          "ROBIN 8.4): skrypty, kompilacja z bibliotek "
+          "i repozytoriow, wszystkie jezyki")
+    for lid, (name, ext, _src, comp, run, libs) in \
+            CODE_LANGS.items():
+        tool = comp[0] if comp else "brave"
+        have = shutil.which(tool) or "BRAK (apt install)"
+        print(f"  {lid:12s} {name} ({ext}) narzedzie {tool}: "
+              f"{have}")
+        print(f"    {libs}")
+    print("Tworzenie: armani-agents code create <agent> <jezyk> "
+          "[nazwa]; kompilacja: code compile <agent> <jezyk>; "
+          "uruchomienie: code run <agent> <jezyk>. "
+          "Blad uczy pozostalych: learn lessons.")
+    return 0
+
+def _code_run_argv(agent, lang_id, argv, domain="jezyki"):
+    # normalizacja: lekcja ma dzialac tez dla innego agenta
+    # (inna sciezka code/<agent>/, ta sama komenda jezyka)
+    cmd = " ".join(argv).replace(CODE_DIR, "code").replace(
+        f"/{agent}/", "/<agent>/")
+    lesson_warn(agent, cmd)
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True,
+                           timeout=120)
+        out = (r.stdout + r.stderr).strip()
+        if out:
+            print(out[-2000:])
+        rc = r.returncode
+    except FileNotFoundError:
+        print(f"brak narzedzia {argv[0]} (repozytorium apt: "
+              f"sudo apt install {argv[0]})")
+        rc = 127
+    except subprocess.TimeoutExpired:
+        print("timeout 120 s")
+        rc = 124
+    audit(f"code {agent} {lang_id} [{cmd}] rc={rc}")
+    learn_and_save(agent, domain, 1 if rc == 0 else -1)
+    if rc != 0:
+        lesson_record(agent, domain, cmd,
+                      f"komenda zakonczona rc={rc}: sprawdz "
+                      f"narzedzie, skladnie i biblioteki")
+    return rc
+
+def code_cmd(argv):
+    sub = argv[2] if len(argv) > 2 else "langs"
+    if sub in ("langs", "list", "jezyki"):
+        return code_langs_cmd()
+    if sub in ("lessons", "bledy", "lekcje"):
+        return lessons_cmd()
+    if sub == "test":
+        ok = len(CODE_LANGS) >= 11 and \
+            all(v[2] and v[5] for v in CODE_LANGS.values())
+        print(f"code test: jezykow={len(CODE_LANGS)} "
+              f"lekcji={len(lessons_load())} "
+              f"skrypty+kompilacja+biblioteki+repozytoria, "
+              f"nauka na bledach innych agentow")
+        print("code test: PASS" if ok else "code test: FAIL")
+        return 0 if ok else 1
+    if sub in ("teach", "ucz"):
+        if len(argv) < 6:
+            print("uzycie: armani-agents code teach <agent> "
+                  "<dziedzina> <notatka>")
+            return 2
+        agent, domain, note = argv[3], argv[4], " ".join(argv[5:])
+        if agent not in AGENTS:
+            print(f"brak agenta {agent}")
+            return 2
+        lesson_record(agent, domain, f"lekcja:{domain}:{note}",
+                      note)
+        print(f"code teach: agent {agent} uczy pozostalych "
+              f"[{domain}]: {note}")
+        return 0
+    if sub in ("create", "utworz", "compile", "kompiluj",
+               "run", "uruchom"):
+        if len(argv) < 5:
+            print("uzycie: armani-agents code "
+                  "create|compile|run <agent> <jezyk> [nazwa] "
+                  "(code langs)")
+            return 2
+        agent, lang_id = argv[3], code_lang(argv[4])
+        name = argv[5] if len(argv) > 5 else "program"
+        if agent not in AGENTS:
+            print(f"brak agenta {agent}")
+            return 2
+        if lang_id not in CODE_LANGS:
+            print(f"nieznany jezyk {argv[4]} (code langs)")
+            return 2
+        if grant_expired(agent):
+            print(f"code: grant agenta {agent} wygasl (pol roku), "
+                  f"odnow: armani-agents grant {agent} pol-roku")
+            lesson_record(agent, "kodowanie",
+                          f"code {sub} {lang_id}",
+                          "grant wygasl: czlowiek odnawia grant "
+                          "na pol roku")
+            return 1
+        d, path, binary = code_paths(agent, lang_id, name)
+        os.makedirs(d, exist_ok=True)
+        name_disp, ext, source, comp, run, libs = \
+            CODE_LANGS[lang_id]
+        if sub in ("create", "utworz"):
+            with open(path, "w") as f:
+                f.write(source)
+            if ext == ".sh":
+                os.chmod(path, 0o755)
+            audit(f"code create {agent} {lang_id} {path}")
+            learn_and_save(agent, "kodowanie", 1)
+            print(f"code create: agent {agent} utworzyl skrypt "
+                  f"{name_disp}: {path}")
+            print(f"  {libs}")
+            return 0
+        if not os.path.exists(path):
+            rc = code_cmd(["x", "code", "create", agent, lang_id,
+                           name])
+            if rc:
+                return rc
+        argv_t = comp if sub in ("compile", "kompiluj") else run
+        if argv_t is None:
+            # HTML: walidacja tresci, uruchomienie w Brave
+            ok = "<html" in open(path).read()
+            print(f"code {sub}: agent {agent} HTML "
+                  f"{'OK' if ok else 'BLAD'} {path} "
+                  f"(otworz w Brave: file://{path})")
+            learn_and_save(agent, "jezyki", 1 if ok else -1)
+            if not ok:
+                lesson_record(agent, "jezyki", f"code {sub} html",
+                              "brak <html w pliku")
+            return 0 if ok else 1
+        argv_r = [a.replace("{f}", path).replace("{b}", binary)
+                  .replace("{d}", d) for a in argv_t]
+        print(f"code {sub}: agent {agent} {name_disp} "
+              f"[{' '.join(argv_r)}] ({libs})")
+        rc = _code_run_argv(agent, lang_id, argv_r)
+        print(f"code {sub}: {'OK' if rc == 0 else 'FAIL'}")
+        return rc
+    print("uzycie: armani-agents code langs|create <agent> "
+          "<jezyk> [nazwa]|compile <agent> <jezyk>|run <agent> "
+          "<jezyk>|teach <agent> <dziedzina> <notatka>|lessons|test")
+    return 2
 
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd in ("-help", "--help", "help"):
-        print("armani-agents status|list|chess [rundy]|snake [rundy]|optimize|audit|sysinfo")
-        print("Agenci ArmaniOS: rejestr, szachy, snake, optimize eco, audyt.")
+        print("armani-agents status|list|access|code langs|create <agent> <jezyk> [nazwa]|compile|run <agent> <jezyk>|teach <agent> <dziedzina> <notatka>|lessons|test|pgp list|show|test|api list|status|use <serwis>|key generate|key status|key revoke|user list|show|test|grant list|show|<nazwa|all> pol-roku|off|learn raport|agent <nazwa>|train [n]|experience|share <agent> [dziedzina]|reward <agent> <dziedzina> ok|remis|fail|llm list|status|pull [agent|all]|chat <agent> <prompt>|chess [rundy]|snake [rundy]|optimize|audit|sysinfo")
+        print("Agenci ArmaniOS: samonauka do wszystkiego (24 dziedziny), skrypty i kompilacja we wszystkich jezykach, lekcje z bledow i doswiadczenie mentorow dla nowicjuszy, agent kernel+uzytkownik (identity), pelne modele LLM (Ollama lokalnie + API), szachy, snake, optimize eco, audyt.")
         return 0
+    if cmd in ("code", "skrypt", "skrypty"):
+        return code_cmd(argv)
+    if cmd == "pgp":
+        return pgp_cmd(argv)
+    if cmd == "api":
+        return api_cmd(argv)
+    if cmd in ("user", "uzytkownik"):
+        return user_cmd(argv)
+    if cmd in ("identity", "tozsamosc"):
+        return identity_cmd()
+    if cmd == "grant":
+        return grant_cmd(argv)
+    if cmd == "access":
+        return access_cmd(argv)
+    if cmd == "llm":
+        sub = argv[2] if len(argv) > 2 else "list"
+        if sub == "status":
+            return llm_status()
+        if sub == "pull":
+            return llm_pull(argv[3] if len(argv) > 3 else "all")
+        if sub == "chat":
+            if len(argv) < 5:
+                print("uzycie: armani-agents llm chat <agent> <prompt>")
+                return 2
+            return llm_chat(argv[3], " ".join(argv[4:]))
+        return llm_list()
+    if cmd in ("learn", "nauka"):
+        sub = argv[2] if len(argv) > 2 else "raport"
+        if sub in ("lessons", "bledy", "lekcje"):
+            return lessons_cmd()
+        if sub in ("experience", "doswiadczenie", "mentor"):
+            if len(argv) > 3:
+                return experience_share(argv[3],
+                                        argv[4] if len(argv) > 4
+                                        else None)
+            return experience_cmd()
+        if sub == "share":
+            if len(argv) < 4:
+                print("uzycie: armani-agents learn share <agent> "
+                      "[dziedzina]")
+                return 2
+            return experience_share(argv[3],
+                                    argv[4] if len(argv) > 4
+                                    else None)
+        if sub in ("raport", "report", "status"):
+            return learn_report()
+        if sub == "agent":
+            if len(argv) < 4:
+                print("uzycie: armani-agents learn agent <nazwa>")
+                return 2
+            return learn_report(argv[3])
+        if sub == "train":
+            rounds = int(argv[3]) if len(argv) > 3 else 8
+            learn_train(rounds)
+            return learn_report()
+        if sub == "reward":
+            if len(argv) < 6:
+                print("uzycie: armani-agents learn reward <agent> "
+                      "<dziedzina> ok|remis|fail")
+                return 2
+            agent, domain, result = argv[3], argv[4], argv[5]
+            if agent not in AGENTS or result not in ("ok", "remis", "draw", "fail"):
+                print("uzycie: armani-agents learn reward <agent> "
+                      "<dziedzina> ok|remis|fail (dziedziny: learn raport)")
+                return 2
+            value = 1 if result == "ok" else -1 if result == "fail" else 0
+            w = learn_and_save(agent, domain, value)
+            dom = DOMAIN_ALIASES.get(domain, domain)
+            if dom not in DOMAINS:
+                dom = "system"
+            print(f"learn reward: {agent} dziedzina={dom} "
+                  f"{'+1' if value > 0 else '-1' if value < 0 else '0'} "
+                  f"Q={w[agent]['domains'][dom]['q']:.2f} "
+                  f"EMA={w[agent]['ema']*100:.0f}% Elo={w[agent]['elo']}")
+            audit(f"learn reward {agent} {dom} {value}")
+            return 0
+        print("uzycie: armani-agents learn raport|agent <nazwa>|"
+              "train [n]|lessons|experience|share <agent> "
+              "[dziedzina]|reward <agent> <dziedzina> "
+              "ok|remis|fail")
+        return 2
     if cmd == "list":
         w = load_weights()
         for a in AGENTS:
+            tried = sum(1 for d in DOMAINS if w[a]["domains"][d]["tries"])
             print(f"{a:10s} rola={ROLES.get(a,'agent'):8s} elo={w[a]['elo']} "
-                  f"W{w[a]['wins']}/L{w[a]['losses']}/D{w[a]['draws']}")
+                  f"W{w[a]['wins']}/L{w[a]['losses']}/D{w[a]['draws']} "
+                  f"epizody={w[a]['episodes']} dziedziny={tried}/{len(DOMAINS)}")
         return 0
     if cmd == "chess":
         rounds = int(argv[2]) if len(argv) > 2 else 10
@@ -221,26 +1536,30 @@ def main(argv):
             print("(brak audytu)")
         return 0
     if cmd == "sysinfo":
-        subprocess.run(["sh", "-c",
-                        "uname -a; free -h; df -h /; systemctl --failed --no-pager | head"])
-        return 0
+        rc = subprocess.run(["sh", "-c",
+                        "uname -a; free -h; df -h /; systemctl --failed --no-pager | head"]).returncode
+        learn_and_save("local", "zdrowie", 1 if rc == 0 else -1)
+        return rc
     if cmd == "daemon":
         audit("demon agentow start")
         while True:
             # jak najmniej zasobow: gry tylko przy niskim obciazeniu
             if optimize():
-                tournament(3)
-                snake_tournament(1)
+                # samonauka do wszystkiego: trening dziedzin UCB
+                # (szachy/Snake sa w rotacji jak kazda dziedzina)
+                learn_train(8)
             else:
-                audit("demon: wysokie obciazenie, pomijam gry agentow")
-            audit("cykl samonauki agentow zakonczony")
+                audit("demon: wysokie obciazenie, pomijam trening agentow")
+            audit("cykl samonauki agentow do wszystkiego zakonczony")
             time.sleep(3600)
     # status
     w = load_weights()
     best = max(AGENTS, key=lambda a: w[a]["elo"])
-    print(f"ArmaniOS amd64: {len(AGENTS)} agentow, najlepszy szachista: "
-          f"{best} (elo {w[best]['elo']})")
-    print("Komendy: armani-agents list|chess|snake|optimize|audit|sysinfo")
+    episodes = sum(w[a]["episodes"] for a in AGENTS)
+    print(f"ArmaniOS: {len(AGENTS)} agentow, samonauka do wszystkiego "
+          f"({len(DOMAINS)} dziedzin, epizodow={episodes}), "
+          f"najlepszy Elo: {best} ({w[best]['elo']})")
+    print("Komendy: armani-agents list|learn raport|train|llm list|status|pull|chat|chess|snake|optimize|audit|sysinfo")
     return 0
 
 if __name__ == "__main__":

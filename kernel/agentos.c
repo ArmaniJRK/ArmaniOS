@@ -1,9 +1,27 @@
-/* AgentOS: system zarzadzany przez agentow, samonauka i szachy.
-   Patrz agentos.h. Algorytmy sa celowo proste i deterministyczne
-   (kernel bez FPU): UCB/epsilon-greedy wybiera zadanie, Q-learning
-   aktualizuje wartosc zadania po nagrodzie, EMA sledzi
-   skutecznosc, a Elo porownuje agentow. Szachy maja osobne wagi
-   TD w chess.c; tu agenci graja ze soba przez szachy auto/turniej.
+/* AgentOS: system zarzadzany przez agentow i samonauka do
+   wszystkiego. Patrz agentos.h. Algorytmy sa celowo proste i
+   deterministyczne (kernel bez FPU): UCB/epsilon-greedy wybiera
+   zadanie, Q-learning aktualizuje wartosc dziedziny po nagrodzie,
+   EMA sledzi skutecznosc, a Elo porownuje agentow.
+   ROBIN 8.1: samonauka obejmuje 24 dziedziny calego systemu, a
+   nie tylko szachy/Snake - kazda komenda agenta (sukces, odmowa
+   uprawnien, nieznana komenda) jest klasyfikowana i uczy profil.
+   Szachy maja dodatkowo osobne wagi TD w chess.c.
+   ROBIN 8.4: agenci tworza skrypty i programy we wszystkich
+   jezykach (agentos code: rejestr jezykow, create przez kod write,
+   compile/run przez komendy jezykow - zawsze agent_api_run, czyli
+   uprawnienia kod/jezyki, SELinux, audyt i samonauka) oraz ucza
+   innych agentow na bledach: kazdy blad/odmowa agenta trafia do
+   wspolnego rejestru lekcji, obniza Q pozostalych agentow w tej
+   dziedzinie i ostrzega przed powtorzeniem tej samej komendy.
+   ROBIN 8.5: agenci pozostaja wbudowani w kernel (rejestr
+   kernel/agents.c + AgentOS) i jednoczesnie sa uzytkownikami
+   agent-<nazwa> - jedna tozsamosc, dwa widoki (agentos identity).
+   Agent, ktory juz cos zrobil (sukces w dziedzinie), uczy z
+   doswiadczenia tych, ktorzy jeszcze tego nie robili (proby=0):
+   wspolny rejestr doswiadczenia, Q nowicjuszy +10 (bez falszowania
+   prob/sukcesow), wskazowka mentora przed pierwsza proba
+   (agentos learn experience|share).
    ROBIN 7.9: agenci probuja ulepszac system przy jak najmniejszych
    zasobach (agentos optimize, tryb eco: batch zapisow nauki na JRK
    zamiast zapisu co tick, maly bufor wyniku) i graja w Snake
@@ -15,6 +33,7 @@
 #include "fs.h"
 #include "security.h"
 #include "snake.h"
+#include "drivers.h"
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -79,8 +98,13 @@ static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-/* ================= cele i kolejka zadan ================= */
-#define NTASKS 8
+/* ================= dziedziny samonauki i kolejka =================
+   24 dziedziny calego systemu (8.1). Pierwszych osiem zachowuje
+   kolejnosc sprzed 8.1, zeby stary zapis nauki (format 1) dalo
+   sie zmigrowac. Kazda dziedzina ma bezpieczna, reprezentatywna
+   komende kolejki (status/lista/test), a klasyfikator ponizej
+   przypisuje do dziedzin takze dowolne inne komendy agentow. */
+#define NTASKS 24
 struct task_def {
     const char *id;
     const char *goal;
@@ -99,8 +123,38 @@ static const struct task_def tasks[NTASKS] = {
       "crosslib list", "odczyt" },
     { "cloud", "Google Cloud CLI", "gcloud info", "odczyt" },
     { "git", "repozytorium git", "git status", "odczyt" },
-    { "szachy", "samonauka szachowa agentow",
+    { "szachy", "szachy agent-agent i wagi TD",
       "szachy nauka", "programy" },
+    { "snake", "Snake agentow", "snake test", "programy" },
+    { "zasoby", "zasoby i ulepszanie eco", "monitor", "odczyt" },
+    { "siec", "siec, DNS, DHCP, NTP i transport",
+      "net status", "odczyt" },
+    { "pliki", "pliki, archiwa i system plikow JRK",
+      "pliki list", "odczyt" },
+    { "dyski", "dyski, partycje, boot i instalacja",
+      "blkid", "odczyt" },
+    { "pakiety", "pakiety getit/apt/pip i programy",
+      "getit list", "odczyt" },
+    { "gui", "pulpit, okna i aplikacje GUI",
+      "gui status", "odczyt" },
+    { "multimedia", "audio, wideo, grafika i kodeki",
+      "codecs list", "odczyt" },
+    { "przegladarka", "Brave i silnik HTML/CSS/JS",
+      "brave engine status", "odczyt" },
+    { "komunikacja", "poczta, czat i zdalny dostep",
+      "protonmail status", "programy" },
+    { "kodowanie", "edytory, kod i kompilacja",
+      "python -c print(6*7)", "kod" },
+    { "dane", "dane, bazy, JSON i kopie zapasowe",
+      "appclass list", "odczyt" },
+    { "urzadzenia", "sprzet, sterowniki i urzadzenia",
+      "hardware", "odczyt" },
+    { "wirtualizacja", "VM, userspace ELF, Wine i sandbox",
+      "vm", "odczyt" },
+    { "llm", "modele LLM agentow (Ollama/API)",
+      "agentos llm", "odczyt" },
+    { "system", "kernel, konta, czas i administracja",
+      "uname -a", "odczyt" },
 };
 static int task_index(const char *id) {
     for (int i = 0; i < NTASKS; i++)
@@ -109,10 +163,160 @@ static int task_index(const char *id) {
     if (streq(id, "security")) return 1;
     if (streq(id, "agents")) return 2;
     if (streq(id, "languages")) return 3;
-    if (streq(id, "libs")) return 4;
+    if (streq(id, "libs") || streq(id, "libraries")) return 4;
     if (streq(id, "gcloud")) return 5;
     if (streq(id, "chess")) return 7;
+    if (streq(id, "resources") || streq(id, "eco")) return 9;
+    if (streq(id, "network") || streq(id, "net")) return 10;
+    if (streq(id, "files")) return 11;
+    if (streq(id, "disks")) return 12;
+    if (streq(id, "packages")) return 13;
+    if (streq(id, "browser") || streq(id, "web")) return 15 + 1;
+    if (streq(id, "mail") || streq(id, "communication")) return 17;
+    if (streq(id, "coding") || streq(id, "code")) return 18;
+    if (streq(id, "data")) return 19;
+    if (streq(id, "devices") || streq(id, "hardware")) return 20;
+    if (streq(id, "virtualization") || streq(id, "vm")) return 21;
+    if (streq(id, "models") || streq(id, "ai")) return 22;
     return -1;
+}
+/* Czy komenda zaczyna sie od prefiksu jako cale slowo/fraza. */
+static int cmd_is(const char *cmd, const char *prefix) {
+    if (!starts(cmd, prefix)) return 0;
+    char c = cmd[slen(prefix)];
+    return c == 0 || c == ' ' || c == '-' || c == '/' || c == '.';
+}
+static int cmd_any(const char *cmd, const char *const *prefixes) {
+    for (int i = 0; prefixes[i]; i++)
+        if (cmd_is(cmd, prefixes[i])) return 1;
+    return 0;
+}
+/* Klasyfikator samonauki do wszystkiego: dowolna komenda agenta
+   trafia do jednej z 24 dziedzin; nieznane do dziedziny system,
+   wiec zadne dzialanie agenta nie wypada z nauki. */
+static int classify_command(const char *cmd) {
+    while (*cmd == ' ') cmd++;
+    if (starts(cmd, "sudo ")) cmd += 5;
+    static const char *const chess[] = { "szachy", "chess", 0 };
+    static const char *const snake[] = { "snake", 0 };
+    static const char *const llm[] = {
+        "agentos llm", "agentctl llm", "agentos modele",
+        "agents ask", "agents provider", "agents providers",
+        "agents endpoint", "agents apikey", "llm", "ollama",
+        "gemini", "grok", "claude", "chatgpt", "openai", 0 };
+    static const char *const cloud[] = {
+        "gcloud", "gsutil", "bq", "cloud", 0 };
+    static const char *const git[] = { "git", "repo", "git-repo", 0 };
+    static const char *const security[] = {
+        "security", "selinux", "sestatus", "getenforce",
+        "setenforce", "chcon", "restorecon", "getsebool",
+        "setsebool", "semanage", "ausearch", "matchpathcon",
+        "firewall", "crypto", "sshd", "ssh", "lockdown",
+        "passwd", "virustotal", 0 };
+    static const char *const agents[] = {
+        "agents", "agentos", "agentctl", "agentlib", "agent", 0 };
+    static const char *const languages[] = {
+        "languages", "jezyki", "rustc", "cargo", "kotlin",
+        "ruby", "node", "nodejs", "java", "javascript", "js",
+        "html", "cython", "c2py", 0 };
+    static const char *const libs[] = {
+        "crosslib", "xlib", "libs", "lib", "biblioteki", 0 };
+    static const char *const resources[] = {
+        "monitor", "top", "taskmgr", "optimize", "ulepsz", "eco",
+        "zasoby", "ps", "free", "df", 0 };
+    static const char *const network[] = {
+        "net", "ip", "ifconfig", "iwconfig", "nmcli", "ping",
+        "dns", "dhcp", "ntp", "route", "ss", "netstat", "wifi",
+        "ethernet", "tor", "tordaemon", "tornet", "curl", "wget",
+        "http", "https", "macchanger", 0 };
+    static const char *const files[] = {
+        "ls", "cat", "tree", "pwd", "pliki", "files", "fs",
+        "mount", "cp", "mv", "rm", "mkdir", "touch", "zip",
+        "unzip", "tar", "archiwa", "mc", "midnight", "find",
+        "grep", "chmod", "chown", 0 };
+    static const char *const disks[] = {
+        "dyski", "disk", "disks", "blkid", "gparted", "rufus",
+        "installer", "instaluj", "hood", "boot", "partition",
+        "partycje", "testdisk", "fdisk", "mkfs", 0 };
+    static const char *const packages[] = {
+        "getit", "apt", "aptitude", "pip", "python-pip",
+        "pakiety", "programy", "sklep", "store", "appclass",
+        "klasyfikacja", "update", 0 };
+    static const char *const gui[] = {
+        "gui", "desktop", "window", "taskbar", "menu", "start",
+        "logo", "theme", "pulpit", "okna", 0 };
+    static const char *const media[] = {
+        "vlc", "gom", "gom-audio", "gomaudio", "codecs", "kodeki",
+        "gimp", "media", "audio", "video", "music", "muzyka",
+        "photo", "zdjecia", "image", "dzwiek", 0 };
+    static const char *const browser[] = {
+        "brave", "browser", "silnik", "web", 0 };
+    static const char *const comm[] = {
+        "protonmail", "proton", "mail", "poczta", "komunikator",
+        "message", "wiadomosci", "chat", "remmina", "putty",
+        "signal", "telegram", "whatsapp", 0 };
+    static const char *const coding[] = {
+        "python", "python3", "editor", "atom", "nano", "msedit",
+        "micro", "code", "kod", "gcc", "clang", "make",
+        "compiler", "kompilator", 0 };
+    static const char *const data[] = {
+        "sqlite", "database", "baza", "dane", "data", "json",
+        "csv", "backup", "kopia", "sha256sum", "md5sum", 0 };
+    static const char *const devices[] = {
+        "hardware", "sprzet", "devmgr", "lspci", "lsusb",
+        "lscpu", "lsmod", "drivers", "sterowniki", "usb",
+        "bluetooth", "printer", "drukarka", "urzadzenia",
+        "amd-info", "amd64", "platform", "platforms", 0 };
+    static const char *const virt[] = {
+        "vm", "sandbox", "usermode", "elf", "qemu", "docker",
+        "container", "kontener", "wine", 0 };
+    static const char *const health[] = {
+        "info", "uptime", "date", "clock", "health", "zdrowie",
+        "dmesg", 0 };
+    if (cmd_any(cmd, chess)) return 7;
+    if (cmd_any(cmd, snake)) return 8;
+    if (cmd_any(cmd, llm)) return 22;
+    if (cmd_any(cmd, cloud)) return 5;
+    if (cmd_any(cmd, git)) return 6;
+    if (cmd_any(cmd, security)) return 1;
+    if (cmd_any(cmd, agents)) return 2;
+    if (cmd_any(cmd, languages)) return 3;
+    if (cmd_any(cmd, libs)) return 4;
+    if (cmd_any(cmd, resources)) return 9;
+    if (cmd_any(cmd, network)) return 10;
+    if (cmd_any(cmd, files)) return 11;
+    if (cmd_any(cmd, disks)) return 12;
+    if (cmd_any(cmd, packages)) return 13;
+    if (cmd_any(cmd, gui)) return 14;
+    if (cmd_any(cmd, media)) return 15;
+    if (cmd_any(cmd, browser)) return 16;
+    if (cmd_any(cmd, comm)) return 17;
+    if (cmd_any(cmd, coding)) return 18;
+    if (cmd_any(cmd, data)) return 19;
+    if (cmd_any(cmd, devices)) return 20;
+    if (cmd_any(cmd, virt)) return 21;
+    if (cmd_any(cmd, health)) return 0;
+    return 23;                  /* system: wszystko pozostale */
+}
+/* Komendy sterujace nauka/kolejka nie ucza same siebie: ucza
+   zadania wykonywane w ich srodku (bez podwojnego liczenia). */
+static int learn_control_command(const char *cmd) {
+    while (*cmd == ' ') cmd++;
+    if (starts(cmd, "sudo ")) cmd += 5;
+    static const char *const control[] = {
+        "agentos learn", "agentctl learn", "agentos nauka",
+        "agentctl nauka", "agentos tick", "agentctl tick",
+        "agentos run", "agentctl run", "agentos optimize",
+        "agentctl optimize", "agentos ulepsz", "agentos eco",
+        "agentos zasoby", "agentos snake", "agentctl snake",
+        "agentos chess", "agentctl chess", "agentos szachy",
+        "agentos mode", "agentctl mode", "agentos test",
+        "agentos code", "agentctl code", "agentos skrypt",
+        "agentctl skrypt",
+        "szachy auto", "szachy turniej", "chess auto",
+        "chess turniej",
+        "agentctl test", 0 };
+    return cmd_any(cmd, control);
 }
 
 /* ================= profile samonauki agentow ================= */
@@ -141,6 +345,7 @@ static int save_deferred;       /* batch zapisow JRK w eco */
 static int saves_avoided;       /* ile zapisow oszczedzil batch */
 static int optimize_rounds;
 static int snake_tournaments;
+static int learn_pending;       /* obserwacje czekajace na zapis JRK */
 
 static const char *mode_name(void) {
     return mode_agent_managed == 2 ? "agent-managed" :
@@ -197,14 +402,22 @@ static int enabled_count(void) {
 }
 
 /* Zapis/odczyt nauki na JRK. Format tekstowy, bez sekretow:
+   format 2 tasks 24
    mode tick
    agent episodes successes failures ema elo last_task last_reward
-         q0 tries0 wins0 ... q7 tries7 wins7 */
+         q0 tries0 wins0 ... q23 tries23 wins23
+   Format 1 (sprzed 8.1, bez linii format, 8 dziedzin) jest
+   migrowany przy odczycie: pierwsze osiem dziedzin zachowuje
+   wartosci, nowe startuja z wartosci poczatkowych profilu. */
 static int learn_save_now(void) {
     if (!fs_jrk_mounted()) return 0;
-    static char buf[4096];
+    static char buf[16384];
     buf[0] = 0;
-    scat(buf, "# ArmaniOS AgentOS: samonauka agentow\n", sizeof(buf));
+    scat(buf, "# ArmaniOS AgentOS: samonauka agentow do wszystkiego\n",
+         sizeof(buf));
+    scat(buf, "format 2 tasks ", sizeof(buf));
+    numcat(buf, NTASKS, sizeof(buf));
+    scat(buf, "\n", sizeof(buf));
     scat(buf, "mode ", sizeof(buf));
     numcat(buf, mode_agent_managed, sizeof(buf));
     scat(buf, " ", sizeof(buf));
@@ -237,6 +450,7 @@ static int learn_save_now(void) {
    (mniej zapisow JRK/flash). Poza seria zapis jak dotad. */
 static int learn_save(void) {
     if (eco_mode && save_deferred > 0) { saves_avoided++; return 1; }
+    learn_pending = 0;
     return learn_save_now();
 }
 static int read_int(const char **sp, int *out) {
@@ -254,38 +468,63 @@ static void learn_maybe_load(void) {
     if (learn_loaded) return;
     learn_loaded = 1;
     if (learn_dirty_ram) return;   /* nie nadpisuj nauki z RAM */
-    static char buf[4096];
+    static char buf[16384];
     int n = fs_jrk_read("/mnt/jrk/agentos-nauka.txt", buf, sizeof(buf));
     if (n <= 0) return;
+    int file_tasks = 8;            /* format 1: osiem dziedzin */
     const char *s = buf;
     while (*s) {
-        while (*s == '\n' || *s == ' ' || *s == '\r') s++;
-        if (!*s) break;
-        if (*s == '#') { while (*s && *s != '\n') s++; continue; }
+        /* jedna linia = jeden rekord (migracja formatu 1) */
+        char line[1024];
+        int li = 0;
+        while (*s && *s != '\n' && li < (int)sizeof(line) - 1)
+            line[li++] = *s++;
+        line[li] = 0;
+        if (*s == '\n') s++;
+        const char *q = line;
+        while (*q == ' ' || *q == '\r') q++;
+        if (!*q || *q == '#') continue;
         char name[24];
-        s = next_word(s, name, sizeof(name));
+        q = next_word(q, name, sizeof(name));
+        if (streq(name, "format")) {
+            int version = 1, tasks_n = 8;
+            char word[16];
+            if (read_int(&q, &version)) {
+                q = next_word(q, word, sizeof(word));
+                if (streq(word, "tasks") && read_int(&q, &tasks_n))
+                    file_tasks = clampi(tasks_n, 1, 64);
+            }
+            continue;
+        }
         if (streq(name, "mode")) {
             int m = 2, t = 0;
-            if (read_int(&s, &m) && read_int(&s, &t)) {
+            if (read_int(&q, &m) && read_int(&q, &t)) {
                 mode_agent_managed = clampi(m, 0, 2);
                 tick_count = t < 0 ? 0 : t;
             }
             continue;
         }
         struct learn_profile *p = profile_for(name);
-        if (!p) break;
-        int vals[7 + NTASKS * 3], ok = 1;
-        for (int i = 0; i < 7 + NTASKS * 3; i++)
-            if (!read_int(&s, &vals[i])) { ok = 0; break; }
-        if (!ok) break;
+        if (!p) continue;
+        int vals[7], ok = 1;
+        for (int i = 0; i < 7; i++)
+            if (!read_int(&q, &vals[i])) { ok = 0; break; }
+        if (!ok) continue;
         p->episodes = vals[0]; p->successes = vals[1];
         p->failures = vals[2]; p->ema1000 = clampi(vals[3], 0, 1000);
         p->elo = clampi(vals[4], 400, 2800);
-        p->last_task = vals[5]; p->last_reward = vals[6];
-        for (int t = 0; t < NTASKS; t++) {
-            p->q1000[t] = clampi(vals[7 + t * 3], -1000, 1000);
-            p->tries[t] = vals[8 + t * 3];
-            p->wins[t] = vals[9 + t * 3];
+        p->last_task = vals[5] >= 0 && vals[5] < NTASKS ? vals[5] : -1;
+        p->last_reward = clampi(vals[6], -1, 1);
+        for (int t = 0; t < file_tasks; t++) {
+            int qv = 0, tries = 0, wins = 0;
+            if (!read_int(&q, &qv) || !read_int(&q, &tries) ||
+                !read_int(&q, &wins))
+                break;
+            if (t < NTASKS) {
+                p->q1000[t] = clampi(qv, -1000, 1000);
+                p->tries[t] = tries < 0 ? 0 : tries;
+                p->wins[t] = wins < 0 ? 0 : wins;
+            }
         }
     }
 }
@@ -317,32 +556,418 @@ static int best_task(struct learn_profile *p) {
     return best;
 }
 /* Q-learning/TD: Q += alpha * (nagroda - Q), alpha maleje
-   z liczba prob; EMA i Elo aktualizowane rownolegle. */
-static void learn_reward(struct learn_profile *p, int task, int ok) {
-    int reward = ok ? 1000 : -650;
+   z liczba prob; EMA i Elo aktualizowane rownolegle.
+   result: +1 sukces, 0 remis/czesciowy, -1 blad/odmowa. */
+static void learn_reward_value(struct learn_profile *p, int task,
+                               int result) {
+    if (task < 0 || task >= NTASKS) task = 23;
+    result = clampi(result, -1, 1);
+    int reward = result > 0 ? 1000 : result < 0 ? -650 : 0;
     int alpha_den = 3 + p->tries[task] / 4;
     if (alpha_den > 12) alpha_den = 12;
     p->q1000[task] += (reward - p->q1000[task]) / alpha_den;
     p->q1000[task] = clampi(p->q1000[task], -1000, 1000);
     p->tries[task]++;
-    if (ok) p->wins[task]++;
+    if (result > 0) p->wins[task]++;
     p->episodes++;
-    if (ok) p->successes++; else p->failures++;
-    p->ema1000 += ((ok ? 1000 : 0) - p->ema1000) / 5;
+    if (result > 0) p->successes++;
+    else if (result < 0) p->failures++;
+    int ema_target = result > 0 ? 1000 : result < 0 ? 0 : 500;
+    p->ema1000 += (ema_target - p->ema1000) / 5;
     p->ema1000 = clampi(p->ema1000, 0, 1000);
-    p->elo += ok ? (p->ema1000 > 800 ? 4 : 9)
-                 : (p->ema1000 < 250 ? -4 : -9);
+    p->elo += result > 0 ? (p->ema1000 > 800 ? 4 : 9)
+              : result < 0 ? (p->ema1000 < 250 ? -4 : -9) : 0;
     p->elo = clampi(p->elo, 400, 2800);
     p->last_task = task;
-    p->last_reward = ok ? 1 : -1;
+    p->last_reward = result;
     learn_dirty_ram = 1;
+}
+static void learn_reward(struct learn_profile *p, int task, int ok) {
+    learn_reward_value(p, task, ok ? 1 : -1);
+}
+static int domains_tried(const struct learn_profile *p) {
+    int n = 0;
+    for (int i = 0; i < NTASKS; i++)
+        if (p->tries[i]) n++;
+    return n;
+}
+
+/* ================= lekcje z bledow (8.4) =================
+   Jesli jeden agent napotka problem albo zrobi blad, uczy
+   pozostalych: blad/odmowa/nieznana komenda trafia do wspolnego
+   rejestru lekcji (nauczyciel, dziedzina, komenda, notatka),
+   Q pozostalych agentow w tej dziedzinie lekko spada (ucza sie
+   bez popelniania bledu), a przed powtorzeniem tej samej
+   komendy inny agent dostaje ostrzezenie z lekcja. Rejestr jest
+   w RAM (stale bufory, ring 32), lekcje reczne: agentos code
+   teach <agent> <dziedzina> <notatka>. */
+#define MAX_LESSONS 32
+struct lesson {
+    int used;
+    char teacher[24];
+    int task;
+    char cmd[72];
+    char note[96];
+    int count;
+};
+static struct lesson lessons[MAX_LESSONS];
+static int lesson_cursor;
+static int lessons_total;
+static struct lesson *lesson_find(const char *teacher,
+                                  const char *cmd) {
+    for (int i = 0; i < MAX_LESSONS; i++)
+        if (lessons[i].used && streq(lessons[i].teacher, teacher) &&
+            streq(lessons[i].cmd, cmd))
+            return &lessons[i];
+    return 0;
+}
+static void lesson_teach_others(const char *teacher, int task) {
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        struct learn_profile *p = &profiles[i];
+        if (!p->used || streq(p->name, teacher)) continue;
+        p->q1000[task] = clampi(p->q1000[task] - 15, -1000, 1000);
+    }
+    learn_dirty_ram = 1;
+}
+static void lesson_record(const char *teacher, int task,
+                          const char *cmd, const char *note) {
+    if (!teacher || !teacher[0] || !cmd || !cmd[0]) return;
+    if (task < 0 || task >= NTASKS) task = 23;
+    char key[72];
+    scpy(key, cmd, sizeof(key));
+    struct lesson *l = lesson_find(teacher, key);
+    if (l) { l->count++; lessons_total++; return; }
+    l = &lessons[lesson_cursor];
+    lesson_cursor = (lesson_cursor + 1) % MAX_LESSONS;
+    l->used = 1;
+    scpy(l->teacher, teacher, sizeof(l->teacher));
+    l->task = task;
+    scpy(l->cmd, key, sizeof(l->cmd));
+    scpy(l->note, note && note[0] ? note :
+         "blad/odmowa: sprawdz skladnie, uprawnienia i grant, "
+         "nie powtarzaj bez zmiany", sizeof(l->note));
+    l->count = 1;
+    lessons_total++;
+    lesson_teach_others(teacher, task);
+}
+static int lessons_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_LESSONS; i++)
+        if (lessons[i].used) n++;
+    return n;
+}
+static void print_lessons(void) {
+    learn_maybe_load();
+    kputs("Lekcje agentow z bledow (wspolny rejestr, ROBIN 8.4): "
+          "lekcji=");
+    putnum(lessons_count());
+    kputs(", zdarzen="); putnum(lessons_total); kputs("\n");
+    if (!lessons_count())
+        kputs("  (brak lekcji - pierwszy blad agenta utworzy "
+              "lekcje dla pozostalych)\n");
+    for (int i = 0; i < MAX_LESSONS; i++) {
+        struct lesson *l = &lessons[i];
+        if (!l->used) continue;
+        kputs("  "); kputs(l->teacher);
+        kputs(" -> wszyscy ["); kputs(tasks[l->task].id);
+        kputs("] x"); putnum(l->count);
+        kputs(" komenda: "); kputs(l->cmd);
+        kputs("\n    lekcja: "); kputs(l->note); kputs("\n");
+    }
+    kputs("Reczna lekcja: agentos code teach <agent> <dziedzina> "
+          "<notatka>; blad agenta uczy innych automatycznie "
+          "(Q dziedziny pozostalych -15, ostrzezenie przed "
+          "powtorka komendy).\n");
+}
+/* Ostrzezenie przed powtorzeniem komendy, ktora juz raz
+   zawiodla innego agenta (wola agents.c przed wykonaniem). */
+void agentos_lesson_warn(const char *agent, const char *cmd) {
+    if (!agent || !cmd) return;
+    char key[72];
+    scpy(key, cmd, sizeof(key));
+    for (int i = 0; i < MAX_LESSONS; i++) {
+        struct lesson *l = &lessons[i];
+        if (l->used && !streq(l->teacher, agent) &&
+            streq(l->cmd, key)) {
+            kputs("lekcja od agenta "); kputs(l->teacher);
+            kputs(" ["); kputs(tasks[l->task].id);
+            kputs("]: ta komenda juz zawiodla x");
+            putnum(l->count);
+            kputs(" - "); kputs(l->note); kputs("\n");
+            return;
+        }
+    }
+}
+
+
+/* ================= doswiadczenie mentorow (8.5) =================
+   Agent, ktory juz cos zrobil (sukces w dziedzinie), uczy
+   innych agentow z doswiadczenia - tych, ktorzy jeszcze tego
+   nie robili (proby=0 w dziedzinie). Wspolny rejestr
+   doswiadczenia (mentor, dziedzina, komenda, notatka, licznik,
+   ilu nauczono); nowicjusz dostaje Q dziedziny +10 (lekki
+   start, bez falszowania prob/sukcesow i bez uprawnien), a
+   przed pierwsza proba tej samej komendy wskazowke mentora.
+   Reczne dzielenie: agentos learn share <agent> [dziedzina]. */
+#define MAX_EXPERIENCE 32
+struct experience {
+    int used;
+    char mentor[24];
+    int task;
+    char cmd[72];
+    char note[96];
+    int count;
+    int learners;
+    unsigned taught_mask;      /* bit = indeks profilu nauczonego */
+};
+static struct experience experiences[MAX_EXPERIENCE];
+static int experience_cursor;
+static int experience_total;
+static int experience_novices(const char *mentor, int task) {
+    int n = 0;
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        struct learn_profile *p = &profiles[i];
+        if (p->used && !streq(p->name, mentor) && !p->tries[task])
+            n++;
+    }
+    return n;
+}
+static struct experience *experience_find(const char *mentor,
+                                          const char *cmd) {
+    for (int i = 0; i < MAX_EXPERIENCE; i++)
+        if (experiences[i].used &&
+            streq(experiences[i].mentor, mentor) &&
+            streq(experiences[i].cmd, cmd))
+            return &experiences[i];
+    return 0;
+}
+static int experience_teach_novices(struct experience *e) {
+    int taught = 0;
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        struct learn_profile *p = &profiles[i];
+        if (!p->used || streq(p->name, e->mentor)) continue;
+        if (p->tries[e->task]) continue;   /* juz to robil */
+        if (e->taught_mask & (1u << i)) continue;
+        e->taught_mask |= (1u << i);
+        p->q1000[e->task] = clampi(p->q1000[e->task] + 10,
+                                   -1000, 850);
+        e->learners++;
+        taught++;
+    }
+    if (taught) learn_dirty_ram = 1;
+    return taught;
+}
+static struct experience *experience_record(const char *mentor,
+                                            int task,
+                                            const char *cmd,
+                                            const char *note) {
+    if (!mentor || !mentor[0] || !cmd || !cmd[0]) return 0;
+    if (task < 0 || task >= NTASKS) task = 23;
+    char key[72];
+    scpy(key, cmd, sizeof(key));
+    struct experience *e = experience_find(mentor, key);
+    if (e) {
+        e->count++;
+        experience_total++;
+        experience_teach_novices(e);
+        return e;
+    }
+    if (!experience_novices(mentor, task)) return 0;
+    e = &experiences[experience_cursor];
+    experience_cursor = (experience_cursor + 1) % MAX_EXPERIENCE;
+    e->used = 1;
+    scpy(e->mentor, mentor, sizeof(e->mentor));
+    e->task = task;
+    scpy(e->cmd, key, sizeof(e->cmd));
+    scpy(e->note, note && note[0] ? note :
+         "mentor juz to zrobil: ta komenda zadzialala, "
+         "powtorz ja w tej dziedzinie", sizeof(e->note));
+    e->count = 1;
+    e->learners = 0;
+    e->taught_mask = 0;
+    experience_total++;
+    experience_teach_novices(e);
+    return e;
+}
+static int experience_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_EXPERIENCE; i++)
+        if (experiences[i].used) n++;
+    return n;
+}
+static void print_experience(void) {
+    learn_maybe_load();
+    kputs("Doswiadczenie agentow-mentorow (wspolny rejestr, "
+          "ROBIN 8.5): wpisow=");
+    putnum(experience_count());
+    kputs(", zdarzen="); putnum(experience_total); kputs("\n");
+    if (!experience_count())
+        kputs("  (brak - pierwszy sukces agenta w dziedzinie, "
+              "ktorej inni jeszcze nie probowali, utworzy wpis)\n");
+    for (int i = 0; i < MAX_EXPERIENCE; i++) {
+        struct experience *e = &experiences[i];
+        if (!e->used) continue;
+        kputs("  "); kputs(e->mentor);
+        kputs(" -> nowicjusze ["); kputs(tasks[e->task].id);
+        kputs("] x"); putnum(e->count);
+        kputs(" nauczono="); putnum(e->learners);
+        kputs(" komenda: "); kputs(e->cmd);
+        kputs("\n    doswiadczenie: "); kputs(e->note);
+        kputs("\n");
+    }
+    kputs("Agent uczy z doswiadczenia tylko tych, ktorzy jeszcze "
+          "tego nie robili (proby=0): Q dziedziny nowicjusza +10, "
+          "bez falszowania prob i bez zmiany uprawnien. Recznie: "
+          "agentos learn share <agent> [dziedzina].\n");
+}
+/* Wskazowka mentora przed pierwsza proba komendy, ktora inny
+   agent juz wykonal z sukcesem (wola agents.c). */
+void agentos_experience_hint(const char *agent, const char *cmd) {
+    if (!agent || !cmd) return;
+    struct learn_profile *me = 0;
+    for (int i = 0; i < MAX_PROFILES; i++)
+        if (profiles[i].used && streq(profiles[i].name, agent))
+            me = &profiles[i];
+    char key[72];
+    scpy(key, cmd, sizeof(key));
+    for (int i = 0; i < MAX_EXPERIENCE; i++) {
+        struct experience *e = &experiences[i];
+        if (e->used && !streq(e->mentor, agent) &&
+            streq(e->cmd, key) &&
+            (!me || !me->tries[e->task])) {
+            kputs("doswiadczenie mentora "); kputs(e->mentor);
+            kputs(" ["); kputs(tasks[e->task].id);
+            kputs("]: ta komenda juz zadzialala x");
+            putnum(e->count);
+            kputs(" - "); kputs(e->note); kputs("\n");
+            return;
+        }
+    }
+}
+/* Reczne dzielenie sie doswiadczeniem: mentor musi miec sukces
+   w dziedzinie (bez dziedziny: jego najlepsza z sukcesami). */
+static void experience_share(const char *name, const char *domain) {
+    learn_maybe_load();
+    struct learn_profile *p = profile_for(name);
+    int enabled = 0, can = 0;
+    if (!p || !agents_chess_info(name, &enabled, &can)) {
+        kputs("agentos learn share: brak agenta '"); kputs(name);
+        kputs("' (agentos learn raport)\n");
+        return;
+    }
+    const char *current = agent_api_current();
+    if (current[0] && !streq(current, name)) {
+        kputs("agentos learn share: agent dzieli sie tylko "
+              "wlasnym doswiadczeniem\n");
+        return;
+    }
+    int task = domain && domain[0] ? task_index(domain) : -1;
+    if (domain && domain[0] && task < 0) {
+        kputs("agentos learn share: nieznana dziedzina '");
+        kputs(domain); kputs("' (agentos goals)\n");
+        return;
+    }
+    if (task < 0) {
+        int best_wins = 0;
+        for (int i = 0; i < NTASKS; i++)
+            if (p->wins[i] > best_wins) {
+                best_wins = p->wins[i];
+                task = i;
+            }
+    }
+    if (task < 0 || !p->wins[task]) {
+        kputs("agentos learn share: agent "); kputs(name);
+        kputs(" nie ma jeszcze sukcesu");
+        if (task >= 0) { kputs(" w dziedzinie ");
+                         kputs(tasks[task].id); }
+        kputs(" - najpierw sam musi cos zrobic\n");
+        return;
+    }
+    int novices = experience_novices(name, task);
+    struct experience *e = experience_record(name, task,
+                                             tasks[task].cmd, 0);
+    kputs("agentos learn share: mentor "); kputs(name);
+    kputs(" ["); kputs(tasks[task].id); kputs("] sukcesow=");
+    putnum(p->wins[task]);
+    kputs(", nowicjuszy="); putnum(novices);
+    if (e) {
+        kputs(", nauczono lacznie="); putnum(e->learners);
+        kputs(" (Q nowicjuszy +10, rejestr: agentos learn "
+              "experience)\n");
+    } else {
+        kputs(" - wszyscy juz probowali tej dziedziny, "
+              "nie ma kogo uczyc\n");
+    }
+    agents_chess_audit(name, "agentos learn share");
+}
+/* Podwojna tozsamosc (8.5): agent wbudowany w kernel i
+   jednoczesnie uzytkownik agent-<nazwa>. */
+static void print_identity(void) {
+    learn_maybe_load();
+    kputs("Tozsamosc agentow (ROBIN 8.5): kazdy agent jest "
+          "wbudowany w kernel ROBIN (rejestr kernel/agents.c, "
+          "AgentOS, samonauka w kernelu) i jednoczesnie jest "
+          "uzytkownikiem agent-<nazwa> (uid 2000+, typ agent, "
+          "nie czlowiek, bez hasla/sudo/logowania). Jedna "
+          "tozsamosc, dwa widoki - nie dwie osoby:\n");
+    for (int i = 0; i < MAX_PROFILES; i++) {
+        struct learn_profile *p = &profiles[i];
+        if (!p->used) continue;
+        kputs("  kernel:"); kputs(p->name);
+        kputs(" = uzytkownik agent-"); kputs(p->name);
+        kputs(" typ=agent epizody="); putnum(p->episodes);
+        kputs(" dziedziny="); putnum(domains_tried(p));
+        kputs("/"); putnum(NTASKS); kputs("\n");
+    }
+    kputs("Szczegoly kont: agents user list|show|test; "
+          "doswiadczenie mentorow: agentos learn experience; "
+          "lekcje z bledow: agentos learn lessons.\n");
+}
+
+/* Obserwacja dzialania agenta spoza kolejki AgentOS (8.1):
+   kazda komenda agenta uczy jego profil we wlasciwej dziedzinie.
+   Zapis JRK jest batchowany eco: co 16 obserwacji albo przy
+   raporcie/koncu serii, nie po kazdej komendzie. */
+static void learn_observe_task(const char *agent, int task,
+                               int result) {
+    if (!agent || !agent[0]) return;
+    learn_maybe_load();
+    struct learn_profile *p = profile_for(agent);
+    if (!p) return;
+    learn_reward_value(p, task, result);
+    learn_pending++;
+    if (eco_mode && save_deferred > 0) return;
+    if (learn_pending >= 16) {
+        learn_pending = 0;
+        learn_save_now();
+    }
+}
+void agentos_learn_observe_domain(const char *agent,
+                                  const char *domain, int result) {
+    int task = domain ? task_index(domain) : -1;
+    if (task < 0) task = 23;
+    learn_observe_task(agent, task, result);
+    /* 8.5: sukces uczy nowicjuszy z doswiadczenia mentora. */
+    if (result > 0)
+        experience_record(agent, task, tasks[task].cmd, 0);
+}
+void agentos_learn_observe(const char *agent, const char *cmd,
+                           int result) {
+    if (!cmd || learn_control_command(cmd)) return;
+    int task = classify_command(cmd);
+    learn_observe_task(agent, task, result);
+    /* 8.4: blad jednego agenta uczy pozostalych (lekcja). */
+    if (result < 0) lesson_record(agent, task, cmd, 0);
+    /* 8.5: sukces uczy z doswiadczenia tych, ktorzy jeszcze
+       tego nie robili (nowicjusze dziedziny). */
+    if (result > 0) experience_record(agent, task, cmd, 0);
 }
 
 /* ================= status / polityka / plan ================= */
 static void print_status(void) {
     learn_maybe_load();
     kputs("AgentOS: system ukierunkowany na zarzadzanie przez "
-          "agentow (ROBIN 7.9)\n");
+          "agentow (ROBIN " KERNEL_VERSION ")\n");
     kputs("  tryb: "); kputs(mode_name());
     kputs(mode_agent_managed == 2
           ? " (agenci wykonuja kolejke celow; czlowiek ma weto)\n"
@@ -361,6 +986,11 @@ static void print_status(void) {
         }
     kputs(", epizodow nauki: "); putnum(episodes);
     kputs(", sukcesow: "); putnum(successes); kputs("\n");
+    kputs("  samonauka do wszystkiego: ");
+    putnum(NTASKS);
+    kputs(" dziedzin calego systemu, nie tylko szachy/Snake;\n");
+    kputs("  kazda komenda agenta (sukces/odmowa/nieznana) uczy "
+          "profil w swojej dziedzinie;\n");
     kputs("  algorytmy kazdego agenta: bandyta UCB/epsilon-greedy, "
           "Q-learning/TD, EMA, Elo;\n");
     kputs("  szachy: minimax alfa-beta + wagi TD (agent vs agent, "
@@ -376,8 +1006,18 @@ static void print_status(void) {
     kputs(", rund optimize: "); putnum(optimize_rounds);
     kputs(", turniejow snake: "); putnum(snake_tournaments);
     kputs("\n");
+    kputs("  skrypty i programy: agentos code langs|create|"
+          "compile|run (wszystkie jezyki, biblioteki i "
+          "repozytoria); lekcje z bledow: agentos learn lessons\n");
+    kputs("  tozsamosc: agenci wbudowani w kernel ROBIN i "
+          "jednoczesnie uzytkownicy agent-<nazwa> uid 2000+ "
+          "typ agent (agentos identity, agents user list);\n");
+    kputs("  doswiadczenie mentorow: agentos learn experience "
+          "(wpisow="); putnum(experience_count());
+    kputs(") - sukces uczy nowicjuszy dziedziny\n");
     kputs("  komendy: agentos policy|goals|queue|plan|tick|run [n]|"
-          "optimize [n]|snake [turniej]|learn raport|chess|test\n");
+          "optimize [n]|snake [turniej]|learn raport|code|chess|"
+          "test\n");
 }
 static void print_policy(void) {
     learn_maybe_load();
@@ -395,9 +1035,20 @@ static void print_policy(void) {
           "operacje niszczace i wysylka na zewnatrz.\n");
     kputs("  5. Agent w kontekscie wlasnego wykonania tickuje "
           "tylko siebie, nie innych agentow.\n");
-    kputs("  6. Samonauka nie zmienia uprawnien: lepszy wynik "
-          "nie daje agentowi nowych praw.\n");
-    kputs("  7. Eco: agenci ulepszaja system przy jak najmniejszych "
+    kputs("  6. Samonauka do wszystkiego (24 dziedziny) nie zmienia "
+          "uprawnien: lepszy wynik\n");
+    kputs("     nie daje agentowi nowych praw, a odmowa uczy tak "
+          "samo jak sukces.\n");
+    kputs("  7. Skrypty/programy: agent tworzy i kompiluje tylko "
+          "przez uprawnienia kod/jezyki/biblioteki/getit i audyt; "
+          "blad jednego agenta jest lekcja dla pozostalych "
+          "(agentos learn lessons).\n");
+    kputs("  8. Tozsamosc: agent wbudowany w kernel jest "
+          "jednoczesnie uzytkownikiem agent-<nazwa> (typ agent); "
+          "sukces mentora uczy nowicjuszy dziedziny z "
+          "doswiadczenia (agentos learn experience), bez zmiany "
+          "uprawnien.\n");
+    kputs("  9. Eco: agenci ulepszaja system przy jak najmniejszych "
           "zasobach (agentos optimize); gry (snake/szachy) maja "
           "limity krokow i stale bufory, bez alokacji.\n");
     kputs("  Zmiana trybu: sudo agentos mode "
@@ -420,12 +1071,9 @@ static void print_goals(void) {
         putnum(tries); kputs(" sukcesow="); putnum(wins);
         kputs("\n");
     }
-    kputs("  zasoby    ulepszanie przy jak najmniejszych zasobach "
-          "[agentos optimize] prob=");
-    putnum(optimize_rounds); kputs("\n");
-    kputs("  snake     agenci graja w Snake (BFS/zachlanny) "
-          "[agentos snake turniej] turniejow=");
-    putnum(snake_tournaments); kputs("\n");
+    kputs("  Kolejka obejmuje wszystkie dziedziny; poza nia kazda "
+          "komenda agenta\n");
+    kputs("  tez uczy profil (klasyfikacja komendy do dziedziny).\n");
 }
 static struct learn_profile *next_enabled_agent(void) {
     const char *current = agent_api_current();
@@ -508,7 +1156,7 @@ static int do_tick(int force, int verbose) {
     kputs_capture_start(captured, sizeof(captured));
     int ok = agent_api_run(p->name, tasks[task].cmd);
     kputs_capture_end();
-    learn_reward(p, task, ok);
+    /* nagrode zapisala obserwacja w agent_exec (8.1) */
     int saved = learn_save();
     if (verbose) {
         /* Pierwsza linia wyniku zadania, bez zalewania seriala. */
@@ -551,11 +1199,15 @@ static void do_run(int count, int force) {
 /* ================= raport samonauki ================= */
 static void learn_report(void) {
     learn_maybe_load();
-    kputs("Samonauka kazdego agenta (AgentOS): UCB/epsilon-greedy "
-          "+ Q-learning/TD + EMA + Elo.\n");
+    learn_save();               /* raport flushuje batch eco */
+    kputs("Samonauka kazdego agenta do wszystkiego (AgentOS): "
+          "UCB/epsilon-greedy + Q-learning/TD + EMA + Elo.\n");
     kputs("Profile: "); putnum(profile_count());
     kputs(" agentow; kazdy ma wlasne Q dla ");
-    putnum(NTASKS); kputs(" celow systemu.\n");
+    putnum(NTASKS);
+    kputs(" dziedzin calego systemu (nie tylko szachy/Snake).\n");
+    kputs("Kazda komenda agenta uczy profil: sukces +1, "
+          "remis/czesciowy 0, blad/odmowa -1.\n");
     for (int i = 0; i < MAX_PROFILES; i++) {
         struct learn_profile *p = &profiles[i];
         if (!p->used) continue;
@@ -569,17 +1221,20 @@ static void learn_report(void) {
         kputs("/"); putnum(p->failures);
         kputs(" EMA="); putnum(p->ema1000 / 10);
         kputs("% Elo="); putnum(p->elo);
-        kputs(" najlepszy cel="); kputs(tasks[bt].id);
+        kputs(" dziedziny="); putnum(domains_tried(p));
+        kputs("/"); putnum(NTASKS);
+        kputs(" najlepsza="); kputs(tasks[bt].id);
         kputs(" Q="); putnum(p->q1000[bt]);
         if (p->last_task >= 0) {
             kputs(" ostatni="); kputs(tasks[p->last_task].id);
-            kputs(p->last_reward > 0 ? " (+1)" : " (-1)");
+            kputs(p->last_reward > 0 ? " (+1)" :
+                  p->last_reward < 0 ? " (-1)" : " (0)");
         }
         kputs("\n");
     }
-    kputs("Szczegoly: agentos learn agent <nazwa>; trening: "
-          "agentos learn train [n]; szachy: agentos chess; "
-          "snake: agentos snake turniej\n");
+    kputs("Dziedziny: agentos goals; szczegoly: agentos learn "
+          "agent <nazwa>; trening wszystkich dziedzin: "
+          "agentos learn train [n]\n");
 }
 static void learn_agent(const char *name) {
     learn_maybe_load();
@@ -590,11 +1245,14 @@ static void learn_agent(const char *name) {
         kputs("' (agents list)\n");
         return;
     }
-    kputs("Samonauka agenta "); kputs(p->name);
+    learn_save();
+    kputs("Samonauka agenta do wszystkiego: "); kputs(p->name);
     kputs(enabled ? " [ON]" : " [off]");
     kputs(": epizody="); putnum(p->episodes);
     kputs(", EMA="); putnum(p->ema1000 / 10);
-    kputs("%, Elo="); putnum(p->elo); kputs("\n");
+    kputs("%, Elo="); putnum(p->elo);
+    kputs(", dziedziny="); putnum(domains_tried(p));
+    kputs("/"); putnum(NTASKS); kputs("\n");
     for (int i = 0; i < NTASKS; i++) {
         kputs("  "); kputs(tasks[i].id);
         for (int n = slen(tasks[i].id); n < 17; n++) kputs(" ");
@@ -621,7 +1279,8 @@ static void learn_reset(void) {
     kputs("agentos learn reset: profile samonauki wszystkich "
           "agentow zresetowane");
     kputs(saved ? " (zapisano JRK)\n" : " (RAM)\n");
-    kputs("Wagi szachowe TD resetuje osobno: agents learn reset\n");
+    kputs("Wagi szachowe TD resetuje osobno: agents learn reset; "
+          "profile dziedzin sa wspolne dla calego systemu\n");
 }
 
 /* ================= szachy agent-agent ================= */
@@ -656,7 +1315,10 @@ static void chess_delegate(const char *arg) {
         kputs(a1); kputs(" biale vs "); kputs(a2);
         kputs(" czarne); po partii wagi TD obu agentow\n");
     }
+    save_deferred++;
     shell_execute(cmd);
+    save_deferred--;
+    learn_save();
     kputs("agentos chess: nauka szachowa: agents learn raport; "
           "samonauka systemowa: agentos learn raport\n");
 }
@@ -707,7 +1369,7 @@ static void do_optimize(int rounds) {
         total_cost += cost;
         tried++;
         if (ok) ok_count++;
-        learn_reward(p, 0, ok);   /* cel zdrowie/zasoby */
+        /* nagrode zapisala obserwacja audytu w agent_exec */
         kputs("  "); kputs(p->name);
         kputs(" audyt ["); kputs(cmd); kputs("] ");
         kputs(ok ? "OK" : "FAIL");
@@ -737,8 +1399,8 @@ static void snake_one(struct learn_profile *p, int seed, int max_steps) {
     p->snake_games++;
     p->snake_total += r.score;
     if (r.score > p->snake_best) p->snake_best = r.score;
-    /* nagroda do profilu: cel szachy (gry/samonauka) */
-    learn_reward(p, 7, r.score > 0);
+    /* nagroda do profilu: dziedzina snake (nie szachy) */
+    learn_reward_value(p, 8, r.score >= 100 ? 1 : r.score > 0 ? 0 : -1);
     kputs("  "); kputs(p->name);
     kputs(" wynik="); putnum(r.score);
     kputs(" dlugosc="); putnum(r.len);
@@ -815,6 +1477,282 @@ static void do_snake(const char *arg) {
                        "agentos snake");
 }
 
+
+/* ================= skrypty i programy agentow (8.4) =================
+   Agenci tworza skrypty, kompilują programy z dostepnych
+   bibliotek i repozytoriow oraz programuja we wszystkich
+   jezykach ArmaniOS. Kazdy krok idzie przez agent_api_run
+   nazwanego agenta: create = kod write na JRK (uprawnienie
+   kod), compile/run = komenda jezyka (uprawnienie jezyki),
+   biblioteki = crosslib/libs, pakiety/repozytoria = getit/pip
+   (uprawnienie getit/biblioteki) - zawsze SELinux, audyt
+   i samonauka, a blad tworzy lekcje dla pozostalych agentow.
+   Uczciwie: w kernelu ROBIN jezyki to podzbiory userspace
+   (silnik Brave ring 3, translator Cython dla C), pelne
+   kompilatory (gcc/rustc/javac/kotlinc/node/ruby) sa w wydaniu
+   Linux: armani-agents code. */
+struct code_lang {
+    const char *id, *name, *ext, *source;
+    const char *compile_cmd, *run_cmd, *libs;
+};
+static const struct code_lang code_langs[] = {
+    { "armash", "armash/sh", ".sh",
+      "#!/bin/armash echo agent-skrypt-armash",
+      "armash -c \"echo skrypt-armash-ok\"",
+      "armash -c \"echo skrypt-armash-ok\"",
+      "biblioteki: armash, busybox, agentlib; repo: getit" },
+    { "python", "Python", ".py",
+      "import armanios",
+      "python -c print(6*7)",
+      "python -c \"import armanios; print(armanios.sha256('abc'))\"",
+      "biblioteki: armanios/crosslib, agentlib; repo: pip, getit" },
+    { "cython", "Cython (C->Python)", ".pyx",
+      "int main(void) { return 42; }",
+      "cython test", "cython sample",
+      "biblioteki: translator Cython, crosslib; repo: getit" },
+    { "c", "C", ".c",
+      "int main(void) { return 42; }",
+      "cython test", "crosslib test",
+      "biblioteki: crosslib ABI C, libagentos; kernel: translator "
+      "Cython, Linux: gcc/clang; repo: getit/apt" },
+    { "rust", "Rust", ".rs",
+      "fn main() { println!(\"agent-rust\"); }",
+      "rustc test", "rustc sample",
+      "biblioteki: armanios::sha256 crosslib; repo: cargo, getit" },
+    { "kotlin", "Kotlin", ".kt",
+      "fun main() { println(\"agent-kotlin\") }",
+      "kotlinc test", "kotlin sample",
+      "biblioteki: ArmaniOS.sha256 crosslib; repo: getit/apt" },
+    { "ruby", "Ruby", ".rb",
+      "puts \"agent-ruby\"",
+      "ruby test", "ruby sample",
+      "biblioteki: ArmaniOS.sha256 crosslib; repo: gem, getit" },
+    { "javascript", "JavaScript", ".js",
+      "console.log('agent-js');",
+      "javascript test", "js sample",
+      "biblioteki: armanios.sha256 crosslib, silnik Brave; "
+      "repo: npm, getit" },
+    { "node", "Node.js", ".js",
+      "console.log('agent-node');",
+      "node test", "node sample",
+      "biblioteki: require armanios crosslib; repo: npm, getit" },
+    { "java", "Java", ".java",
+      "public class Main { public static void main(String[] "
+      "args) { System.out.println(\"agent-java\"); } }",
+      "javac test", "java sample",
+      "biblioteki: ArmaniOS.sha256 crosslib; repo: getit/apt" },
+    { "html", "HTML/CSS/JS", ".html",
+      "<!DOCTYPE html><html><body><h1>agent-html</h1>"
+      "</body></html>",
+      "html test", "html sample",
+      "biblioteki: {{crosslib:sha256:abc}}, Brave; repo: getit" },
+};
+#define NCODE_LANGS (int)(sizeof(code_langs) / sizeof(code_langs[0]))
+static const struct code_lang *code_find_lang(const char *id) {
+    for (int i = 0; i < NCODE_LANGS; i++)
+        if (streq(code_langs[i].id, id)) return &code_langs[i];
+    if (streq(id, "sh") || streq(id, "bash") || streq(id, "shell"))
+        return &code_langs[0];
+    if (streq(id, "py") || streq(id, "python3"))
+        return &code_langs[1];
+    if (streq(id, "js")) return &code_langs[7];
+    if (streq(id, "nodejs")) return &code_langs[8];
+    if (streq(id, "rs")) return &code_langs[4];
+    if (streq(id, "kt")) return &code_langs[5];
+    if (streq(id, "rb")) return &code_langs[6];
+    return 0;
+}
+static void print_code_langs(void) {
+    kputs("Jezyki programowania agentow (agentos code, ROBIN 8.4): "
+          "skrypty, kompilacja z bibliotek i repozytoriow, "
+          "wszystkie jezyki ArmaniOS\n");
+    for (int i = 0; i < NCODE_LANGS; i++) {
+        const struct code_lang *l = &code_langs[i];
+        kputs("  "); kputs(l->id);
+        for (int n = slen(l->id); n < 12; n++) kputs(" ");
+        kputs(l->name); kputs(" ("); kputs(l->ext);
+        kputs(") compile=["); kputs(l->compile_cmd);
+        kputs("] run=["); kputs(l->run_cmd); kputs("]\n");
+        kputs("    "); kputs(l->libs); kputs("\n");
+    }
+    kputs("Tworzenie: agentos code create <agent> <jezyk> [nazwa] "
+          "(kod write na JRK, uprawnienie kod); kompilacja: "
+          "agentos code compile <agent> <jezyk>; uruchomienie: "
+          "agentos code run <agent> <jezyk> (uprawnienie jezyki). "
+          "Blad uczy pozostalych agentow: agentos learn lessons.\n");
+    kputs("Uczciwie: kernel = podzbiory userspace/crosslib, pelne "
+          "kompilatory i repozytoria pakietow sa w wydaniu Linux "
+          "(armani-agents code, gcc/rustc/javac/node/ruby/pip).\n");
+}
+static int code_agent_ok(const char *name) {
+    int enabled = 0, can = 0;
+    if (!agents_chess_info(name, &enabled, &can)) {
+        kputs("agentos code: brak agenta '"); kputs(name);
+        kputs("' (agents list)\n");
+        return 0;
+    }
+    return 1;
+}
+static void code_create(const char *agent, const char *lang_id,
+                        const char *name) {
+    const struct code_lang *l = code_find_lang(lang_id);
+    if (!l || !code_agent_ok(agent)) {
+        if (!l) kputs("agentos code: nieznany jezyk "
+                      "(agentos code langs)\n");
+        return;
+    }
+    if (!fs_jrk_mounted()) {
+        kputs("agentos code create: JRK niezamontowany, skrypt "
+              "nie zapisany (sudo mount /dev/ram0 /mnt/jrk)\n");
+        lesson_record(agent, 18, "agentos code create",
+                      "JRK niezamontowany: najpierw mount JRK, "
+                      "potem kod write");
+        return;
+    }
+    char clean[24];
+    int n = 0;
+    const char *src_name = name && name[0] ? name : "program";
+    for (int i = 0; src_name[i] && n < 20; i++) {
+        char c = src_name[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_')
+            clean[n++] = c;
+    }
+    if (!n) scpy(clean, "program", sizeof(clean));
+    else clean[n] = 0;
+    static char cmd[512];
+    cmd[0] = 0;
+    scat(cmd, "kod write /mnt/jrk/agent-", sizeof(cmd));
+    scat(cmd, agent, sizeof(cmd));
+    scat(cmd, "-", sizeof(cmd));
+    scat(cmd, clean, sizeof(cmd));
+    scat(cmd, l->ext, sizeof(cmd));
+    scat(cmd, " ", sizeof(cmd));
+    scat(cmd, l->source, sizeof(cmd));
+    kputs("agentos code create: agent "); kputs(agent);
+    kputs(" tworzy skrypt "); kputs(l->name);
+    kputs(" przez kod write (uprawnienie kod, audyt)\n");
+    int ok = agent_api_run(agent, cmd);
+    kputs("agentos code create: ");
+    kputs(ok ? "OK /mnt/jrk/agent-" : "FAIL (lekcja dla innych) ");
+    if (ok) {
+        kputs(agent); kputs("-"); kputs(clean); kputs(l->ext);
+    }
+    kputs("\n");
+}
+static void code_compile_run(const char *agent, const char *lang_id,
+                             int compile_only) {
+    const struct code_lang *l = code_find_lang(lang_id);
+    if (!l || !code_agent_ok(agent)) {
+        if (!l) kputs("agentos code: nieznany jezyk "
+                      "(agentos code langs)\n");
+        return;
+    }
+    const char *cmd = compile_only ? l->compile_cmd : l->run_cmd;
+    kputs(compile_only ? "agentos code compile: agent "
+                       : "agentos code run: agent ");
+    kputs(agent); kputs(" "); kputs(l->name);
+    kputs(" ["); kputs(cmd);
+    kputs("] (uprawnienie jezyki, biblioteki crosslib, audyt)\n");
+    int ok = agent_api_run(agent, cmd);
+    kputs(compile_only ? "agentos code compile: "
+                       : "agentos code run: ");
+    kputs(ok ? "OK\n" : "FAIL (blad zapisany jako lekcja dla "
+                        "pozostalych agentow)\n");
+}
+static void code_teach(const char *agent, const char *domain,
+                       const char *note) {
+    if (!code_agent_ok(agent)) return;
+    int task = task_index(domain);
+    if (task < 0 || !note || !note[0]) {
+        kputs("uzycie: agentos code teach <agent> <dziedzina> "
+              "<notatka> (dziedziny: agentos goals)\n");
+        return;
+    }
+    char key[72];
+    key[0] = 0;
+    scat(key, "lekcja:", sizeof(key));
+    scat(key, domain, sizeof(key));
+    scat(key, ":", sizeof(key));
+    scat(key, note, sizeof(key));
+    lesson_record(agent, task, key, note);
+    agents_chess_audit(agent, "agentos code teach");
+    kputs("agentos code teach: agent "); kputs(agent);
+    kputs(" uczy pozostalych ["); kputs(tasks[task].id);
+    kputs("]: "); kputs(note); kputs("\n");
+}
+static void print_code_test(void) {
+    int ok = NCODE_LANGS >= 11;
+    for (int i = 0; i < NCODE_LANGS; i++)
+        if (!code_langs[i].compile_cmd[0] ||
+            !code_langs[i].run_cmd[0] || !code_langs[i].source[0])
+            ok = 0;
+    if (!code_find_lang("python") || !code_find_lang("rust") ||
+        !code_find_lang("node") || !code_find_lang("html"))
+        ok = 0;
+    kputs("agentos code test: jezykow="); putnum(NCODE_LANGS);
+    kputs(" (armash/python/cython/c/rust/kotlin/ruby/"
+          "javascript/node/java/html), lekcji=");
+    putnum(lessons_count());
+    kputs(", skrypty+kompilacja+biblioteki+repozytoria, "
+          "nauka na bledach innych agentow\n");
+    kputs(ok ? "agentos code test: PASS\n"
+             : "agentos code test: FAIL\n");
+}
+static void do_code(const char *arg) {
+    learn_maybe_load();
+    char sub[24], a1[24], a2[24];
+    const char *rest = next_word(arg, sub, sizeof(sub));
+    if (!sub[0] || streq(sub, "langs") || streq(sub, "list") ||
+        streq(sub, "jezyki")) {
+        print_code_langs();
+        return;
+    }
+    if (streq(sub, "lessons") || streq(sub, "bledy") ||
+        streq(sub, "lekcje")) {
+        print_lessons();
+        return;
+    }
+    if (streq(sub, "test")) { print_code_test(); return; }
+    if (streq(sub, "create") || streq(sub, "utworz") ||
+        streq(sub, "skrypt")) {
+        rest = next_word(rest, a1, sizeof(a1));
+        rest = next_word(rest, a2, sizeof(a2));
+        char name[24];
+        next_word(rest, name, sizeof(name));
+        if (!a1[0] || !a2[0]) {
+            kputs("uzycie: agentos code create <agent> <jezyk> "
+                  "[nazwa] (agentos code langs)\n");
+            return;
+        }
+        code_create(a1, a2, name);
+        return;
+    }
+    if (streq(sub, "compile") || streq(sub, "kompiluj") ||
+        streq(sub, "run") || streq(sub, "uruchom")) {
+        int compile_only = streq(sub, "compile") ||
+                           streq(sub, "kompiluj");
+        rest = next_word(rest, a1, sizeof(a1));
+        next_word(rest, a2, sizeof(a2));
+        if (!a1[0] || !a2[0]) {
+            kputs("uzycie: agentos code compile|run <agent> "
+                  "<jezyk> (agentos code langs)\n");
+            return;
+        }
+        code_compile_run(a1, a2, compile_only);
+        return;
+    }
+    if (streq(sub, "teach") || streq(sub, "ucz")) {
+        rest = next_word(rest, a1, sizeof(a1));
+        rest = next_word(rest, a2, sizeof(a2));
+        code_teach(a1, a2, rest);
+        return;
+    }
+    kputs("uzycie: agentos code langs|create <agent> <jezyk> "
+          "[nazwa]|compile <agent> <jezyk>|run <agent> <jezyk>|"
+          "teach <agent> <dziedzina> <notatka>|lessons|test\n");
+}
+
 /* ================= selftest ================= */
 int agentos_selftest(void) {
     learn_maybe_load();
@@ -833,6 +1771,32 @@ int agentos_selftest(void) {
             ok = 0;
     }
     if (!snake_agent_selftest()) ok = 0;
+    /* samonauka do wszystkiego: klasyfikator dziedzin */
+    if (NTASKS != 24) ok = 0;
+    if (classify_command("net status") != 10) ok = 0;
+    if (classify_command("brave engine status") != 16) ok = 0;
+    if (classify_command("agentos llm") != 22) ok = 0;
+    if (classify_command("szachy auto local qwen") != 7) ok = 0;
+    if (classify_command("snake auto local") != 8) ok = 0;
+    if (classify_command("nieznana-komenda-xyz") != 23) ok = 0;
+    if (NCODE_LANGS < 11 || !code_find_lang("python") ||
+        !code_find_lang("rust") || !code_find_lang("c"))
+        ok = 0;
+    if (!learn_control_command("agentos learn raport")) ok = 0;
+    if (!learn_control_command("agentos code compile local rust"))
+        ok = 0;
+    if (learn_control_command("agentos llm")) ok = 0;
+    /* 8.5: doswiadczenie - nowicjusze dziedziny bez prob */
+    if (p && experience_novices("local", 0) < 0) ok = 0;
+    if (experience_count() < 0 || MAX_EXPERIENCE != 32) ok = 0;
+    if (p) {
+        struct learn_profile copy2 = *p;
+        learn_reward_value(&copy2, 10, 0);   /* remis/czesciowy */
+        if (copy2.tries[10] != p->tries[10] + 1 ||
+            copy2.successes != p->successes ||
+            copy2.failures != p->failures)
+            ok = 0;
+    }
     return ok;
 }
 static void print_test(void) {
@@ -841,21 +1805,70 @@ static void print_test(void) {
     kputs(", cele="); putnum(NTASKS);
     kputs(", UCB/Q-learning/EMA/Elo=");
     kputs(ok ? "OK" : "BLAD");
-    kputs(", szachy agent-agent=szachy auto/turniej, "
-          "snake auto/turniej, optimize eco batch JRK\n");
+    kputs(", dziedziny="); putnum(NTASKS);
+    kputs(" (samonauka do wszystkiego, klasyfikator komend), "
+          "szachy/Snake to tylko 2 dziedziny, optimize eco\n");
+    kputs(", code jezykow="); putnum(NCODE_LANGS);
+    kputs(" lekcji="); putnum(lessons_count());
+    kputs(" (skrypty/kompilacja, nauka na bledach)");
+    kputs(", doswiadczenie="); putnum(experience_count());
+    kputs(" (mentor uczy nowicjuszy, agent kernel+uzytkownik)\n");
     kputs(ok ? "agentos test: PASS\n" : "agentos test: FAIL\n");
+}
+
+/* ================= modele LLM agentow (8.0) =================
+   Pelne modele: otwarte wagi (Llama/Mistral/Qwen/DeepSeek) dzialaja
+   lokalnie w wydaniu Linux przez Ollama (armani-agents llm pull/chat);
+   modele zamkniete (Claude/Gemini/Grok/Codex) tylko przez API z
+   kluczem uzytkownika - ich wag nie ma i nie bedzie w ISO/kernelu.
+   Kernel ROBIN trzyma rejestr przypisan agent->model i uczciwy status;
+   wag LLM nie laduje (RAM/QEMU, brak runtime transformerow). */
+struct llm_model { const char *agent, *model, *where; };
+static const struct llm_model llm_models[] = {
+    {"local",    "qwen2.5:3b",        "lokalnie Ollama (Linux)"},
+    {"operator", "qwen2.5:3b",        "lokalnie Ollama (Linux)"},
+    {"llama",    "llama3.2:3b",       "lokalnie Ollama (Linux)"},
+    {"mistral",  "mistral:7b",        "lokalnie Ollama (Linux)"},
+    {"qwen",     "qwen2.5:7b",        "lokalnie Ollama (Linux)"},
+    {"deepseek", "deepseek-r1:7b",    "lokalnie Ollama (Linux)"},
+    {"claude",   "claude (API)",      "API Anthropic, klucz ANTHROPIC_API_KEY"},
+    {"gemini",   "gemini (API)",      "API Google, klucz GEMINI_API_KEY"},
+    {"grok",     "grok (API)",        "API xAI, klucz XAI_API_KEY"},
+    {"codex",    "codex/gpt (API)",   "API OpenAI, klucz OPENAI_API_KEY"},
+};
+static void print_llm(void) {
+    kputs("agentos llm: pelne modele LLM agentow (ROBIN 8.0, nauka LLM 8.1)\n");
+    for (unsigned i = 0; i < sizeof(llm_models)/sizeof(llm_models[0]); i++) {
+        kputs("  "); kputs(llm_models[i].agent); kputs(" -> ");
+        kputs(llm_models[i].model); kputs(" [");
+        kputs(llm_models[i].where); kputs("]\n");
+    }
+    kputs("Lokalne wagi pobiera i uruchamia wydanie Linux: "
+          "armani-agents llm pull|chat <agent> <prompt> (Ollama, "
+          "127.0.0.1:11434). Zamkniete modele tylko API z kluczem "
+          "uzytkownika. Kernel ROBIN nie laduje wag LLM.\n");
 }
 
 static void print_help_local(void) {
     kputs("agentos/agentctl: system zarzadzany przez agentow, "
-          "samonauka i szachy agent-agent\n");
+          "samonauka do wszystkiego (24 dziedziny)\n");
     kputs("  agentos status|policy|goals|queue|plan\n");
     kputs("  agentos tick [force]|run [n]\n");
     kputs("  sudo agentos mode manual|supervised|agent-managed\n");
     kputs("  agentos learn status|raport|agent <nazwa>|train [n]|"
-          "reward <agent> <cel> ok|fail|reset\n");
+          "reward <agent> <dziedzina> ok|remis|fail|reset\n");
     kputs("  agentos optimize [n] (ulepsz/eco: min. zasobow)\n");
     kputs("  agentos snake [agent|turniej] [max]\n");
+    kputs("  agentos code langs|create <agent> <jezyk> [nazwa]|"
+          "compile|run <agent> <jezyk>|teach <agent> <dziedzina> "
+          "<notatka>|lessons|test\n");
+    kputs("  agentos learn lessons (lekcje z bledow innych "
+          "agentow)\n");
+    kputs("  agentos learn experience|share <agent> [dziedzina] "
+          "(mentor uczy nowicjuszy z doswiadczenia)\n");
+    kputs("  agentos identity (agent wbudowany w kernel i "
+          "jednoczesnie uzytkownik agent-<nazwa>)\n");
+    kputs("  agentos llm (pelne modele LLM agentow)\n");
     kputs("  agentos chess [agent1 agent2 [max]|turniej|liga]\n");
     kputs("  agentos test\n");
 }
@@ -938,6 +1951,43 @@ int agentos_handle(const char *line) {
         streq(arg, "nauka raport")) {
         learn_report(); return 1;
     }
+    if (streq(arg, "learn lessons") || streq(arg, "learn bledy") ||
+        streq(arg, "learn lekcje") || streq(arg, "nauka lekcje")) {
+        print_lessons(); return 1;
+    }
+    if (streq(arg, "learn experience") ||
+        streq(arg, "learn doswiadczenie") ||
+        streq(arg, "learn mentor") ||
+        streq(arg, "nauka doswiadczenie")) {
+        print_experience(); return 1;
+    }
+    if (starts(arg, "learn share") || starts(arg, "nauka share") ||
+        starts(arg, "learn mentor ")) {
+        char name[24], domain[32];
+        const char *rest = next_word(arg + 6, name, sizeof(name));
+        /* arg+6 pomija "learn "/"nauka ", name=share|mentor */
+        rest = next_word(rest, name, sizeof(name));
+        next_word(rest, domain, sizeof(domain));
+        if (!name[0]) {
+            kputs("uzycie: agentos learn share <agent> "
+                  "[dziedzina]\n");
+            return 1;
+        }
+        experience_share(name, domain);
+        return 1;
+    }
+    if (streq(arg, "identity") || streq(arg, "tozsamosc") ||
+        streq(arg, "user") || streq(arg, "uzytkownicy")) {
+        print_identity(); return 1;
+    }
+    if (streq(arg, "code") || starts(arg, "code ") ||
+        streq(arg, "skrypt") || starts(arg, "skrypt ") ||
+        streq(arg, "skrypty") || starts(arg, "skrypty ")) {
+        const char *rest = arg;
+        while (*rest && *rest != ' ') rest++;
+        do_code(rest);
+        return 1;
+    }
     if (starts(arg, "learn agent ") || starts(arg, "nauka agent ")) {
         char name[24];
         next_word(arg + 12, name, sizeof(name));
@@ -964,9 +2014,10 @@ int agentos_handle(const char *line) {
         int task = task_index(task_id);
         if (!p || !agents_chess_info(name, &enabled, &can) ||
             task < 0 ||
-            (!streq(result, "ok") && !streq(result, "fail"))) {
-            kputs("uzycie: agentos learn reward <agent> <cel> "
-                  "ok|fail (cele: agentos goals)\n");
+            (!streq(result, "ok") && !streq(result, "remis") &&
+             !streq(result, "draw") && !streq(result, "fail"))) {
+            kputs("uzycie: agentos learn reward <agent> <dziedzina> "
+                  "ok|remis|fail (dziedziny: agentos goals)\n");
             return 1;
         }
         const char *current = agent_api_current();
@@ -975,11 +2026,13 @@ int agentos_handle(const char *line) {
                   "wlasny profil\n");
             return 1;
         }
-        learn_reward(p, task, streq(result, "ok"));
+        int value = streq(result, "ok") ? 1 :
+                    streq(result, "fail") ? -1 : 0;
+        learn_reward_value(p, task, value);
         int saved = learn_save();
         kputs("agentos learn reward: "); kputs(name);
         kputs(" cel="); kputs(tasks[task].id);
-        kputs(streq(result, "ok") ? " +1" : " -1");
+        kputs(value > 0 ? " +1" : value < 0 ? " -1" : " 0");
         kputs(", Q="); putnum(p->q1000[task]);
         kputs(", EMA="); putnum(p->ema1000 / 10);
         kputs("%, Elo="); putnum(p->elo);
@@ -1002,6 +2055,10 @@ int agentos_handle(const char *line) {
         while (*rest && *rest != ' ') rest++;
         do_optimize(parse_num(rest, 4));
         return 1;
+    }
+    if (streq(arg, "llm") || starts(arg, "llm ") ||
+        streq(arg, "modele")) {
+        print_llm(); return 1;
     }
     if (streq(arg, "snake") || starts(arg, "snake ")) {
         do_snake(arg + 5);

@@ -204,7 +204,7 @@ static void cmd_git_pkg(const char *args) {
 static void cmd_agentos_pkg(const char *args) {
     (void)args;
     kputs("AgentOS (hybryda): system zarzadzany przez agentow, "
-          "samonauka kazdego agenta i szachy agent-agent. "
+          "samonauka kazdego agenta do wszystkiego (24 dziedziny, kazda komenda agenta uczy profil) i szachy agent-agent. "
           "Start: agentos status, agentos plan, agentos tick, "
           "agentos learn raport, agentos chess local obserwator 40; "
           "pomoc: agentos -help.\n");
@@ -253,9 +253,9 @@ static struct package repo[] = {
     { "git", "7.6",
       "git: lokalne repozytorium JRK, commity SHA-256 (userspace)",
       "git", 0, cmd_git_pkg, 0, 0x1CA6C602u, "7.7", 0, "", "" },
-    { "agentos", "7.7",
-      "AgentOS: system zarzadzany przez agentow, samonauka i szachy agent-agent (hybryda)",
-      "agentos", 0, cmd_agentos_pkg, 0, 0x1FB99FE3u, "7.7", 0, "", "" },
+    { "agentos", "8.5",
+      "AgentOS: system zarzadzany przez agentow, samonauka do wszystkiego (24 dziedziny), uczenie z doswiadczenia i szachy agent-agent (hybryda)",
+      "agentos", 0, cmd_agentos_pkg, 0, 0x6DDFE1B9u, "8.5", 0, "", "" },
     /* Pakiety z repozytorium Kali Linux (zrodlo kali ponizej):
        wpisy indeksu; indeks Kali pobiera apt update. */
     { "kali-themes", "2024.4",

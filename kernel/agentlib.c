@@ -141,7 +141,7 @@ static const struct agent_lib libs[] = {
       "armanios.agentos('status')" },
     { "learn", "odczyt (train/reward: programy, reset: czlowiek)",
       "agentos learn",
-      "samonauka kazdego agenta: UCB/epsilon-greedy, Q-learning/TD, EMA, Elo; agentos learn raport|agent <nazwa>|train [n]",
+      "samonauka kazdego agenta do wszystkiego (24 dziedziny): UCB/epsilon-greedy, Q-learning/TD, EMA, Elo, kazda komenda agenta uczy profil, mentor uczy nowicjuszy z doswiadczenia (learn experience), agent wbudowany w kernel i uzytkownik agent-<nazwa>; agentos learn raport|agent <nazwa>|train [n]|experience",
       "armanios.learn('raport')" },
     { "chess", "programy (agent-agent: wlaczony+odczyt)",
       "agentos chess",

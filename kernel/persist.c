@@ -100,7 +100,7 @@ int persist_save(void) {
     cfg_num("kernel", 55);
     cfg_line("current_user", users_current_name());
     for (int i = 0; i < users_count(); i++) {
-        char name[24]; int uid, sudo; u64 hash;
+        char name[32]; int uid, sudo; u64 hash;
         if (!users_get(i, name, sizeof(name), &uid, &sudo, &hash))
             continue;
         char line[96], nb[24], hb[20];

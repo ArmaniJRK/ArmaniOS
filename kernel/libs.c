@@ -1546,9 +1546,9 @@ static const struct sys_lib sys_libs[] = {
       "git init|status|add|commit -m|log|branch|checkout|config|remote|show|diff|test; pakiet getit git; agent zapisy: uprawnienie git",
       "bez protokolu clone/fetch/push i merge/rebase; format .git ArmaniOS, nie upstream" },
     { "libagentos", "1.0",
-      "system zarzadzany przez agentow: cele, kolejka, polityka autonomii, samonauka kazdego agenta i szachy agent-agent",
+      "system zarzadzany przez agentow: cele, kolejka, polityka autonomii, samonauka kazdego agenta do wszystkiego (24 dziedziny) i szachy agent-agent",
       "agentos_handle/agentos_selftest; komendy agentos status|policy|goals|queue|plan|tick|run|learn|chess|test; Python: armanios.agentos/armanios.learn/armanios.chess",
-      "algorytmy UCB/epsilon-greedy + Q-learning/TD + EMA + Elo w kernelu, szachy minimax alfa-beta + wagi TD; bez sieci neuronowej i bez tla - tick/run wykonuje kolejke, tryb/reset tylko czlowiek" },
+      "algorytmy UCB/epsilon-greedy + Q-learning/TD + EMA + Elo w kernelu dla 24 dziedzin calego systemu, klasyfikator kazdej komendy agenta do dziedziny, szachy minimax alfa-beta + wagi TD; bez sieci neuronowej i bez tla - tick/run wykonuje kolejke, tryb/reset tylko czlowiek" },
     { "libagent", "1.0",
       "biblioteki agentow AI: dziedziny zarzadzania + systemowe",
       "lib_agent_run/lib_agent_current; Python: armanios.* "

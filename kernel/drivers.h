@@ -9,7 +9,7 @@
    starszej lub rownej wersji jest odrzucana jako duplikat. */
 
 #define KERNEL_NAME "ROBIN"
-#define KERNEL_VERSION "7.9"
+#define KERNEL_VERSION "8.5"
 
 void kputs(const char *s);
 

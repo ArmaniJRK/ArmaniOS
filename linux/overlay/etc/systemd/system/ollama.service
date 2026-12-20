@@ -1,0 +1,14 @@
+[Unit]
+Description=Ollama - lokalne modele LLM agentow ArmaniOS
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=agents
+Group=agents
+Environment=HOME=/var/lib/armani-agents
+Environment=OLLAMA_MODELS=/var/lib/armani-agents/ollama-models
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -707,7 +707,10 @@ int selinux_check_command(const char *line) {
          starts(rest, "apikey") || starts(rest, "endpoint") ||
          starts(rest, "gui plus") || starts(rest, "gui minus") ||
          starts(rest, "gui perm-") || starts(rest, "gui toggle") ||
-         starts(rest, "ssh regen")))
+         starts(rest, "ssh regen") ||
+         (starts(rest, "grant ") && !starts(rest, "grant list") &&
+          !starts(rest, "grant show") &&
+          !starts(rest, "grant status"))))
         return check_typed(word, "agent_mgmt_t", "agent",
                            "manage", line);
     if ((streq(word, "getit") || streq(word, "apt")) &&

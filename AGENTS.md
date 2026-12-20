@@ -56,3 +56,13 @@ kernela ROBIN i hashem commita, gdy znany). **Plik
 system jako całość** — tematycznie, z aktualną wersją
 i ograniczeniami, bez dopisywania osobnej sekcji
 co commit.
+
+## Wersje angielskie dokumentacji
+
+Zasada Armaniego: **README, CHANGELOG i release-notes mają też
+wersje przetłumaczone na angielski** — `README.en.md`,
+`CHANGELOG.en.md` i `linux/release-notes.en.md`. Przy każdej
+zmianie polskiej wersji aktualizujemy też angielską (ten sam
+wpis CHANGELOG na górze obu plików, README jako całość w obu
+językach); release-notes.en.md trafia do ISO i obok ISO tak
+samo jak wersja polska (`linux/build-iso.sh`).

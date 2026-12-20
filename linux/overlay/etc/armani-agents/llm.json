@@ -1,0 +1,32 @@
+{
+ "local": {
+  "model": "qwen2.5:3b"
+ },
+ "operator": {
+  "model": "qwen2.5:3b"
+ },
+ "llama": {
+  "model": "llama3.2:3b"
+ },
+ "mistral": {
+  "model": "mistral:7b"
+ },
+ "qwen": {
+  "model": "qwen2.5:7b"
+ },
+ "deepseek": {
+  "model": "deepseek-r1:7b"
+ },
+ "claude": {
+  "model": "claude-sonnet-4-5"
+ },
+ "gemini": {
+  "model": "gemini-2.5-flash"
+ },
+ "grok": {
+  "model": "grok-4"
+ },
+ "codex": {
+  "model": "gpt-5-codex"
+ }
+}

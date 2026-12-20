@@ -367,7 +367,7 @@ static void cat_file(const char *path) {
     if (streq(path, "/etc/hostname")) { kputs("armanios\n"); return; }
     if (streq(path, "/etc/passwd")) {
         for (int i = 0; i < users_count(); i++) {
-            char name[24]; int uid = 0, sudo = 0;
+            char name[32]; int uid = 0, sudo = 0;
             if (!users_get(i, name, sizeof(name), &uid, &sudo, 0))
                 continue;
             char nb[16]; int v = uid, tn = 0;
@@ -377,10 +377,16 @@ static void cat_file(const char *path) {
             while (rn) nb[tn++] = rev[--rn];
             nb[tn] = 0;
             kputs(name); kputs(":x:"); kputs(nb); kputs(":");
-            kputs(nb); kputs("::");
+            kputs(nb); kputs(":");
+            /* GECOS jawnie odroznia konto agenta od czlowieka. */
+            kputs(users_is_agent_account(name)
+                      ? "ArmaniOS agent (nie czlowiek)"
+                      : "ArmaniOS czlowiek");
+            kputs(":");
             kputs(uid == 0 ? "/root" : "/home/");
             if (uid != 0) kputs(name);
-            kputs(":/bin/armash\n");
+            kputs(users_is_agent_account(name)
+                      ? ":/usr/sbin/nologin\n" : ":/bin/armash\n");
         }
         return;
     }
@@ -388,15 +394,15 @@ static void cat_file(const char *path) {
         kputs("# sudoers: konta z sudo (zainstalowany: hashe na JRK, "
               "live: RAM)\n");
         for (int i = 0; i < users_count(); i++) {
-            char name[24]; int uid = 0, sudo = 0;
+            char name[32]; int uid = 0, sudo = 0;
             if (!users_get(i, name, sizeof(name), &uid, &sudo, 0))
                 continue;
             if (uid == 0 || sudo) {
                 kputs(name); kputs(" ALL=(ALL) ALL\n");
             }
         }
-        kputs("# agenci AI: tylko rola agent-admin, po wlaczeniu "
-              "przez czlowieka/root\n");
+        kputs("# konta agent-<nazwa> (typ agent): bez sudo; "
+              "agent-admin dziala w ramach uprawnien agenta\n");
         return;
     }
     if (streq(path, "/etc/ntp.conf")) {
