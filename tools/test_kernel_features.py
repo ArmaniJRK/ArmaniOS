@@ -252,7 +252,7 @@ COMMANDS = {
         ("man crosslib", ["jedno ABI"]),
     ],
     "gcloud": [
-        ("gcloud version", ["Google Cloud SDK", "gcloud 7.7",
+        ("gcloud version", ["Google Cloud SDK", r"gcloud 7\.[0-9]+",
                             "gsutil", "bq"]),
         ("gcloud info", ["Google Cloud CLI", "project:",
                          "token:"]),
@@ -288,8 +288,8 @@ COMMANDS = {
         ("bq -help", ["BigQuery"]),
     ],
     "gitrepo": [
-        ("repo version", ["repo version 7.7", "git-repo"]),
-        ("git-repo version", ["repo version 7.7"]),
+        ("repo version", [r"repo version 7\.[0-9]+", "git-repo"]),
+        ("git-repo version", [r"repo version 7\.[0-9]+"]),
         ("repo sample", ["przykladowy manifest", ".repo/manifest.xml"]),
         ("repo sync", ["ArmaniOS <- https://github.com/ArmaniJRK/ArmaniOS.git",
                        "dyskretny-komunikator", "projektow 2/2",
@@ -310,7 +310,7 @@ COMMANDS = {
         ("git-repo -help", ["alias repo: git-repo"]),
     ],
     "agents-access": [
-        ("git version", ["git version 7.7", "SHA-256"]),
+        ("git version", [r"git version 7\.[0-9]+", "SHA-256"]),
         ("sudo mkfs.jrk", ["utworzono JRK"], "armani"),
         ("sudo mount /dev/ram0 /mnt/jrk",
          ["zamontowany na /mnt/jrk"], "armani"),

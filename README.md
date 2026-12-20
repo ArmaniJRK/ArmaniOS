@@ -305,9 +305,13 @@ qemu-system-x86 qemu-system-arm mtools xorriso ovmf`, uruchamia
 `make QEMU_TIMEOUT=120 FEATURE_TIMEOUT=180
 test-qemu test-interrupts test-usermode
 test-browser test-appclass test-languages test-media test-full
-test-security test-crosslib`
+test-security test-crosslib test-gcloud test-gui test-gitrepo
+test-agents-access test-agentos test-platforms`
 (boot trzech architektur, funkcje kernela x86_64 i silnik
-przeglądarki). Boot obrazu live przez BIOS oraz UEFI/OVMF
+przeglądarki). Wzorce wersji w testach QEMU
+(`gcloud`/`repo`/`git version`) są niezależne od numeru
+wydania kernela, bo te programy raportują `KERNEL_VERSION`
+— podbicie wersji ROBIN nie wywraca już testów CI. Boot obrazu live przez BIOS oraz UEFI/OVMF
 (`make BOOT_TIMEOUT=180 test-boot-memory`) jest osobnym jobem
 `allow_failure`: na runnerze GitLaba QEMU nie bootuje obrazu
 dysku przez BIOS (transkrypt seriala 0 B, timeout bez promptu

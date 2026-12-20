@@ -2,6 +2,28 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## Naprawa CI: test-gcloud po podbiciu ROBIN do 7.8 — 2026-12-20
+
+- **Przyczyna padu pipeline GitLaba** (`test-gcloud`,
+  `Makefile:167 Error 1`): `gcloud version` raportuje
+  wersję kernela (`KERNEL_VERSION` = 7.8), a test QEMU
+  oczekiwał na sztywno `gcloud 7.7`. Ten sam błąd czekał
+  w `test-gitrepo` (`repo version 7.7`) i
+  `test-agents-access` (`git version 7.7`).
+- **Naprawa:** wzorce wersji w
+  `tools/test_kernel_features.py` niezależne od numeru
+  wydania (`gcloud 7\.[0-9]+`, `repo version 7\.[0-9]+`,
+  `git version 7\.[0-9]+`) — kolejne podbicie ROBIN nie
+  wywróci CI. README zaktualizowane jako całość (lista
+  testów CI kompletna).
+- **Testy lokalnie PASS:** `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263) oraz cały zestaw CI:
+  test-qemu (x86_64/ARM/ARM64), interrupts, usermode,
+  browser, appclass, languages, media, full, security,
+  crosslib, gcloud, gui, gitrepo, agents-access, agentos,
+  platforms. Job `boot-memory` w CI nadal `allow_failure`
+  (runner GitLaba nie bootuje obrazu dysku przez BIOS).
+
 ## ArmaniOS amd64: oryginalne ikony, Wine, screen, ISO — 2026-12-20
 
 - **1. Ikony oryginalne:** natywne ikony pakietow Debiana
