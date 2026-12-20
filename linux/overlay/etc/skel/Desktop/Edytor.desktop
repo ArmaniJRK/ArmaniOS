@@ -3,6 +3,6 @@ Type=Application
 Name=Edytor tekstu
 Comment=Mousepad
 Exec=mousepad %F
-Icon=accessories-text-editor
+Icon=org.xfce.mousepad
 Terminal=false
 Categories=Utility;TextEditor;

@@ -3,6 +3,6 @@ Type=Application
 Name=Bezpieczeństwo
 Comment=Odpowiednik aplikacji Bezpieczenstwo w wydaniu Linux: Gufw, graficzna zapora ufw
 Exec=gufw
-Icon=security-high
+Icon=gufw
 Terminal=false
 Categories=System;Security;

@@ -3,6 +3,6 @@ Type=Application
 Name=Remmina
 Comment=Remmina: zdalny pulpit RDP/VNC
 Exec=remmina
-Icon=remmina
+Icon=org.remmina.Remmina
 Terminal=false
 Categories=Network;RemoteAccess;

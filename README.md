@@ -148,7 +148,15 @@ ArmaniOS, Midnight Commander, Archiwa, Atom, Programy, nano,
 msedit, Zegar, Ustawienia, Remmina, PuTTY, Gemini, Grok,
 Muse, ChatGPT, Proton Mail, GIMP, VLC, GOM Audio, Rufus
 i Dźwięk — plus dodatkowe Aptitude, Edytor tekstu i Zdjęcia
-(razem 36 ikon, z ikoną Zasoby). Po prawej stronie pulpitu
+(razem 37 ikon, z ikonami Zasoby i **Wine** —
+`wine`/`wine64`/`wine32:i386`/`winetricks` do programów
+Windows `.exe`, ikona Wine otwiera `winecfg`; na amd64
+z architekturą i386). Ikony pulpitu są **oryginalne**:
+natywne ikony pakietów Debiana (Brave, VLC, GIMP, Audacious,
+GNOME Disks, Remmina, PuTTY, Calamares itd.) oraz oryginalne
+logo ChatGPT, Gemini, Grok, Muse, Proton Mail, Atom, Rufus,
+GOM i Wine w `usr/share/icons/hicolor/128x128/apps/`
+(`armani-*.png`). Po prawej stronie pulpitu
 LXDE działa **widget zasobów systemu (Conky)**: zegar z datą,
 wykresy i paski CPU/RAM, dysk, sieć (pobieranie/wysyłanie)
 i najcięższe procesy; startuje automatycznie z sesją
@@ -185,6 +193,15 @@ architektura przez debootstrap --foreign + qemu-user-static;
 `amd64/build-iso.sh` to wrapper zgodności), wspólny overlay:
 `linux/overlay/`, instrukcje: [docs/INSTALACJA-PLATFORMY.md](docs/INSTALACJA-PLATFORMY.md)
 i [docs/INSTALACJA-AMD64.md](docs/INSTALACJA-AMD64.md).
+W korzeniu każdego ISO leżą `release-notes.md` (źródło:
+`linux/release-notes.md`, kopia także w zainstalowanym systemie
+w `/usr/share/doc/armanios/release-notes.md`) oraz `iso.sha256`
+z sumami SHA256 ładunku live (`live/filesystem.squashfs`,
+kernel, initrd, notatka; weryfikacja z zamontowanego obrazu:
+`sha256sum -c iso.sha256`). Suma całego pliku ISO nie może być
+w środku tego samego ISO, więc budowa zapisuje ją obok obrazu
+w `ArmaniOS_<arch>.iso.sha256` (kopia `iso.sha256`) i dopisuje
+do zewnętrznej kopii `release-notes.md` przeznaczonej do release.
 Uczciwie: to Debian z nakładką ArmaniOS, nie kernel ROBIN na
 prawdziwym sprzęcie; obraz nie ma podpisu Secure Boot (na części
 laptopów trzeba go wyłączyć), konto live to `armani`/`armani`

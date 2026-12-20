@@ -3,6 +3,6 @@ Type=Application
 Name=Rufus
 Comment=Odpowiednik Rufusa w wydaniu Linux: GNOME Multi-Writer, zapis obrazow ISO na USB
 Exec=gnome-multi-writer
-Icon=media-removable
+Icon=/usr/share/pixmaps/armani-rufus.png
 Terminal=false
 Categories=System;

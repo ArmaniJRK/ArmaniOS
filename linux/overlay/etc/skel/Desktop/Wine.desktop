@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wine
+Comment=Wine: programy Windows (.exe) w ArmaniOS; winecfg = konfiguracja
+Exec=winecfg
+Icon=/usr/share/pixmaps/armani-wine.png
+Terminal=false
+Categories=System;

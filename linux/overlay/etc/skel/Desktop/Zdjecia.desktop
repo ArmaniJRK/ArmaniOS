@@ -3,6 +3,6 @@ Type=Application
 Name=Zdjecia
 Comment=Przegladarka zdjec Ristretto
 Exec=ristretto %F
-Icon=image-viewer
+Icon=org.xfce.ristretto
 Terminal=false
 Categories=Graphics;Viewer;

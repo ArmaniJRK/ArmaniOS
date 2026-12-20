@@ -3,6 +3,6 @@ Type=Application
 Name=Zasoby
 Comment=Widget zasobow systemu: zegar, CPU, RAM, dysk i siec (Conky)
 Exec=conky -c /home/armani/.config/conky/conky.conf
-Icon=utilities-system-monitor
+Icon=/usr/share/icons/hicolor/scalable/apps/conky-logomark-violet.svg
 Terminal=false
 Categories=System;Monitor;

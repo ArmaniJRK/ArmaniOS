@@ -3,6 +3,6 @@ Type=Application
 Name=Dyski
 Comment=Odpowiednik Disk Director w wydaniu Linux: GNOME Disks (partycje, SMART, obrazy dyskow)
 Exec=gnome-disks
-Icon=drive-harddisk
+Icon=org.gnome.DiskUtility
 Terminal=false
 Categories=System;

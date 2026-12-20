@@ -3,6 +3,6 @@ Type=Application
 Name=Proton Mail
 Comment=Proton Mail w przegladarce (Brave, na armhf/riscv64 Chromium)
 Exec=armani-webapp https://mail.proton.me/
-Icon=internet-mail
+Icon=/usr/share/pixmaps/armani-proton-mail.png
 Terminal=false
 Categories=Network;Email;

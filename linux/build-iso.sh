@@ -150,6 +150,8 @@ grep -q hatch-egress-proxy /etc/hosts 2>/dev/null && \
 chroot "$ROOTFS" /usr/bin/env -u TMPDIR -u http_proxy -u https_proxy -u HTTP_PROXY \
     -u HTTPS_PROXY -u all_proxy -u ALL_PROXY /bin/sh -e <<CHROOT
 export DEBIAN_FRONTEND=noninteractive
+# Wine: programy Windows 32-bit wymagaja architektury i386
+if [ "$ARCH" = amd64 ]; then dpkg --add-architecture i386; fi
 apt-get update || true
 apt-get install -y --no-install-recommends ca-certificates
 apt-get update || true
@@ -165,6 +167,7 @@ apt-get install -y --no-install-recommends \
     xarchiver gnome-disk-utility lxtask network-manager-gnome \
     gnome-clocks xboard gnuchess nsnake geany micro gufw \
     hardinfo synaptic audacious gnome-multi-writer alsa-utils \
+    wine winetricks \
     conky-all ffmpeg mpv imagemagick file-roller gparted baobab \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-libav mesa-utils vulkan-tools gvfs-backends \
@@ -174,6 +177,9 @@ apt-get install -y --no-install-recommends \
     python3 git openssh-server curl wget ca-certificates \
     fonts-dejavu fonts-liberation htop nano \
     squashfs-tools xorriso grub-common
+if [ "$ARCH" = amd64 ]; then
+    apt-get install -y --no-install-recommends wine32:i386 || true
+fi
 if [ "$BROWSER" = brave ]; then
     apt-get install -y --no-install-recommends /tmp/brave-keyring.deb /tmp/brave-browser.deb
     rm -f /tmp/brave-browser.deb /tmp/brave-keyring.deb
@@ -204,6 +210,12 @@ CHROOT
 
 # Overlay ArmaniOS: agenci, usluga systemd, skrot na pulpicie
 cp -a "$HERE/overlay/." "$ROOTFS/"
+# Release notes takze w zainstalowanym systemie (Calamares kopiuje
+# rootfs): /usr/share/doc/armanios/release-notes.md. Ta sama
+# notatka laduje nizej w korzeniu ISO obok iso.sha256.
+mkdir -p "$ROOTFS/usr/share/doc/armanios"
+cp "$HERE/release-notes.md" "$ROOTFS/usr/share/doc/armanios/release-notes.md"
+chmod 644 "$ROOTFS/usr/share/doc/armanios/release-notes.md"
 # Normalizacja uprawnien (patrz umask na gorze): katalogi glowne
 # rootfs i wszystko z overlay ma byc czytelne dla kazdego, inaczej
 # dbus/LightDM/sesja LXDE padaja na braku dostepu do /etc i /usr.
@@ -263,6 +275,22 @@ mkdir -p "$ISO/live" "$ISO/boot/grub"
     'var/cache/apt/archives/*'
 cp "$ROOTFS"/boot/vmlinuz-* "$ISO/live/vmlinuz"
 cp "$ROOTFS"/boot/initrd.img-* "$ISO/live/initrd.img"
+# Release notes i sumy kontrolne w korzeniu ISO. iso.sha256
+# zawiera sumy ladunku live (squashfs/kernel/initrd/notatka),
+# weryfikowalne z zamontowanego obrazu: sha256sum -c iso.sha256.
+# Sumy calego pliku ISO nie da sie wlozyc do srodka tego samego
+# ISO (dodanie pliku zmienia sume) - finalna suma jest w pliku
+# $OUT.sha256 obok ISO i dopisana do zewnetrznej kopii notatki.
+cp "$HERE/release-notes.md" "$ISO/release-notes.md"
+{
+    echo "# ArmaniOS $ARCH: sumy SHA256 ladunku live w tym ISO."
+    echo "# Weryfikacja z zamontowanego obrazu: sha256sum -c iso.sha256"
+    echo "# Suma calego pliku ISO jest w zewnetrznym pliku .sha256"
+    echo "# publikowanym razem z ISO (nie moze byc w srodku ISO)."
+    ( cd "$ISO" && sha256sum live/filesystem.squashfs live/vmlinuz \
+        live/initrd.img release-notes.md )
+} > "$ISO/iso.sha256"
+chmod 644 "$ISO/release-notes.md" "$ISO/iso.sha256"
 
 cat > "$ISO/boot/grub/grub.cfg" <<EOF
 set timeout=10
@@ -292,6 +320,18 @@ else
     umount "$ROOTFS/mnt/out" "$ROOTFS/mnt/iso"
     [ -n "$QEMU_USER" ] && rm -f "$ROOTFS/usr/bin/$QEMU_USER"
 fi
-sha256sum "$OUT" > "$OUT.sha256"
+# Zewnetrzne pliki release obok ISO: suma calego ISO (sama nazwa
+# pliku, zeby sha256sum -c dzialal w katalogu pobierania), kopia
+# iso.sha256 oraz release-notes.md z dopisana finalna suma ISO.
+( cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" ) > "$OUT.sha256"
+cp "$OUT.sha256" "$(dirname "$OUT")/iso.sha256"
+cp "$HERE/release-notes.md" "$(dirname "$OUT")/release-notes.md"
+{
+    echo ""
+    echo "## Suma kontrolna tego pliku ISO"
+    echo ""
+    echo "- \`$(basename "$OUT")\` SHA256: \`$(awk '{print $1}' "$OUT.sha256")\`"
+    echo "- Weryfikacja: \`sha256sum -c $(basename "$OUT").sha256\`"
+} >> "$(dirname "$OUT")/release-notes.md"
 echo "Gotowe: $OUT"
 ls -lh "$OUT"

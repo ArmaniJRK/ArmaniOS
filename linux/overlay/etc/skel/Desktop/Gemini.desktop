@@ -3,6 +3,6 @@ Type=Application
 Name=Gemini
 Comment=Gemini w przegladarce (Brave, na armhf/riscv64 Chromium)
 Exec=armani-webapp https://gemini.google.com/
-Icon=web-browser
+Icon=/usr/share/pixmaps/armani-gemini.png
 Terminal=false
 Categories=Network;

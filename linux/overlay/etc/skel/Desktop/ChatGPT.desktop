@@ -3,6 +3,6 @@ Type=Application
 Name=ChatGPT
 Comment=ChatGPT w przegladarce (Brave, na armhf/riscv64 Chromium)
 Exec=armani-webapp https://chatgpt.com/
-Icon=web-browser
+Icon=/usr/share/pixmaps/armani-chatgpt.png
 Terminal=false
 Categories=Network;

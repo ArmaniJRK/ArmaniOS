@@ -3,6 +3,6 @@ Type=Application
 Name=Midnight Commander
 Comment=Midnight Commander (mc) w terminalu
 Exec=lxterminal -e mc
-Icon=system-file-manager
+Icon=MidnightCommander
 Terminal=false
 Categories=System;FileManager;

@@ -2,6 +2,52 @@
 
 Wszystkie zmiany w repozytorium od początku, od najnowszej do najstarszej. Każdy wpis odpowiada jednemu commitowi; hash pozwala znaleźć go w `git log`. Zasada projektu: **po każdym commicie dopisujemy wpis na górze tego pliku** (nowa wersja kernela ROBIN albo commit bez podbicia wersji), a `README.md` zawsze tworzymy od nowa jako opis systemu jako całości, nie dopisujemy sekcji co commit.
 
+## ArmaniOS amd64: oryginalne ikony, Wine, screen, ISO — 2026-12-20
+
+- **1. Ikony oryginalne:** natywne ikony pakietow Debiana
+  (Audacious/GOM, GNOME Disks, Mousepad, Ristretto, GNOME
+  Clocks, Remmina, Midnight Commander, Xarchiver, Gufw,
+  HardInfo, Synaptic, Calamares, nsnake, XBoard, Conky, micro)
+  oraz oryginalne logo ChatGPT, Gemini, Grok, Muse, Proton
+  Mail, Atom, Rufus, GOM i Wine
+  (`linux/overlay/usr/share/pixmaps/armani-*.png`, sciezki
+  bezwzgledne w `.desktop`, kopie w hicolor 128x128).
+- **2. Wine:** `wine` + `winetricks` na kazdej platformie,
+  na amd64 architektura i386 i `wine32:i386` (programy
+  Windows 32/64-bit `.exe`); ikona Wine na pulpicie otwiera
+  `winecfg` (razem 37 ikon). Zweryfikowane w ISO:
+  `wine-10.0 (Debian 10.0~repack-6)`.
+- **3. Screen:** `docs/iso-amd64-lxde.png` z bootu nowego ISO
+  w QEMU: LXDE, tapeta bialego wegorza, widget zasobow Conky
+  po prawej, oryginalne ikony widoczne na pulpicie.
+- **4. ISO:** przebudowane (1,8 GB, Wine powiekszyl obraz),
+  testy przed ISO i commitem: `check_help.py` OK (263/277),
+  `check_full.py` OK (263/263), `sh -n` + `DRY_RUN=1`,
+  walidacja 37 plikow `.desktop`; boot QEMU do LXDE,
+  `systemctl is-system-running` = running, 37 ikon.
+
+## ArmaniOS amd64: release-notes.md i iso.sha256 w ISO — 2026-12-20
+
+- **`release-notes.md` w korzeniu ISO** (zrodlo
+  `linux/release-notes.md`: zawartosc obrazu amd64, konto live,
+  weryfikacja, ograniczenia) oraz kopia w zainstalowanym
+  systemie `/usr/share/doc/armanios/release-notes.md`
+  (przez rootfs/Calamares).
+- **`iso.sha256` w korzeniu ISO** z sumami SHA256 ladunku live
+  (`live/filesystem.squashfs`, `live/vmlinuz`, `live/initrd.img`,
+  `release-notes.md`), weryfikowalnymi z zamontowanego obrazu
+  przez `sha256sum -c iso.sha256`. Uczciwie: sumy calego pliku
+  ISO nie da sie wlozyc do srodka tego samego ISO (dodanie
+  pliku zmienia sume), wiec `linux/build-iso.sh` zapisuje ja
+  obok obrazu w `ArmaniOS_amd64.iso.sha256` (kopia `iso.sha256`,
+  sama nazwa pliku, dziala w katalogu pobierania) i dopisuje
+  do zewnetrznej kopii `release-notes.md` do release.
+- **Testy przed ISO i commitem:** `sh -n linux/build-iso.sh`,
+  `DRY_RUN=1` planu budowy, `check_help.py` OK (263 programy,
+  277 man), `check_full.py` OK (263/263), `git diff --check`.
+  ISO amd64 przebudowane i bootowane w QEMU do LXDE, zawartosc
+  ISO zweryfikowana listingiem i `sha256sum -c` na ladunku.
+
 ## ArmaniOS amd64: screen pulpitu LXDE z ikonami aplikacji — 2026-12-20
 
 - **Screen `docs/iso-amd64-lxde.png` wymieniony** na zrzut

@@ -3,6 +3,6 @@ Type=Application
 Name=Grok
 Comment=Grok w przegladarce (Brave, na armhf/riscv64 Chromium)
 Exec=armani-webapp https://grok.com/
-Icon=web-browser
+Icon=/usr/share/pixmaps/armani-grok.png
 Terminal=false
 Categories=Network;

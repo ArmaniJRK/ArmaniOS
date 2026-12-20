@@ -3,6 +3,6 @@ Type=Application
 Name=Muse
 Comment=Muse w przegladarce (Brave, na armhf/riscv64 Chromium)
 Exec=armani-webapp https://claude.ai/
-Icon=web-browser
+Icon=/usr/share/pixmaps/armani-claude.png
 Terminal=false
 Categories=Network;

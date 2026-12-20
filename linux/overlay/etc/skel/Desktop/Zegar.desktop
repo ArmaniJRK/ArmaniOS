@@ -3,6 +3,6 @@ Type=Application
 Name=Zegar
 Comment=Zegar w wydaniu Linux: GNOME Clocks (zegar, budzik, stoper)
 Exec=gnome-clocks
-Icon=clock
+Icon=org.gnome.clocks
 Terminal=false
 Categories=Utility;
